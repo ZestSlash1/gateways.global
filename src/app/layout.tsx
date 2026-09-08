@@ -12,7 +12,7 @@ const inter = Inter({
 })
 
 export const metadata: Metadata = {
-  title: 'Conduit — Production Email Infrastructure & Ramp Dashboard',
+  title: 'Gateways Global — Production Email Infrastructure & Ramp Dashboard',
   description: 'Enterprise email deliverability, mailbox warmup schedule, and live dispatch orchestration.',
 }
 

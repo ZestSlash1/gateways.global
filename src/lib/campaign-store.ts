@@ -75,7 +75,7 @@ const initialSteps: LaunchStep[] = [
 const initialMailboxes: MailboxStatus[] = [
   {
     id: 'mb-1',
-    email: 'alex@conduit.send',
+    email: 'alex@gateways.global',
     provider: 'Google Workspace',
     warmupStage: 'Stage 3 (Advanced)',
     dailyLimit: 250,
@@ -85,7 +85,7 @@ const initialMailboxes: MailboxStatus[] = [
   },
   {
     id: 'mb-2',
-    email: 'sarah.m@conduit.send',
+    email: 'sarah.m@gateways.global',
     provider: 'Google Workspace',
     warmupStage: 'Stage 3 (Advanced)',
     dailyLimit: 250,
@@ -95,7 +95,7 @@ const initialMailboxes: MailboxStatus[] = [
   },
   {
     id: 'mb-3',
-    email: 'outreach@conduit.send',
+    email: 'outreach@gateways.global',
     provider: 'Microsoft 365',
     warmupStage: 'Stage 2 (Ramping)',
     dailyLimit: 150,
@@ -105,7 +105,7 @@ const initialMailboxes: MailboxStatus[] = [
   },
   {
     id: 'mb-4',
-    email: 'partnerships@conduit.send',
+    email: 'partnerships@gateways.global',
     provider: 'Microsoft 365',
     warmupStage: 'Stage 2 (Ramping)',
     dailyLimit: 150,
@@ -115,7 +115,7 @@ const initialMailboxes: MailboxStatus[] = [
   },
   {
     id: 'mb-5',
-    email: 'enterprise@conduit.send',
+    email: 'enterprise@gateways.global',
     provider: 'Custom SMTP',
     warmupStage: 'Stage 4 (Peak Flow)',
     dailyLimit: 500,
@@ -126,7 +126,7 @@ const initialMailboxes: MailboxStatus[] = [
 ]
 
 export const useCampaignStore = create<CampaignStore>((set, get) => ({
-  domain: 'conduit.send',
+  domain: 'gateways.global',
   rampDay: 4,
   totalRampDays: 14,
   isLive: false,

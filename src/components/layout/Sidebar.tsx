@@ -44,10 +44,10 @@ export function Sidebar() {
               </div>
               <div>
                 <span className="font-semibold tracking-tight text-slate-900 text-base">
-                  Conduit
+                  Gateways
                 </span>
                 <span className="text-[10px] block uppercase font-mono tracking-widest text-slate-500">
-                  Infra Dashboard
+                  Global Infra
                 </span>
               </div>
             </div>
@@ -128,7 +128,7 @@ export function Sidebar() {
             </div>
           </div>
           <div className="flex items-center justify-between px-2 text-[11px] text-slate-500">
-            <span>Domain: conduit.send</span>
+            <span>Domain: gateways.global</span>
             <span className="font-mono text-[10px]">v1.0.4</span>
           </div>
         </div>
