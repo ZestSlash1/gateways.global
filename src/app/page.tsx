@@ -1,69 +1,136 @@
-import Image from "next/image";
+'use client'
 
-export default function Home() {
+import { useRef } from 'react'
+import { useGsapEntrance } from '@/lib/gsap-hooks'
+import { useCampaignStore } from '@/lib/campaign-store'
+import { StatCard } from '@/components/dashboard/StatCard'
+import { DeliveryMiniCard } from '@/components/dashboard/DeliveryMiniCard'
+import { RampChart } from '@/components/dashboard/RampChart'
+import { EngagementFunnel } from '@/components/dashboard/EngagementFunnel'
+import { PipelineStrip } from '@/components/dashboard/PipelineStrip'
+import {
+  Send,
+  CheckCircle,
+  Eye,
+  MessageSquare,
+  Sparkles,
+} from 'lucide-react'
+
+export default function OverviewPage() {
+  const { stats, domain, rampDay, totalRampDays, isLive } = useCampaignStore()
+
+  // Refs for GSAP staggered entrance
+  const headerRef = useRef<HTMLDivElement>(null)
+  const pipelineRef = useRef<HTMLDivElement>(null)
+  const statsRef = useRef<HTMLDivElement>(null)
+  const miniCardsRef = useRef<HTMLDivElement>(null)
+  const chartsRef = useRef<HTMLDivElement>(null)
+
+  useGsapEntrance([headerRef, pipelineRef, statsRef, miniCardsRef, chartsRef])
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div ref={headerRef} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Email Analytics & Ramp Telemetry
+            </h1>
+            {isLive ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                Live Dispatching
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                <Sparkles className="w-3 h-3" />
+                Warmup Stage: Day {rampDay}/{totalRampDays}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 mt-1">
+            Real-time deliverability telemetry, mailbox health, and graduated volume scaling for{' '}
+            <span className="font-semibold text-slate-700 font-mono">{domain}</span>.
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+      </div>
+
+      {/* 5-Node Pipeline Strip */}
+      <PipelineStrip ref={pipelineRef} />
+
+      {/* Primary Metric StatCards */}
+      <div ref={statsRef} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard
+          label="Total Dispatched"
+          value={stats.totalSent}
+          delta="+18.4%"
+          deltaType="positive"
+          subtitle="vs. previous stage"
+          icon={Send}
+        />
+        <StatCard
+          label="Delivered Rate"
+          value={stats.deliveredRate}
+          decimals={1}
+          suffix="%"
+          delta="+0.3%"
+          deltaType="positive"
+          subtitle="99.2% benchmark"
+          icon={CheckCircle}
+        />
+        <StatCard
+          label="Open Rate"
+          value={stats.openRate}
+          decimals={1}
+          suffix="%"
+          delta="+4.2%"
+          deltaType="positive"
+          subtitle="unique opens"
+          icon={Eye}
+        />
+        <StatCard
+          label="Reply / Conversion"
+          value={stats.replyRate}
+          decimals={1}
+          suffix="%"
+          delta="+1.1%"
+          deltaType="positive"
+          subtitle="positive responses"
+          icon={MessageSquare}
+        />
+      </div>
+
+      {/* Secondary Delivery Quality Mini Cards */}
+      <div ref={miniCardsRef} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <DeliveryMiniCard
+          label="Inbox Placement"
+          value="99.4%"
+          subtext="Primary folder deliverability"
+          sparklineData={[97.8, 98.2, 98.9, 99.1, 99.4, 99.4]}
+          trendColor="emerald"
+        />
+        <DeliveryMiniCard
+          label="Bounce Rate"
+          value={`${stats.bounceRate}%`}
+          subtext="Hard & soft bounce threshold <2%"
+          sparklineData={[1.8, 1.4, 1.1, 0.9, 0.8, 0.8]}
+          trendColor="rose"
+        />
+        <DeliveryMiniCard
+          label="Spam Complaint Rate"
+          value={`${stats.spamRate}%`}
+          subtext="Industry ceiling limit: 0.10%"
+          sparklineData={[0.05, 0.04, 0.03, 0.02, 0.02, 0.02]}
+          trendColor="emerald"
+        />
+      </div>
+
+      {/* Charts & Analytics Grid */}
+      <div ref={chartsRef} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <RampChart />
+        <EngagementFunnel />
+      </div>
     </div>
-  );
+  )
 }
