@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
@@ -10,14 +10,13 @@ import {
   Pause,
   Play,
   AlertTriangle,
+  AlertOctagon,
   ArrowUpRight,
   Zap,
   Clock,
   Radio,
   CheckCircle2,
   Sparkles,
-  ShieldCheck,
-  SendHorizontal,
 } from 'lucide-react'
 
 interface ActiveBlastBannerProps {
@@ -35,6 +34,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
       setBlastModalOpen,
       mailboxes,
     } = useCampaignStore()
+
+    const [emergencyHalted, setEmergencyHalted] = useState(false)
+    const [confirmHalt, setConfirmHalt] = useState(false)
 
     // Resolve active running or paused campaign
     const activeCampaign = useMemo<Campaign | null>(() => {
@@ -57,6 +59,27 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
         window.dispatchEvent(new CustomEvent('conduit:open-blast-studio'))
       }
       router.push('/campaigns?blast=new')
+    }
+
+    const handleNormalPause = () => {
+      if (!activeCampaign) return
+      setEmergencyHalted(false)
+      setConfirmHalt(false)
+      pauseCampaign(activeCampaign.id)
+    }
+
+    const handleEmergencyHalt = () => {
+      if (!activeCampaign) return
+      setEmergencyHalted(true)
+      setConfirmHalt(false)
+      pauseCampaign(activeCampaign.id)
+    }
+
+    const handleResume = () => {
+      if (!activeCampaign) return
+      setEmergencyHalted(false)
+      setConfirmHalt(false)
+      resumeCampaign(activeCampaign.id)
     }
 
     // --- Standby State (No active or paused blast) ---
@@ -111,8 +134,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
       )
     }
 
-    // --- Active / Paused Blast Banner ---
+    // --- Active / Paused / Halted Blast Banner ---
     const isRunning = activeCampaign.status === 'running'
+    const isHalted = emergencyHalted && !isRunning
     const totalLeads = Math.max(1, activeCampaign.totalLeads)
     const sentCount = activeCampaign.sentCount
     const progressPercent = Math.min(100, Math.round((sentCount / totalLeads) * 1000) / 10)
@@ -122,7 +146,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     const remainingLeads = Math.max(0, activeCampaign.totalLeads - sentCount)
     const minutesLeft = Math.ceil(remainingLeads / speedMsgsMin)
     const etaString = !isRunning
-      ? 'Halted'
+      ? isHalted
+        ? 'Emergency Halted'
+        : 'Paused'
       : remainingLeads === 0
       ? 'Finishing dispatches'
       : minutesLeft <= 1
@@ -138,7 +164,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
       <Card
         ref={ref}
         className={`relative overflow-hidden rounded-2xl border transition-all duration-300 shadow-md ${
-          isRunning
+          isHalted
+            ? 'card-opaque border-rose-400/80 shadow-rose-500/10 ring-1 ring-rose-500/30'
+            : isRunning
             ? 'card-opaque border-emerald-300/80 shadow-emerald-500/5 ring-1 ring-emerald-500/20'
             : 'card-opaque border-amber-300/80 shadow-amber-500/5 ring-1 ring-amber-500/20'
         } ${className}`}
@@ -146,7 +174,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
         {/* Animated glowing progress accent beam on top border */}
         <div
           className={`h-1 w-full ${
-            isRunning
+            isHalted
+              ? 'bg-gradient-to-r from-rose-500 via-red-500 to-rose-600 animate-pulse'
+              : isRunning
               ? 'bg-gradient-to-r from-emerald-500 via-teal-400 to-indigo-500'
               : 'bg-gradient-to-r from-amber-400 via-amber-500 to-orange-400'
           }`}
@@ -158,12 +188,16 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
             <div className="flex items-start gap-3.5 min-w-0">
               <div
                 className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border shadow-xs ${
-                  isRunning
+                  isHalted
+                    ? 'bg-rose-50 border-rose-200 text-rose-600'
+                    : isRunning
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
                     : 'bg-amber-50 border-amber-200 text-amber-600'
                 }`}
               >
-                {isRunning ? (
+                {isHalted ? (
+                  <AlertOctagon className="w-5 h-5 text-rose-600 animate-pulse" />
+                ) : isRunning ? (
                   <Rocket className="w-5 h-5 animate-pulse" />
                 ) : (
                   <Pause className="w-5 h-5" />
@@ -177,7 +211,12 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                   </h2>
 
                   {/* Status Badge */}
-                  {isRunning ? (
+                  {isHalted ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-rose-50 text-rose-700 border border-rose-300 shadow-xs">
+                      <AlertOctagon className="w-3 h-3 text-rose-600 animate-pulse" />
+                      EMERGENCY HALTED
+                    </span>
+                  ) : isRunning ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-emerald-50 text-emerald-700 border border-emerald-300 shadow-xs">
                       <span className="relative flex h-2 w-2">
                         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
@@ -208,27 +247,49 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                 <>
                   <button
                     type="button"
-                    onClick={() => pauseCampaign(activeCampaign.id)}
+                    onClick={handleNormalPause}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300/80 transition-colors shadow-xs cursor-pointer active:scale-95"
                     title="Temporarily pause message dispatch"
                   >
                     <Pause className="w-3.5 h-3.5" />
                     <span>Pause Blast</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => pauseCampaign(activeCampaign.id)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300/80 transition-colors shadow-xs cursor-pointer active:scale-95"
-                    title="Emergency stop all outbound dispatches immediately"
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    <span>Emergency Halt</span>
-                  </button>
+
+                  {confirmHalt ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleEmergencyHalt}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-600 text-white hover:bg-rose-700 shadow-md shadow-rose-600/30 border border-rose-600 animate-pulse cursor-pointer"
+                        title="Confirm immediate halt of all mailboxes"
+                      >
+                        <AlertOctagon className="w-3.5 h-3.5" />
+                        <span>Confirm Halt!</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmHalt(false)}
+                        className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-800 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmHalt(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white border border-rose-500/80 transition-all shadow-sm shadow-rose-500/25 cursor-pointer active:scale-95"
+                      title="Emergency stop all outbound dispatches immediately"
+                    >
+                      <AlertOctagon className="w-3.5 h-3.5 text-rose-200" />
+                      <span>Emergency Halt</span>
+                    </button>
+                  )}
                 </>
               ) : (
                 <button
                   type="button"
-                  onClick={() => resumeCampaign(activeCampaign.id)}
+                  onClick={handleResume}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-500/20 transition-all cursor-pointer active:scale-95"
                   title="Resume automated sequence dispatches"
                 >
@@ -246,6 +307,25 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
               </Link>
             </div>
           </div>
+
+          {/* Emergency Alert Banner Notice when Halted */}
+          {isHalted && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
+                <span className="font-semibold">
+                  Emergency halt active: Outbound dispatch workers stopped across all sender mailboxes.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleResume}
+                className="self-end sm:self-auto px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg text-xs cursor-pointer shrink-0 transition-colors"
+              >
+                Clear Halt & Resume
+              </button>
+            </div>
+          )}
 
           {/* Middle Row: Progress Bar */}
           <div className="space-y-1.5">
@@ -269,7 +349,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
             <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200/80 p-[1px]">
               <div
                 className={`h-full rounded-full transition-all duration-700 ease-out ${
-                  isRunning
+                  isHalted
+                    ? 'bg-rose-500'
+                    : isRunning
                     ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 shadow-sm shadow-emerald-500/30'
                     : 'bg-gradient-to-r from-amber-400 to-orange-500'
                 }`}

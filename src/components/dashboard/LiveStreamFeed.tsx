@@ -19,7 +19,7 @@ interface LiveStreamFeedProps {
   className?: string
 }
 
-function maskEmail(email: string): string {
+export function maskEmail(email: string): string {
   if (!email || !email.includes('@')) return email
   const [local, domain] = email.split('@')
   if (local.length <= 2) {
@@ -76,15 +76,26 @@ export const LiveStreamFeed = React.forwardRef<HTMLDivElement, LiveStreamFeedPro
     const activeCampaign = useMemo(() => {
       if (activeCampaignId) {
         const found = campaigns.find((c) => c.id === activeCampaignId)
-        if (found) return found
+        if (found && (found.status === 'running' || found.status === 'paused')) return found
       }
-      return campaigns.find((c) => c.status === 'running') || null
+      return (
+        campaigns.find((c) => c.status === 'running') ||
+        campaigns.find((c) => c.status === 'paused') ||
+        null
+      )
     }, [campaigns, activeCampaignId])
 
     const isBlasting = Boolean(activeCampaign && activeCampaign.status === 'running')
 
     const getEventBadge = (type: BlastEvent['type']) => {
       switch (type) {
+        case 'delivered':
+          return {
+            label: 'DELIVERED',
+            icon: CheckCheck,
+            classes: 'bg-teal-50 text-teal-700 border-teal-200',
+            iconClass: 'text-teal-600',
+          }
         case 'opened':
           return {
             label: 'OPENED',

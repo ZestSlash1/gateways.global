@@ -17,11 +17,17 @@ export const PipelineStrip = React.forwardRef<HTMLDivElement>((_, ref) => {
   const { isLive, campaigns, activeCampaignId } = useCampaignStore()
 
   // Detect active running or paused blast
+  const activeCandidate = activeCampaignId
+    ? campaigns.find((c) => c.id === activeCampaignId)
+    : null
+
   const activeCampaign =
-    (activeCampaignId ? campaigns.find((c) => c.id === activeCampaignId) : null) ||
-    campaigns.find((c) => c.status === 'running') ||
-    campaigns.find((c) => c.status === 'paused') ||
-    null
+    (activeCandidate &&
+      (activeCandidate.status === 'running' || activeCandidate.status === 'paused'))
+      ? activeCandidate
+      : campaigns.find((c) => c.status === 'running') ||
+        campaigns.find((c) => c.status === 'paused') ||
+        null
 
   const isRunning = Boolean(activeCampaign && activeCampaign.status === 'running')
   const isPaused = Boolean(activeCampaign && activeCampaign.status === 'paused')
