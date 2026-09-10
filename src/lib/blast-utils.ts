@@ -160,10 +160,20 @@ export function parseCsvLeads(rawCsv: string): ParsedLeadsResult {
 
 /**
  * Resolves nested spintax patterns like {Hi|{Hello|Hey}} and {Option A|Option B}.
+ * Automatically protects double-brace tags {{var|fallback}} so their pipes are never
+ * misidentified as spintax choices.
  * Preserves variable blocks like {firstName} or {{firstName}} without pipes.
  */
 export function resolveSpintax(template: string): string {
   if (!template || typeof template !== 'string') return ''
+
+  // Protect double-brace merge tags (e.g. {{firstName|friend}}) from spintax splitting
+  const doubleBracePlaceholders: string[] = []
+  const protectedTemplate = template.replace(/\{\{[^{}]*\}\}/g, (match) => {
+    const placeholder = `__BLAST_DOUBLE_BRACE_${doubleBracePlaceholders.length}__`
+    doubleBracePlaceholders.push(match)
+    return placeholder
+  })
 
   function parseBlock(str: string): string {
     let result = ''
@@ -225,13 +235,20 @@ export function resolveSpintax(template: string): string {
     return result
   }
 
-  return parseBlock(template)
+  const resolved = parseBlock(protectedTemplate)
+
+  // Restore double-brace placeholders
+  return resolved.replace(/__BLAST_DOUBLE_BRACE_(\d+)__/g, (_, idx) => {
+    return doubleBracePlaceholders[Number(idx)] ?? _
+  })
 }
 
 /**
  * Replaces {{key}} and {key} tags with corresponding lead values.
- * Supports inline fallbacks like {{firstName|friend}} and gracefully falls back to empty string
- * without throwing or printing "undefined" for missing keys.
+ * Supports inline fallbacks strictly via double braces (e.g. {{firstName|friend}}),
+ * while single braces are restricted to simple identifiers ({key}) to avoid any collision
+ * with spintax syntax ({Hi|Hello}).
+ * Gracefully falls back to empty string without throwing or printing "undefined" for missing keys.
  */
 export function interpolateVariables(
   template: string,
@@ -268,26 +285,32 @@ export function interpolateVariables(
   }
 
   // 1. Double curly braces: {{key}} or {{key|fallback}}
-  let result = template.replace(/\{\{\s*([^{}|]+)(?:\|([^{}]*))?\s*\}\}/g, (_, keyName, fallbackVal) => {
-    const val = findValue(keyName)
-    if (val !== undefined) return val
-    if (fallbackVal !== undefined) return fallbackVal.trim()
-    return defaultFallback
-  })
+  let result = template.replace(
+    /\{\{\s*([^{}|]+)(?:\|([^{}]*))?\s*\}\}/g,
+    (_, keyName, fallbackVal) => {
+      const val = findValue(keyName)
+      if (val !== undefined) return val
+      if (fallbackVal !== undefined) return fallbackVal.trim()
+      return defaultFallback
+    }
+  )
 
-  // 2. Single curly braces: {key} or {key|fallback} (only identifier tokens, avoiding spintax)
-  result = result.replace(/\{([a-zA-Z_][a-zA-Z0-9_.-]*)(?:\|([^{}]*))?\}/g, (_, keyName, fallbackVal) => {
-    const val = findValue(keyName)
-    if (val !== undefined) return val
-    if (fallbackVal !== undefined) return fallbackVal.trim()
-    return defaultFallback
-  })
+  // 2. Single curly braces: {key} (strictly identifier tokens without pipes, avoiding spintax {A|B})
+  result = result.replace(
+    /\{([a-zA-Z_][a-zA-Z0-9_.-]*)\}/g,
+    (_, keyName) => {
+      const val = findValue(keyName)
+      if (val !== undefined) return val
+      return defaultFallback
+    }
+  )
 
   return result
 }
 
 /**
  * Extracts unique variable tag names from a template string.
+ * Supports double-brace tags {{key}} / {{key|fallback}} and single-brace identifiers {key}.
  */
 export function extractVariables(template: string): string[] {
   if (!template || typeof template !== 'string') return []
@@ -298,7 +321,8 @@ export function extractVariables(template: string): string[] {
     if (match[1]) vars.add(match[1].trim())
   }
 
-  const singleMatches = template.matchAll(/\{([a-zA-Z_][a-zA-Z0-9_.-]*)(?:\|[^{}]*)?\}/g)
+  // Strictly single-brace identifiers without pipes
+  const singleMatches = template.matchAll(/\{([a-zA-Z_][a-zA-Z0-9_.-]*)\}/g)
   for (const match of singleMatches) {
     if (match[1]) vars.add(match[1].trim())
   }

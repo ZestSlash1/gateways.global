@@ -82,7 +82,6 @@ test('resolveSpintax resolves simple and nested spintax', () => {
     assert.ok(['A', 'B', 'C'].includes(res))
     simpleResults.add(res)
   }
-  // All options should be generated across 50 runs
   assert.ok(simpleResults.size > 1)
 
   // Nested spintax: {Hi|{Hello|Hey}}
@@ -96,13 +95,25 @@ test('resolveSpintax resolves simple and nested spintax', () => {
   assert.ok(nestedResults.size > 1)
 })
 
-test('resolveSpintax preserves variable placeholders without pipes', () => {
-  const template = '{Hi|Hello} {{firstName}}, welcome to {company}!'
+test('resolveSpintax preserves double-brace fallback variables without splitting on pipes', () => {
+  const template = '{Hi|Hello} {{firstName|there}}, welcome to {company}!'
   for (let i = 0; i < 20; i++) {
     const res = resolveSpintax(template)
-    assert.ok(res.startsWith('Hi {{firstName}}') || res.startsWith('Hello {{firstName}}'))
+    // The {{firstName|there}} token MUST NOT be split into {firstName} or {there}
+    assert.ok(
+      res.includes('{{firstName|there}}'),
+      `Expected {{firstName|there}} to be preserved, got: ${res}`
+    )
+    assert.ok(res.startsWith('Hi ') || res.startsWith('Hello '))
     assert.ok(res.endsWith(', welcome to {company}!'))
   }
+})
+
+test('interpolateVariables does NOT collide with spintax syntax', () => {
+  // If interpolateVariables is passed unspun spintax, it must not treat {Hi|Hello} as a single-brace fallback
+  const raw = '{Hi|Hello} {firstName}'
+  const output = interpolateVariables(raw, { firstName: 'Alex' })
+  assert.equal(output, '{Hi|Hello} Alex')
 })
 
 test('interpolateVariables replaces variables and handles missing keys gracefully', () => {
@@ -115,11 +126,10 @@ test('interpolateVariables replaces variables and handles missing keys gracefull
 
   const output = interpolateVariables(template, data)
   assert.equal(output, 'Hi Elena, does Vanguard want more revenue? Contact elena@vanguardtech.co or .')
-  // Verify it never produces "undefined"
   assert.ok(!output.includes('undefined'))
 })
 
-test('interpolateVariables supports inline fallback syntax and case-insensitive keys', () => {
+test('interpolateVariables supports double-brace fallback syntax and case-insensitive keys', () => {
   const template = 'Hey {{first_name|friend}}, your team at {{Company Name}} is great!'
   const data = {
     'First Name': 'Jordan',
@@ -134,8 +144,28 @@ test('interpolateVariables supports inline fallback syntax and case-insensitive 
   assert.equal(outputFallback, 'Hey valued partner!')
 })
 
-test('extractVariables extracts all unique variable placeholders', () => {
-  const template = 'Hi {{firstName}}, reach us at {{email}} or {company}. PS: {{firstName}}'
+test('extractVariables extracts variables without false-positive spintax collisions', () => {
+  const template = '{Hi|Hello} {{firstName|friend}}, reach us at {{email}} or {company}. {A|B}'
   const vars = extractVariables(template)
+  // {Hi|Hello} and {A|B} should NOT be extracted as variable names
   assert.deepEqual(vars.sort(), ['company', 'email', 'firstName'].sort())
+})
+
+test('full pipeline: resolveSpintax followed by interpolateVariables works end-to-end', () => {
+  const template = '{Hi|Hey} {{firstName|valued customer}}, saw {company} is growing.'
+  const spun = resolveSpintax(template)
+  assert.ok(spun.includes('{{firstName|valued customer}}'))
+  assert.ok(spun.includes('{company}'))
+
+  // Case 1: lead has firstName and company
+  const lead1 = { firstName: 'Taylor', company: 'Linear' }
+  const out1 = interpolateVariables(spun, lead1)
+  assert.ok(out1.startsWith('Hi Taylor') || out1.startsWith('Hey Taylor'))
+  assert.ok(out1.endsWith('saw Linear is growing.'))
+
+  // Case 2: lead is missing firstName, should use fallback
+  const lead2 = { company: 'Vercel' }
+  const out2 = interpolateVariables(spun, lead2)
+  assert.ok(out2.startsWith('Hi valued customer') || out2.startsWith('Hey valued customer'))
+  assert.ok(out2.endsWith('saw Vercel is growing.'))
 })
