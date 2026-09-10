@@ -93,8 +93,8 @@ export function Topbar() {
             >
               <span className="absolute inset-0 bg-white/20 translate-x-[-100%] group-hover:translate-x-[100%] transition-transform duration-700 ease-out" />
               <Rocket className="w-3.5 h-3.5 text-indigo-200 group-hover:text-white transition-colors animate-pulse" />
-              <span className="tracking-wide hidden xs:inline">New Blast</span>
-              <span className="tracking-wide xs:hidden">Blast</span>
+              <span className="tracking-wide hidden sm:inline">New Blast</span>
+              <span className="tracking-wide sm:hidden">Blast</span>
             </button>
 
             <div className="h-4 w-[1px] bg-slate-200 hidden sm:block" />
