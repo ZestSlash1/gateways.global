@@ -289,13 +289,15 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
 
                   <DropdownMenuSeparator className="my-1 border-slate-100" />
 
-                  <DropdownMenuItem
-                    onClick={() => cancelCampaign(id)}
-                    className="cursor-pointer text-xs flex items-center gap-2 px-2.5 py-1.5 rounded-md text-rose-600 hover:bg-rose-50"
-                  >
-                    <Square className="w-3.5 h-3.5" />
-                    <span>Cancel / Halt</span>
-                  </DropdownMenuItem>
+                  {(status === 'running' || status === 'paused') && (
+                    <DropdownMenuItem
+                      onClick={() => cancelCampaign(id)}
+                      className="cursor-pointer text-xs flex items-center gap-2 px-2.5 py-1.5 rounded-md text-rose-600 hover:bg-rose-50"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>Cancel / Halt</span>
+                    </DropdownMenuItem>
+                  )}
 
                   <DropdownMenuItem
                     onClick={() => deleteCampaign(id)}
@@ -422,7 +424,7 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
               )}
 
               {/* Cancel Button */}
-              {status !== 'completed' && (
+              {(status === 'running' || status === 'paused') && (
                 <button
                   type="button"
                   onClick={handleCancel}
@@ -595,16 +597,20 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
 
             {/* Quick Actions Footer inside sheet */}
             <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  cancelCampaign(id)
-                  setIsDetailsOpen(false)
-                }}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 transition-colors cursor-pointer"
-              >
-                Halt / Cancel
-              </button>
+              {(status === 'running' || status === 'paused') ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelCampaign(id)
+                    setIsDetailsOpen(false)
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 transition-colors cursor-pointer"
+                >
+                  Halt / Cancel
+                </button>
+              ) : (
+                <div />
+              )}
 
               <div className="flex items-center gap-2">
                 {status === 'running' && (

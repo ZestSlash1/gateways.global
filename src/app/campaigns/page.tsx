@@ -35,6 +35,9 @@ function CampaignsPageContent() {
   useEffect(() => {
     if (searchParams.get('blast') === 'new') {
       setBlastModalOpen(true)
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/campaigns')
+      }
     }
   }, [searchParams, setBlastModalOpen])
 

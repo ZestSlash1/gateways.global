@@ -17,12 +17,12 @@ test('useCampaignStore cancelCampaign and deleteCampaign work correctly', () => 
   assert.equal(testCamp.id, 'test-cancel-camp')
   assert.equal(testCamp.status, 'running')
 
-  // Cancel campaign: marks status as paused
+  // Cancel campaign: marks status cleanly as completed
   store.cancelCampaign('test-cancel-camp')
   const afterCancel = useCampaignStore
     .getState()
     .campaigns.find((c) => c.id === 'test-cancel-camp')
-  assert.equal(afterCancel?.status, 'paused')
+  assert.equal(afterCancel?.status, 'completed')
 
   // Delete campaign: removes campaign from store
   store.deleteCampaign('test-cancel-camp')

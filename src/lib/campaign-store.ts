@@ -535,7 +535,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     cancelCampaign: (id: string) => {
       set((state) => ({
         campaigns: state.campaigns.map((c) =>
-          c.id === id ? { ...c, status: 'paused' as const } : c
+          c.id === id ? { ...c, status: 'completed' as const } : c
         ),
         activeCampaignId: state.activeCampaignId === id ? null : state.activeCampaignId,
       }))
@@ -546,7 +546,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             campaignId: id,
-            action: 'pause',
+            action: 'cancel',
             domain: get().domain,
           }),
         }).catch(() => {
