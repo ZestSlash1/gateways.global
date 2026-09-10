@@ -1,0 +1,182 @@
+import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
+
+export interface StepValidationResult {
+  isValid: boolean
+  error?: string
+}
+
+export function validateAudienceStep(
+  campaignName: string,
+  validLeadCount: number
+): StepValidationResult {
+  if (!campaignName || !campaignName.trim()) {
+    return { isValid: false, error: 'Please enter a campaign name.' }
+  }
+  if (!validLeadCount || validLeadCount <= 0) {
+    return { isValid: false, error: 'At least one valid lead email is required.' }
+  }
+  return { isValid: true }
+}
+
+export function validateMessageStep(
+  subject: string,
+  body: string
+): StepValidationResult {
+  if (!subject || !subject.trim()) {
+    return { isValid: false, error: 'Subject line is required.' }
+  }
+  if (!body || !body.trim()) {
+    return { isValid: false, error: 'Email body is required.' }
+  }
+  return { isValid: true }
+}
+
+export function validateMailboxStep(
+  selectedEmails: string[],
+  minDelay: number,
+  maxDelay: number
+): StepValidationResult {
+  if (!selectedEmails || selectedEmails.length === 0) {
+    return { isValid: false, error: 'Select at least one sender mailbox.' }
+  }
+  if (minDelay < 1) {
+    return { isValid: false, error: 'Minimum delay must be at least 1 second.' }
+  }
+  if (minDelay > maxDelay) {
+    return { isValid: false, error: 'Minimum delay cannot exceed maximum delay.' }
+  }
+  return { isValid: true }
+}
+
+export interface FleetCapacityResult {
+  totalCapacity: number
+  isExceeded: boolean
+  deficit: number
+}
+
+export function calculateFleetCapacity(
+  mailboxes: Array<{ email: string; dailyLimit: number; healthScore?: number }>,
+  selectedEmails: string[],
+  totalLeads: number
+): FleetCapacityResult {
+  const selectedSet = new Set(selectedEmails)
+  const totalCapacity = mailboxes
+    .filter((m) => selectedSet.has(m.email))
+    .reduce((sum, m) => sum + (m.dailyLimit || 0), 0)
+
+  const isExceeded = totalLeads > totalCapacity
+  const deficit = isExceeded ? totalLeads - totalCapacity : 0
+
+  return {
+    totalCapacity,
+    isExceeded,
+    deficit,
+  }
+}
+
+export interface ConfidenceParams {
+  mailboxes: Array<{ email: string; healthScore: number; dailyLimit?: number }>
+  selectedEmails: string[]
+  subject: string
+  body: string
+  minDelay: number
+  maxDelay: number
+}
+
+export interface ConfidenceResult {
+  score: number
+  status: 'Optimal' | 'Good' | 'Moderate' | 'At Risk'
+  details: string[]
+}
+
+export function calculateDeliverabilityConfidence(
+  params: ConfidenceParams
+): ConfidenceResult {
+  const { mailboxes, selectedEmails, subject, body, minDelay } = params
+  const details: string[] = []
+
+  // 1. Mailbox health baseline (up to 50 points)
+  const selectedSet = new Set(selectedEmails)
+  const selectedMailboxes = mailboxes.filter((m) => selectedSet.has(m.email))
+  const avgHealth = selectedMailboxes.length > 0
+    ? selectedMailboxes.reduce((acc, m) => acc + (m.healthScore || 95), 0) / selectedMailboxes.length
+    : 90
+  const healthComponent = (avgHealth / 100) * 50
+
+  // 2. Throttling safety (up to 25 points)
+  let throttleComponent = 25
+  if (minDelay < 10) {
+    throttleComponent = 10
+    details.push('Fast delay jitter (<10s) increases spam risk.')
+  } else if (minDelay < 15) {
+    throttleComponent = 18
+  }
+
+  // 3. Spintax & Personalization diversity (up to 15 points)
+  let spintaxComponent = 10
+  const hasSpintax = /\{[^{}]*\|[^{}]*\}/.test(subject) || /\{[^{}]*\|[^{}]*\}/.test(body)
+  const hasVariables = /\{\{[^{}]+\}\}/.test(subject) || /\{\{[^{}]+\}\}/.test(body)
+  if (hasSpintax) spintaxComponent += 3
+  if (hasVariables) spintaxComponent += 2
+
+  // 4. Opt-out hygiene & word flags (up to 10 points)
+  let contentComponent = 10
+  const lowerBody = body.toLowerCase()
+  if (
+    lowerBody.includes('unsubscribe') ||
+    lowerBody.includes('opt out') ||
+    lowerBody.includes('opt-out') ||
+    lowerBody.includes('reply stop')
+  ) {
+    contentComponent = 10
+  } else {
+    contentComponent = 7
+  }
+
+  const rawScore = healthComponent + throttleComponent + spintaxComponent + contentComponent
+  const score = Math.round(Math.min(99.8, Math.max(50, rawScore)) * 10) / 10
+
+  let status: ConfidenceResult['status'] = 'Optimal'
+  if (score < 80) {
+    status = 'At Risk'
+  } else if (score < 90) {
+    status = 'Moderate'
+  } else if (score < 95) {
+    status = 'Good'
+  } else {
+    status = 'Optimal'
+  }
+
+  return {
+    score,
+    status,
+    details,
+  }
+}
+
+export function simulateMessagePreview(
+  subject: string,
+  body: string,
+  leadSample?: Record<string, string>
+): { subject: string; body: string } {
+  const fallbackLead: Record<string, string> = {
+    firstName: 'Alex',
+    lastName: 'Morgan',
+    email: 'alex.m@acme.io',
+    company: 'Acme Corp',
+    title: 'VP of Growth',
+  }
+
+  const effectiveLead = leadSample && Object.keys(leadSample).length > 0 ? leadSample : fallbackLead
+
+  const spunSubject = resolveSpintax(subject || '')
+  const finalSubject = interpolateVariables(spunSubject, effectiveLead)
+
+  const spunBody = resolveSpintax(body || '')
+  const finalBody = interpolateVariables(spunBody, effectiveLead)
+
+  return {
+    subject: finalSubject,
+    body: finalBody,
+  }
+}

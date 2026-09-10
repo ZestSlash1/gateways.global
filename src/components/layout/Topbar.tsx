@@ -16,10 +16,11 @@ import {
 
 export function Topbar() {
   const router = useRouter()
-  const { domain, rampDay, totalRampDays, isLive } = useCampaignStore()
+  const { domain, rampDay, totalRampDays, isLive, setBlastModalOpen } = useCampaignStore()
   const [drawerOpen, setDrawerOpen] = useState(false)
 
   const handleNewBlast = () => {
+    setBlastModalOpen(true)
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('conduit:open-blast-studio'))
     }
