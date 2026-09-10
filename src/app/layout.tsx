@@ -56,9 +56,9 @@ export default function RootLayout({
           <Sidebar />
 
           {/* Main Dashboard Area */}
-          <div className="pl-[240px] flex-1 flex flex-col min-w-0">
+          <div className="pl-0 lg:pl-[240px] flex-1 flex flex-col min-w-0 transition-all duration-200">
             <Topbar />
-            <main className="flex-1 p-6 md:p-8 max-w-7xl w-full mx-auto space-y-6">
+            <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
               {children}
             </main>
           </div>
