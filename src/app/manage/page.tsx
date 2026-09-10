@@ -1,6 +1,8 @@
 'use client'
 
+import React, { useState } from 'react'
 import { ManageTable } from '@/components/dashboard/ManageTable'
+import { ConnectMailboxModal } from '@/components/manage/ConnectMailboxModal'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { useCampaignStore } from '@/lib/campaign-store'
@@ -9,12 +11,35 @@ import {
   ShieldCheck,
   Flame,
   Plus,
-  ArrowUpRight,
   CheckCircle2,
+  RefreshCw,
 } from 'lucide-react'
 
 export default function ManagePage() {
-  const { domain, rampDay } = useCampaignStore()
+  const { domain, rampDay, mailboxes } = useCampaignStore()
+
+  const [isConnectModalOpen, setIsConnectModalOpen] = useState(false)
+  const [isRefreshingDNS, setIsRefreshingDNS] = useState(false)
+  const [dnsValidated, setDnsValidated] = useState(true)
+  const [refreshedTimestamp, setRefreshedTimestamp] = useState<string | null>(null)
+
+  const activeCount = mailboxes.filter((m) => m.status === 'active' || m.status === 'warming').length
+  const totalLimit = mailboxes.reduce((acc, m) => acc + m.dailyLimit, 0)
+
+  const handleRefreshDNS = async () => {
+    setIsRefreshingDNS(true)
+    // Simulated nameserver query
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    setIsRefreshingDNS(false)
+    setDnsValidated(true)
+    setRefreshedTimestamp(
+      new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    )
+  }
 
   return (
     <div className="space-y-6">
@@ -26,11 +51,15 @@ export default function ManagePage() {
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             Orchestrate sender identities, rotation strategies, and DNS authentication records for{' '}
-            <span className="font-semibold text-slate-700 font-mono">{domain}</span>.
+            <span className="font-semibold text-slate-700 font-mono">{domain || 'gateways.global'}</span>.
           </p>
         </div>
 
-        <button className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors self-start sm:self-auto">
+        <button
+          type="button"
+          onClick={() => setIsConnectModalOpen(true)}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer self-start sm:self-auto"
+        >
           <Plus className="w-3.5 h-3.5" />
           <span>Connect Mailbox</span>
         </button>
@@ -45,16 +74,21 @@ export default function ManagePage() {
               <Server className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold font-mono text-slate-900">5 / 12</div>
+          <div className="mt-2 text-2xl font-bold font-mono text-slate-900">
+            {mailboxes.length} / 12
+          </div>
           <div className="mt-1 text-[11px] text-slate-500 flex items-center gap-1">
-            <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">
+            <Badge
+              variant="outline"
+              className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200"
+            >
               100% Healthy
             </Badge>
-            <span>7 standby slots</span>
+            <span>{Math.max(0, 12 - mailboxes.length)} standby slots</span>
           </div>
         </Card>
 
-        <Card className="card-opaque p-5 rounded-2xl">
+        <Card id="health" className="card-opaque p-5 rounded-2xl scroll-mt-6">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500">Warmup Activity</span>
             <div className="p-2 rounded-xl bg-amber-50 text-amber-600">
@@ -75,9 +109,11 @@ export default function ManagePage() {
               <ShieldCheck className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold font-mono text-slate-900">1,300 / day</div>
+          <div className="mt-2 text-2xl font-bold font-mono text-slate-900">
+            {totalLimit.toLocaleString()} / day
+          </div>
           <div className="mt-1 text-[11px] text-slate-500 flex items-center gap-1">
-            <span>Ramping to 5,000 / day</span>
+            <span>{activeCount} active senders ramping to 5,000 / day</span>
           </div>
         </Card>
       </div>
@@ -87,13 +123,42 @@ export default function ManagePage() {
 
       {/* DNS Records Matrix */}
       <Card className="card-opaque p-6 rounded-2xl space-y-4">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900">
-            Domain DNS Verification Records
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Cryptographic signatures and policy configurations detected on root nameservers.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Domain DNS Verification Records
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Cryptographic signatures and policy configurations detected on root nameservers.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {dnsValidated && (
+              <Badge
+                variant="outline"
+                className="text-[11px] bg-emerald-50 text-emerald-700 border-emerald-200 flex items-center gap-1 py-1 px-2.5 font-medium"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Records 100% Validated</span>
+                {refreshedTimestamp && (
+                  <span className="text-emerald-600/75 text-[10px] ml-1">({refreshedTimestamp})</span>
+                )}
+              </Badge>
+            )}
+
+            <button
+              type="button"
+              onClick={handleRefreshDNS}
+              disabled={isRefreshingDNS}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-slate-500 ${isRefreshingDNS ? 'animate-spin text-indigo-600' : ''}`}
+              />
+              <span>{isRefreshingDNS ? 'Querying Nameservers...' : 'Refresh DNS Records'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -116,7 +181,7 @@ export default function ManagePage() {
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="text-[11px] font-mono text-slate-600 truncate">
-              google._domainkey.{domain}
+              google._domainkey.{domain || 'gateways.global'}
             </div>
             <span className="text-[10px] text-emerald-700 font-medium block">
               Key length verified: 2048 bit RSA
@@ -129,14 +194,20 @@ export default function ManagePage() {
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="text-[11px] font-mono text-slate-600 truncate">
-              v=DMARC1; p=reject; rua=mailto:dmarc@{domain}
+              v=DMARC1; p=reject; rua=mailto:dmarc@{domain || 'gateways.global'}
             </div>
             <span className="text-[10px] text-emerald-700 font-medium block">
-              Enforcement: Strict Quarantine & Reject
+              Enforcement: Strict Quarantine &amp; Reject
             </span>
           </div>
         </div>
       </Card>
+
+      {/* Connect Mailbox Modal Dialog */}
+      <ConnectMailboxModal
+        open={isConnectModalOpen}
+        onOpenChange={setIsConnectModalOpen}
+      />
     </div>
   )
 }

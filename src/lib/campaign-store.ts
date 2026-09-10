@@ -96,6 +96,19 @@ export interface CampaignStore {
   fireBlast: (campaignId: string) => Promise<void>
   setActiveCampaignId: (id: string | null) => void
 
+  // Mailbox Fleet Actions
+  addMailbox: (mailbox: {
+    email: string
+    provider: 'Google Workspace' | 'Microsoft 365' | 'Custom SMTP'
+    dailyLimit?: number
+    warmupStage?: string
+    status?: 'active' | 'warming' | 'paused'
+    healthScore?: number
+  }) => void
+  updateMailboxStatus: (id: string, status: 'active' | 'warming' | 'paused') => void
+  updateMailboxDailyLimit: (id: string, dailyLimit: number) => void
+  removeMailbox: (id: string) => void
+
   loadRealData: () => Promise<void>
   setDomain: (domain: string) => void
   setRampDay: (day: number) => void
@@ -590,6 +603,45 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     },
 
     setActiveCampaignId: (id: string | null) => set({ activeCampaignId: id }),
+
+    addMailbox: (newMb) => {
+      const id = `mb-${Date.now()}`
+      const mailbox: MailboxStatus = {
+        id,
+        email: newMb.email,
+        provider: newMb.provider,
+        warmupStage: newMb.warmupStage || 'Stage 1 (Initial)',
+        dailyLimit: newMb.dailyLimit ?? 250,
+        sentToday: 0,
+        healthScore: newMb.healthScore ?? 100,
+        status: newMb.status || 'warming',
+      }
+      set((state) => ({
+        mailboxes: [mailbox, ...state.mailboxes],
+      }))
+    },
+
+    updateMailboxStatus: (id: string, status: 'active' | 'warming' | 'paused') => {
+      set((state) => ({
+        mailboxes: state.mailboxes.map((mb) =>
+          mb.id === id ? { ...mb, status } : mb
+        ),
+      }))
+    },
+
+    updateMailboxDailyLimit: (id: string, dailyLimit: number) => {
+      set((state) => ({
+        mailboxes: state.mailboxes.map((mb) =>
+          mb.id === id ? { ...mb, dailyLimit } : mb
+        ),
+      }))
+    },
+
+    removeMailbox: (id: string) => {
+      set((state) => ({
+        mailboxes: state.mailboxes.filter((mb) => mb.id !== id),
+      }))
+    },
 
     loadRealData: async () => {
       const domain = get().domain
