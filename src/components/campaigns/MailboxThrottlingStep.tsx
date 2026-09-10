@@ -36,6 +36,8 @@ export function MailboxThrottlingStep({
   maxDelaySeconds,
   setMaxDelaySeconds,
   totalLeads,
+  subject,
+  bodyTemplate,
   validationError,
 }: MailboxThrottlingStepProps) {
   const { mailboxes } = useCampaignStore()
@@ -312,6 +314,13 @@ export function MailboxThrottlingStep({
               Dispatch a single live preview message to test SPF/DKIM authentication and layout in your inbox.
             </span>
           </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 bg-white/70 px-3 py-1.5 rounded-lg border border-slate-200/60">
+          <span className="font-semibold text-slate-700 shrink-0">Test Message Subject:</span>
+          <span className="font-mono text-slate-600 truncate">
+            &quot;{subject || '(no subject specified)'}&quot;
+          </span>
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-2">

@@ -121,21 +121,33 @@ export function BlastStudioModal() {
     if (targetStep < currentStep) {
       setStepError(null)
       setCurrentStep(targetStep)
-    } else if (targetStep > currentStep) {
-      // Validate current before jumping forward
-      if (currentStep === 1) {
-        const val = validateAudienceStep(campaignName, parsedData.leads.length)
-        if (!val.isValid) {
-          setStepError(val.error || 'Invalid audience setup')
-          return
-        }
-      } else if (currentStep === 2) {
-        const val = validateMessageStep(subject, bodyTemplate)
-        if (!val.isValid) {
-          setStepError(val.error || 'Invalid message setup')
+      return
+    }
+
+    if (targetStep > currentStep) {
+      // Validate all prerequisite steps up to targetStep
+      if (targetStep >= 2) {
+        const val1 = validateAudienceStep(campaignName, parsedData.leads.length)
+        if (!val1.isValid) {
+          setStepError(val1.error || 'Please complete Step 1 (Audience) before proceeding.')
           return
         }
       }
+      if (targetStep >= 3) {
+        const val2 = validateMessageStep(subject, bodyTemplate)
+        if (!val2.isValid) {
+          setStepError(val2.error || 'Please complete Step 2 (Message) before proceeding.')
+          return
+        }
+      }
+      if (targetStep >= 4) {
+        const val3 = validateMailboxStep(selectedMailboxes, minDelaySeconds, maxDelaySeconds)
+        if (!val3.isValid) {
+          setStepError(val3.error || 'Please complete Step 3 (Senders & Throttle) before proceeding.')
+          return
+        }
+      }
+
       setStepError(null)
       setCurrentStep(targetStep)
     }
@@ -168,6 +180,16 @@ export function BlastStudioModal() {
         setIsLaunching(false)
         setBlastModalOpen(false)
         setCurrentStep(1)
+        setCampaignName('Q3 Enterprise Outbound Blast')
+        setRawCsv('')
+        setParsedData({ headers: [], leads: [], invalidCount: 0 })
+        setSubject('{Quick question|Touching base regarding} {{company}} deliverability')
+        setBodyTemplate(
+          'Hi {{firstName|there}},\n\nNoticed {{company}} is scaling outreach infrastructure. We route through gateways.global to ensure 99%+ inbox placement.\n\nBest,\nAlex\n\nPS: Reply stop to opt out.'
+        )
+        setMinDelaySeconds(20)
+        setMaxDelaySeconds(45)
+        setStepError(null)
       }, 700)
     } catch {
       setIsLaunching(false)
