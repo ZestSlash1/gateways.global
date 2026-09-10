@@ -21,7 +21,10 @@ export function useGsapEntrance(refs: (RefObject<HTMLElement | null> | null)[]) 
     return () => {
       tl.kill()
     }
-  }, [refs])
+    // Entrance animation should run once on mount, not re-fire on every
+    // store update — `refs` is a fresh array literal on each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 }
 
 export function useCountUp(value: number, decimals = 0, suffix = '') {

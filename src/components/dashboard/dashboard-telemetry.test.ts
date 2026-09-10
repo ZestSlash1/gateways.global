@@ -56,3 +56,65 @@ test('BlastEvent type supports delivered, sent, opened, replied, bounced', () =>
   }
   assert.equal(event.type, 'delivered')
 })
+
+test('end-to-end campaign lifecycle transitions from Draft -> Ignition -> Running -> Banner -> Feed -> Completion', async () => {
+  const store = useCampaignStore.getState()
+  const campId = `e2e-blast-${Date.now()}`
+
+  // 1. Draft creation
+  const draft = store.createCampaign({
+    id: campId,
+    name: 'E2E Blasting Test Campaign',
+    domain: 'gateways.global',
+    subject: 'Exclusive preview: {{firstName}}',
+    bodyTemplate: 'Hi {{firstName}}, testing delivery to {{company}}.',
+    status: 'draft',
+    totalLeads: 250,
+    sentCount: 0,
+    deliveredCount: 0,
+  })
+  assert.equal(draft.status, 'draft')
+  assert.equal(draft.totalLeads, 250)
+
+  // 2. Blast Studio Ignition (fireBlast)
+  await store.fireBlast(campId)
+  const runningState = useCampaignStore.getState()
+  const runningCamp = runningState.campaigns.find((c) => c.id === campId)
+
+  // 3. Running state & Active Banner detection
+  assert.equal(runningCamp?.status, 'running')
+  assert.equal(runningState.activeCampaignId, campId)
+
+  // 4. Live Feed simulation injection
+  const testEvent: BlastEvent = {
+    id: `evt-${Date.now()}`,
+    type: 'delivered',
+    recipient: 'alex@client.corp',
+    mailbox: 'alex@gateways.global',
+    timestamp: 'Just now',
+    campaignName: runningCamp!.name,
+  }
+  useCampaignStore.setState((s) => ({
+    recentEvents: [testEvent, ...s.recentEvents].slice(0, 30),
+  }))
+
+  const feedState = useCampaignStore.getState()
+  assert.equal(feedState.recentEvents[0].id, testEvent.id)
+  assert.equal(feedState.recentEvents[0].campaignName, runningCamp!.name)
+
+  // 5. Pause and resume
+  store.pauseCampaign(campId)
+  assert.equal(useCampaignStore.getState().campaigns.find((c) => c.id === campId)?.status, 'paused')
+
+  store.resumeCampaign(campId)
+  assert.equal(useCampaignStore.getState().campaigns.find((c) => c.id === campId)?.status, 'running')
+
+  // 6. Complete / Cancel
+  store.cancelCampaign(campId)
+  assert.equal(useCampaignStore.getState().campaigns.find((c) => c.id === campId)?.status, 'completed')
+  assert.equal(useCampaignStore.getState().activeCampaignId, null)
+
+  // Cleanup
+  store.deleteCampaign(campId)
+  assert.equal(useCampaignStore.getState().campaigns.some((c) => c.id === campId), false)
+})

@@ -12,8 +12,9 @@ import {
 } from 'recharts'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { useCampaignStore } from '@/lib/campaign-store'
 
-const rampScheduleData = [
+const fallbackRampScheduleData = [
   { stage: 'Day 1', target: 500, delivered: 498, reputation: 99.8 },
   { stage: 'Day 2', target: 1000, delivered: 994, reputation: 99.6 },
   { stage: 'Day 3', target: 1800, delivered: 1785, reputation: 99.4 },
@@ -27,6 +28,17 @@ const rampScheduleData = [
 ]
 
 export const RampChart = React.forwardRef<HTMLDivElement>((_, ref) => {
+  const { sendStatsRows } = useCampaignStore()
+
+  const rampScheduleData = sendStatsRows.length > 0
+    ? sendStatsRows.map((row) => ({
+        stage: new Date(row.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        target: row.sent_count,
+        delivered: row.delivered_count,
+        reputation: row.sent_count ? Math.round((row.delivered_count / row.sent_count) * 1000) / 10 : 100,
+      }))
+    : fallbackRampScheduleData
+
   return (
     <Card ref={ref} className="card-opaque p-6 rounded-2xl space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
