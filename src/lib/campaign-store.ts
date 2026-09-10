@@ -54,7 +54,7 @@ export interface BlastQueueItem {
 
 export interface BlastEvent {
   id: string
-  type: 'sent' | 'opened' | 'bounced' | 'replied'
+  type: 'sent' | 'delivered' | 'opened' | 'bounced' | 'replied'
   recipient: string
   mailbox: string
   timestamp: string
@@ -86,6 +86,8 @@ export interface CampaignStore {
   campaigns: Campaign[]
   activeCampaignId: string | null
   recentEvents: BlastEvent[]
+  blastModalOpen: boolean
+  setBlastModalOpen: (open: boolean) => void
   createCampaign: (data: Partial<Campaign>) => Campaign
   pauseCampaign: (id: string) => void
   resumeCampaign: (id: string) => void
@@ -341,6 +343,8 @@ function ensureTickerStarted(
       ? 'opened'
       : isBounced
       ? 'bounced'
+      : isDelivered && Math.random() < 0.5
+      ? 'delivered'
       : 'sent'
 
     const randName = sampleNames[Math.floor(Math.random() * sampleNames.length)]
@@ -438,6 +442,8 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     campaigns: initialCampaigns,
     activeCampaignId: 'camp-q3-enterprise',
     recentEvents: initialRecentEvents,
+    blastModalOpen: false,
+    setBlastModalOpen: (open: boolean) => set({ blastModalOpen: open }),
 
     createCampaign: (data: Partial<Campaign>) => {
       const newCampaign: Campaign = {

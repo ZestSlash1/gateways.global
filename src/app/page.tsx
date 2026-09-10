@@ -1,13 +1,15 @@
 'use client'
 
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { useGsapEntrance } from '@/lib/gsap-hooks'
 import { useCampaignStore } from '@/lib/campaign-store'
+import { ActiveBlastBanner } from '@/components/dashboard/ActiveBlastBanner'
+import { LiveStreamFeed } from '@/components/dashboard/LiveStreamFeed'
+import { PipelineStrip } from '@/components/dashboard/PipelineStrip'
 import { StatCard } from '@/components/dashboard/StatCard'
 import { DeliveryMiniCard } from '@/components/dashboard/DeliveryMiniCard'
 import { RampChart } from '@/components/dashboard/RampChart'
 import { EngagementFunnel } from '@/components/dashboard/EngagementFunnel'
-import { PipelineStrip } from '@/components/dashboard/PipelineStrip'
 import {
   Send,
   CheckCircle,
@@ -17,16 +19,30 @@ import {
 } from 'lucide-react'
 
 export default function OverviewPage() {
-  const { stats, domain, rampDay, totalRampDays, isLive } = useCampaignStore()
+  const { stats, domain, rampDay, totalRampDays, isLive, loadRealData } = useCampaignStore()
+
+  useEffect(() => {
+    loadRealData()
+  }, [loadRealData])
 
   // Refs for GSAP staggered entrance
   const headerRef = useRef<HTMLDivElement>(null)
+  const blastBannerRef = useRef<HTMLDivElement>(null)
   const pipelineRef = useRef<HTMLDivElement>(null)
   const statsRef = useRef<HTMLDivElement>(null)
   const miniCardsRef = useRef<HTMLDivElement>(null)
   const chartsRef = useRef<HTMLDivElement>(null)
+  const streamFeedRef = useRef<HTMLDivElement>(null)
 
-  useGsapEntrance([headerRef, pipelineRef, statsRef, miniCardsRef, chartsRef])
+  useGsapEntrance([
+    headerRef,
+    blastBannerRef,
+    pipelineRef,
+    statsRef,
+    miniCardsRef,
+    chartsRef,
+    streamFeedRef,
+  ])
 
   return (
     <div className="space-y-6">
@@ -55,6 +71,9 @@ export default function OverviewPage() {
           </p>
         </div>
       </div>
+
+      {/* Live Active Blast Telemetry Banner or Standby Card */}
+      <ActiveBlastBanner ref={blastBannerRef} />
 
       {/* 5-Node Pipeline Strip */}
       <PipelineStrip ref={pipelineRef} />
@@ -131,6 +150,9 @@ export default function OverviewPage() {
         <RampChart />
         <EngagementFunnel />
       </div>
+
+      {/* Real-time Cyber-Telemetry Dispatch Stream */}
+      <LiveStreamFeed ref={streamFeedRef} />
     </div>
   )
 }
