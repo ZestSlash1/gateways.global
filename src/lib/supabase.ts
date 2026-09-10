@@ -189,7 +189,9 @@ export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
   }
 }
 
-export async function insertCampaign(campaignData: any): Promise<{ data: any; error: any }> {
+export async function insertCampaign(
+  campaignData: Partial<Campaign> & Record<string, unknown>
+): Promise<{ data: any; error: any }> {
   if (!supabase) {
     return {
       data: {

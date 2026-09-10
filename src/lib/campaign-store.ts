@@ -338,6 +338,7 @@ function ensureTickerStarted(
         campaigns: s.campaigns.map((c) =>
           c.id === activeCampaignId ? { ...c, status: 'completed' } : c
         ),
+        activeCampaignId: s.activeCampaignId === activeCampaignId ? null : s.activeCampaignId,
       }))
       return
     }
