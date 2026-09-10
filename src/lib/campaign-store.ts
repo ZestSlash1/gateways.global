@@ -91,6 +91,8 @@ export interface CampaignStore {
   createCampaign: (data: Partial<Campaign>) => Campaign
   pauseCampaign: (id: string) => void
   resumeCampaign: (id: string) => void
+  cancelCampaign: (id: string) => void
+  deleteCampaign: (id: string) => void
   fireBlast: (campaignId: string) => Promise<void>
   setActiveCampaignId: (id: string | null) => void
 
@@ -528,6 +530,36 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           // Graceful fallback
         })
       }
+    },
+
+    cancelCampaign: (id: string) => {
+      set((state) => ({
+        campaigns: state.campaigns.map((c) =>
+          c.id === id ? { ...c, status: 'paused' as const } : c
+        ),
+        activeCampaignId: state.activeCampaignId === id ? null : state.activeCampaignId,
+      }))
+
+      if (typeof window !== 'undefined') {
+        fetch('/api/campaigns/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            campaignId: id,
+            action: 'pause',
+            domain: get().domain,
+          }),
+        }).catch(() => {
+          // Graceful fallback
+        })
+      }
+    },
+
+    deleteCampaign: (id: string) => {
+      set((state) => ({
+        campaigns: state.campaigns.filter((c) => c.id !== id),
+        activeCampaignId: state.activeCampaignId === id ? null : state.activeCampaignId,
+      }))
     },
 
     fireBlast: async (campaignId: string) => {

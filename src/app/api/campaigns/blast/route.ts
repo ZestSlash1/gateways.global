@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 interface BlastRequestBody {
   campaignId: string
-  action?: 'start' | 'pause' | 'resume'
+  action?: 'start' | 'pause' | 'resume' | 'cancel'
   domain?: string
 }
 
