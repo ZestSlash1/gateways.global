@@ -9,7 +9,8 @@ interface BlastRequestBody {
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json().catch(() => ({}))) as Partial<BlastRequestBody>
-    const { campaignId, action = 'start', domain = 'gateways.global' } = body
+    const { campaignId, action = 'start' } = body
+    const domain = typeof body.domain === 'string' && body.domain.trim() ? body.domain.trim() : 'gateways.global'
 
     if (!campaignId || typeof campaignId !== 'string' || !campaignId.trim()) {
       return NextResponse.json(
@@ -26,11 +27,12 @@ export async function POST(request: NextRequest) {
         const res = await fetch(webhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
             event: 'campaign_blast',
             campaignId: campaignId.trim(),
             action,
-            domain: domain.trim(),
+            domain,
             timestamp: new Date().toISOString(),
           }),
         })
@@ -43,7 +45,6 @@ export async function POST(request: NextRequest) {
               ok: false,
               campaignId: campaignId.trim(),
               error: 'n8n webhook failed',
-              simulated: true,
               status: action,
             },
             { status: 502 }
@@ -57,13 +58,12 @@ export async function POST(request: NextRequest) {
           dispatchedToWebhook: true,
         })
       } catch (err) {
-        console.warn('[Blast API] n8n webhook connection failed, falling back to simulated dispatch:', err)
+        console.warn('[Blast API] n8n webhook connection failed:', err)
         return NextResponse.json(
           {
             ok: false,
             campaignId: campaignId.trim(),
             error: 'n8n webhook failed',
-            simulated: true,
             status: action,
           },
           { status: 502 }
