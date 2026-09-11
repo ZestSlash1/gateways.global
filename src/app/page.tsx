@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import { useGsapEntrance } from '@/lib/gsap-hooks'
 import { useCampaignStore } from '@/lib/campaign-store'
+import { SendReadiness } from '@/components/dashboard/SendReadiness'
 import { ActiveBlastBanner } from '@/components/dashboard/ActiveBlastBanner'
 import { LiveStreamFeed } from '@/components/dashboard/LiveStreamFeed'
 import { PipelineStrip } from '@/components/dashboard/PipelineStrip'
@@ -27,6 +28,7 @@ export default function OverviewPage() {
 
   // Refs for GSAP staggered entrance
   const headerRef = useRef<HTMLDivElement>(null)
+  const sendReadinessRef = useRef<HTMLDivElement>(null)
   const blastBannerRef = useRef<HTMLDivElement>(null)
   const pipelineRef = useRef<HTMLDivElement>(null)
   const statsRef = useRef<HTMLDivElement>(null)
@@ -36,6 +38,7 @@ export default function OverviewPage() {
 
   useGsapEntrance([
     headerRef,
+    sendReadinessRef,
     blastBannerRef,
     pipelineRef,
     statsRef,
@@ -71,6 +74,9 @@ export default function OverviewPage() {
           </p>
         </div>
       </div>
+
+      {/* Traffic-Light Send Readiness Indicator */}
+      <SendReadiness ref={sendReadinessRef} />
 
       {/* Live Active Blast Telemetry Banner or Standby Card */}
       <ActiveBlastBanner ref={blastBannerRef} />
