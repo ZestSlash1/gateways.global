@@ -25,30 +25,6 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} font-sans antialiased h-full`}>
       <body className="min-h-full bg-slate-50 text-slate-900 relative">
-        {/* Global SVG displacement filter definition for liquid glass refraction */}
-        <svg
-          className="fixed -z-50 w-0 h-0 pointer-events-none opacity-0"
-          aria-hidden="true"
-        >
-          <defs>
-            <filter id="liquid-refract-filter" x="0" y="0" width="100%" height="100%">
-              <feTurbulence
-                type="fractalNoise"
-                baseFrequency="0.03"
-                numOctaves="2"
-                result="noise"
-              />
-              <feDisplacementMap
-                in="SourceGraphic"
-                in2="noise"
-                scale="10"
-                xChannelSelector="R"
-                yChannelSelector="G"
-              />
-            </filter>
-          </defs>
-        </svg>
-
         {/* GSAP-animated drifting gradient blobs */}
         <BgBlobs />
 
