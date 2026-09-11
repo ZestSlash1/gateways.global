@@ -4,11 +4,6 @@
  * Supports safe lookup caching and fallback for mock/local environments.
  */
 
-import dns from 'dns'
-import { promisify } from 'util'
-
-const resolve4Async = promisify(dns.resolve4)
-
 export interface BlacklistListing {
   list: string
   status: 'clean' | 'listed'
@@ -18,6 +13,19 @@ export interface BlacklistListing {
 export interface BlacklistCheckResult {
   listed: boolean
   listings: BlacklistListing[]
+}
+
+// Safely resolve DNS in Node.js environments without breaking client bundling
+async function resolve4Safely(target: string): Promise<string[]> {
+  if (typeof window !== 'undefined') {
+    return []
+  }
+  try {
+    const dns = await import('node:dns')
+    return await dns.promises.resolve4(target)
+  } catch {
+    return []
+  }
 }
 
 // Major reputable RBL providers
@@ -51,10 +59,10 @@ const MOCK_BLACKLISTED_DOMAINS = new Set([
 async function queryDnsbl(reversedIp: string, zone: string): Promise<boolean> {
   try {
     const queryHost = `${reversedIp}.${zone}`
-    const records = await resolve4Async(queryHost)
+    const records = await resolve4Safely(queryHost)
     // 127.0.0.x responses indicate listing
     return records && records.length > 0 && records.some((r) => r.startsWith('127.0.0.'))
-  } catch (err: any) {
+  } catch {
     // NXDOMAIN (code ENOTFOUND or ENODATA) means not listed
     return false
   }
@@ -125,7 +133,7 @@ export async function checkBlacklists(
       targetIps = [target]
     } else {
       try {
-        targetIps = await resolve4Async(target)
+        targetIps = await resolve4Safely(target)
       } catch {
         targetIps = []
       }
