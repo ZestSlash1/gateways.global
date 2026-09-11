@@ -286,3 +286,313 @@ export async function updateCampaignStatus(
     return { ok: false }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Enforcement & UX Layer: Types and Helpers
+// ---------------------------------------------------------------------------
+
+export interface SuppressionItem {
+  id?: string
+  domain: string
+  email: string
+  reason: 'hard_bounce' | 'complaint' | 'unsubscribe' | 'manual'
+  campaign_id?: string | null
+  created_at?: string
+}
+
+export interface DomainSettings {
+  domain: string
+  business_name: string
+  mailing_address: string
+  unsubscribe_url: string
+  updated_at?: string
+}
+
+export interface AuditLogEntry {
+  id?: string
+  actor: string
+  action: string
+  campaign_id?: string | null
+  detail?: Record<string, any> | null
+  created_at?: string
+}
+
+export interface MessageTemplate {
+  id?: string
+  domain: string
+  name: string
+  subject: string
+  body_template: string
+  created_at?: string
+}
+
+// In-memory fallbacks when Supabase is unconfigured / offline
+const mockSuppressionList: SuppressionItem[] = []
+const mockDomainSettings: Record<string, DomainSettings> = {}
+const mockAuditLog: AuditLogEntry[] = []
+const mockMessageTemplates: MessageTemplate[] = []
+
+export async function fetchSuppressionList(domain: string): Promise<SuppressionItem[]> {
+  if (!supabase) {
+    return mockSuppressionList.filter((item) => item.domain === domain)
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('suppression_list')
+      .select('*')
+      .eq('domain', domain)
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('Error fetching suppression list from Supabase:', error)
+      return mockSuppressionList.filter((item) => item.domain === domain)
+    }
+
+    return (data || []) as SuppressionItem[]
+  } catch (err) {
+    console.error('Exception fetching suppression list from Supabase:', err)
+    return mockSuppressionList.filter((item) => item.domain === domain)
+  }
+}
+
+export async function insertSuppressionItem(
+  item: Omit<SuppressionItem, 'id' | 'created_at'> & { id?: string; created_at?: string }
+): Promise<{ data: SuppressionItem | null; error: any }> {
+  if (!supabase) {
+    const existingIndex = mockSuppressionList.findIndex(
+      (s) => s.domain === item.domain && s.email.toLowerCase() === item.email.toLowerCase()
+    )
+    const record: SuppressionItem = {
+      id: item.id || `supp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      domain: item.domain,
+      email: item.email.toLowerCase(),
+      reason: item.reason,
+      campaign_id: item.campaign_id ?? null,
+      created_at: item.created_at || new Date().toISOString(),
+    }
+    if (existingIndex >= 0) {
+      mockSuppressionList[existingIndex] = record
+    } else {
+      mockSuppressionList.push(record)
+    }
+    return { data: record, error: null }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('suppression_list')
+      .insert({
+        ...item,
+        email: item.email.toLowerCase(),
+      })
+      .select()
+      .single()
+
+    if (error) {
+      console.error('Error inserting into suppression_list:', error)
+      return { data: null, error }
+    }
+
+    return { data: data as SuppressionItem, error: null }
+  } catch (err) {
+    console.error('Exception inserting into suppression_list:', err)
+    return { data: null, error: err }
+  }
+}
+
+export async function fetchDomainSettings(domain: string): Promise<DomainSettings | null> {
+  if (!supabase) {
+    return (
+      mockDomainSettings[domain] || {
+        domain,
+        business_name: 'Gateways Global Inc.',
+        mailing_address: '100 Montgomery St, Suite 1500, San Francisco, CA 94104',
+        unsubscribe_url: `https://${domain}/unsubscribe`,
+        updated_at: new Date().toISOString(),
+      }
+    )
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('domain_settings')
+      .select('*')
+      .eq('domain', domain)
+      .maybeSingle()
+
+    if (error) {
+      console.error('Error fetching domain_settings from Supabase:', error)
+      return mockDomainSettings[domain] || null
+    }
+
+    return (data as DomainSettings) || null
+  } catch (err) {
+    console.error('Exception fetching domain_settings from Supabase:', err)
+    return mockDomainSettings[domain] || null
+  }
+}
+
+export async function upsertDomainSettings(
+  settings: DomainSettings
+): Promise<{ data: DomainSettings | null; error: any }> {
+  if (!supabase) {
+    const updated: DomainSettings = {
+      ...settings,
+      updated_at: new Date().toISOString(),
+    }
+    mockDomainSettings[settings.domain] = updated
+    return { data: updated, error: null }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('domain_settings')
+      .upsert({
+        ...settings,
+        updated_at: new Date().toISOString(),
+      })
+      .select()
+      .single()
+
+    if (error) {
+      console.error('Error upserting domain_settings:', error)
+      return { data: null, error }
+    }
+
+    return { data: data as DomainSettings, error: null }
+  } catch (err) {
+    console.error('Exception upserting domain_settings:', err)
+    return { data: null, error: err }
+  }
+}
+
+export async function fetchAuditLog(domainOrCampaignId?: {
+  campaignId?: string
+  limit?: number
+}): Promise<AuditLogEntry[]> {
+  const limit = domainOrCampaignId?.limit || 50
+
+  if (!supabase) {
+    let list = [...mockAuditLog]
+    if (domainOrCampaignId?.campaignId) {
+      list = list.filter((l) => l.campaign_id === domainOrCampaignId.campaignId)
+    }
+    return list.slice(0, limit)
+  }
+
+  try {
+    let query = supabase.from('audit_log').select('*').order('created_at', { ascending: false }).limit(limit)
+
+    if (domainOrCampaignId?.campaignId) {
+      query = query.eq('campaign_id', domainOrCampaignId.campaignId)
+    }
+
+    const { data, error } = await query
+
+    if (error) {
+      console.error('Error fetching audit_log from Supabase:', error)
+      return []
+    }
+
+    return (data || []) as AuditLogEntry[]
+  } catch (err) {
+    console.error('Exception fetching audit_log from Supabase:', err)
+    return []
+  }
+}
+
+export async function insertAuditLog(
+  entry: Omit<AuditLogEntry, 'id' | 'created_at'> & { id?: string; created_at?: string }
+): Promise<{ data: AuditLogEntry | null; error: any }> {
+  if (!supabase) {
+    const record: AuditLogEntry = {
+      id: entry.id || `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      actor: entry.actor,
+      action: entry.action,
+      campaign_id: entry.campaign_id ?? null,
+      detail: entry.detail ?? null,
+      created_at: entry.created_at || new Date().toISOString(),
+    }
+    mockAuditLog.unshift(record)
+    return { data: record, error: null }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('audit_log')
+      .insert(entry)
+      .select()
+      .single()
+
+    if (error) {
+      console.error('Error inserting into audit_log:', error)
+      return { data: null, error }
+    }
+
+    return { data: data as AuditLogEntry, error: null }
+  } catch (err) {
+    console.error('Exception inserting into audit_log:', err)
+    return { data: null, error: err }
+  }
+}
+
+export async function fetchMessageTemplates(domain: string): Promise<MessageTemplate[]> {
+  if (!supabase) {
+    return mockMessageTemplates.filter((t) => t.domain === domain)
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('message_templates')
+      .select('*')
+      .eq('domain', domain)
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('Error fetching message_templates from Supabase:', error)
+      return mockMessageTemplates.filter((t) => t.domain === domain)
+    }
+
+    return (data || []) as MessageTemplate[]
+  } catch (err) {
+    console.error('Exception fetching message_templates from Supabase:', err)
+    return mockMessageTemplates.filter((t) => t.domain === domain)
+  }
+}
+
+export async function insertMessageTemplate(
+  template: Omit<MessageTemplate, 'id' | 'created_at'> & { id?: string; created_at?: string }
+): Promise<{ data: MessageTemplate | null; error: any }> {
+  if (!supabase) {
+    const record: MessageTemplate = {
+      id: template.id || `tmpl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      domain: template.domain,
+      name: template.name,
+      subject: template.subject,
+      body_template: template.body_template,
+      created_at: template.created_at || new Date().toISOString(),
+    }
+    mockMessageTemplates.unshift(record)
+    return { data: record, error: null }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('message_templates')
+      .insert(template)
+      .select()
+      .single()
+
+    if (error) {
+      console.error('Error inserting into message_templates:', error)
+      return { data: null, error }
+    }
+
+    return { data: data as MessageTemplate, error: null }
+  } catch (err) {
+    console.error('Exception inserting into message_templates:', err)
+    return { data: null, error: err }
+  }
+}
+
