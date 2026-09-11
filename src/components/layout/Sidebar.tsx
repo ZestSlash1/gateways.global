@@ -69,6 +69,12 @@ export function SidebarContent({ onNavigate }: SidebarContentProps = {}) {
       icon: Flame,
       isActive: pathname === '/manage' && currentHash === '#health',
     },
+    {
+      label: 'Audit Log',
+      href: '/audit',
+      icon: ShieldCheck,
+      isActive: pathname === '/audit' || pathname.startsWith('/audit/'),
+    },
   ]
 
   return (
