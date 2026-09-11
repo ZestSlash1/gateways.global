@@ -537,9 +537,44 @@ export async function insertAuditLog(
   }
 }
 
+export const STARTER_TEMPLATES: Omit<MessageTemplate, 'id' | 'domain' | 'created_at'>[] = [
+  {
+    name: 'Executive Enterprise Outreach',
+    subject: '{Quick question|Touching base regarding} {{company}} deliverability',
+    body_template: 'Hi {{firstName|there}},\n\nNoticed {{company}} is scaling outreach infrastructure. We route through gateways.global to ensure 99%+ inbox placement.\n\nWould you have 10 minutes this week for a brief technical alignment?\n\nBest,\nAlex',
+  },
+  {
+    name: 'SaaS Growth Teardown',
+    subject: '{Scaling outbound|Cold email deliverability} for {{company}}',
+    body_template: 'Hey {{firstName|there}},\n\nSaw your product update for {{company}}. Wanted to see how your growth team handles inbox warmup and domain reputation.\n\nWe put together a quick deliverability benchmark for teams at your stage.\n\nOpen to reviewing the breakdown?\n\nCheers,\nAlex',
+  },
+  {
+    name: 'Partnership Touchpoint',
+    subject: '{Exploring collaboration|Synergy inquiry} with {{company}}',
+    body_template: 'Hi {{firstName|there}},\n\nFollowing up on {{company}}\'s expansion into enterprise accounts. We are partnering with category leaders to streamline multi-domain routing.\n\nLet me know if you\'re open to connecting briefly.\n\nRegards,\nAlex',
+  },
+]
+
+export function getStarterTemplatesForDomain(domain: string): MessageTemplate[] {
+  return STARTER_TEMPLATES.map((tmpl, idx) => ({
+    id: `starter-${domain}-${idx + 1}`,
+    domain,
+    name: tmpl.name,
+    subject: tmpl.subject,
+    body_template: tmpl.body_template,
+    created_at: new Date(Date.now() - (3 - idx) * 3600000).toISOString(),
+  }))
+}
+
 export async function fetchMessageTemplates(domain: string): Promise<MessageTemplate[]> {
   if (!supabase) {
-    return mockMessageTemplates.filter((t) => t.domain === domain)
+    const existing = mockMessageTemplates.filter((t) => t.domain === domain)
+    if (existing.length === 0) {
+      const starters = getStarterTemplatesForDomain(domain)
+      starters.forEach((s) => mockMessageTemplates.push(s))
+      return [...starters]
+    }
+    return existing
   }
 
   try {
@@ -551,13 +586,30 @@ export async function fetchMessageTemplates(domain: string): Promise<MessageTemp
 
     if (error) {
       console.error('Error fetching message_templates from Supabase:', error)
-      return mockMessageTemplates.filter((t) => t.domain === domain)
+      const existing = mockMessageTemplates.filter((t) => t.domain === domain)
+      if (existing.length === 0) {
+        const starters = getStarterTemplatesForDomain(domain)
+        starters.forEach((s) => mockMessageTemplates.push(s))
+        return [...starters]
+      }
+      return existing
+    }
+
+    if (!data || data.length === 0) {
+      const starters = getStarterTemplatesForDomain(domain)
+      return starters
     }
 
     return (data || []) as MessageTemplate[]
   } catch (err) {
     console.error('Exception fetching message_templates from Supabase:', err)
-    return mockMessageTemplates.filter((t) => t.domain === domain)
+    const existing = mockMessageTemplates.filter((t) => t.domain === domain)
+    if (existing.length === 0) {
+      const starters = getStarterTemplatesForDomain(domain)
+      starters.forEach((s) => mockMessageTemplates.push(s))
+      return [...starters]
+    }
+    return existing
   }
 }
 
@@ -595,4 +647,35 @@ export async function insertMessageTemplate(
     return { data: null, error: err }
   }
 }
+
+export async function deleteMessageTemplate(
+  id: string
+): Promise<{ ok: boolean; error?: any }> {
+  if (!supabase) {
+    const idx = mockMessageTemplates.findIndex((t) => t.id === id)
+    if (idx >= 0) {
+      mockMessageTemplates.splice(idx, 1)
+      return { ok: true }
+    }
+    return { ok: true }
+  }
+
+  try {
+    const { error } = await supabase
+      .from('message_templates')
+      .delete()
+      .eq('id', id)
+
+    if (error) {
+      console.error('Error deleting from message_templates:', error)
+      return { ok: false, error }
+    }
+
+    return { ok: true }
+  } catch (err) {
+    console.error('Exception deleting from message_templates:', err)
+    return { ok: false, error: err }
+  }
+}
+
 

@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { simulateMessagePreview } from '../wizard-helpers'
-import { fetchDomainSettings, type DomainSettings } from '@/lib/supabase'
+import { fetchDomainSettings, fetchMessageTemplates, insertMessageTemplate, type DomainSettings, type MessageTemplate } from '@/lib/supabase'
 import { useCampaignStore } from '@/lib/campaign-store'
 import {
   Sparkles,
@@ -17,6 +17,11 @@ import {
   Building2,
   MapPin,
   ExternalLink,
+  BookmarkPlus,
+  FileText,
+  Check,
+  FolderOpen,
+  X,
 } from 'lucide-react'
 
 interface MessageStepProps {
@@ -51,6 +56,18 @@ export function MessageStep({
   const [spinCount, setSpinCount] = useState(0)
   const [domainSettings, setDomainSettings] = useState<DomainSettings | null>(null)
 
+  // Template state
+  const [templates, setTemplates] = useState<MessageTemplate[]>([])
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('')
+  const [isLoadingTemplates, setIsLoadingTemplates] = useState(false)
+  const [templateFeedback, setTemplateFeedback] = useState<string | null>(null)
+
+  // Save as template modal state
+  const [isSaveModalOpen, setIsSaveModalOpen] = useState(false)
+  const [newTemplateName, setNewTemplateName] = useState('')
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [isSavingTemplate, setIsSavingTemplate] = useState(false)
+
   const subjectRef = useRef<HTMLInputElement>(null)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
 
@@ -71,6 +88,98 @@ export function MessageStep({
       mounted = false
     }
   }, [activeDomain])
+
+  // Fetch templates for active domain
+  useEffect(() => {
+    let mounted = true
+    async function loadTemplates() {
+      setIsLoadingTemplates(true)
+      try {
+        const tmpls = await fetchMessageTemplates(activeDomain)
+        if (mounted) {
+          setTemplates(tmpls)
+        }
+      } catch (err) {
+        console.error('Error fetching message templates:', err)
+      } finally {
+        if (mounted) {
+          setIsLoadingTemplates(false)
+        }
+      }
+    }
+    loadTemplates()
+    return () => {
+      mounted = false
+    }
+  }, [activeDomain])
+
+  // Handle template selection
+  const handleSelectTemplate = (templateId: string) => {
+    setSelectedTemplateId(templateId)
+    if (!templateId) return
+
+    const selected = templates.find((t) => t.id === templateId)
+    if (selected) {
+      setSubject(selected.subject)
+      setBodyTemplate(selected.body_template)
+      setTemplateFeedback(`Template "${selected.name}" loaded`)
+      setTimeout(() => {
+        setTemplateFeedback(null)
+      }, 3500)
+    }
+  }
+
+  // Handle saving new template
+  const handleSaveTemplateSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault()
+    setSaveError(null)
+
+    const trimmedName = newTemplateName.trim()
+    if (!trimmedName) {
+      setSaveError('Please provide a name for this template.')
+      return
+    }
+
+    if (!subject.trim()) {
+      setSaveError('Subject cannot be empty.')
+      return
+    }
+
+    if (!bodyTemplate.trim()) {
+      setSaveError('Body cannot be empty.')
+      return
+    }
+
+    setIsSavingTemplate(true)
+    try {
+      const res = await insertMessageTemplate({
+        domain: activeDomain,
+        name: trimmedName,
+        subject,
+        body_template: bodyTemplate,
+      })
+
+      if (res.error || !res.data) {
+        setSaveError(res.error?.message || 'Failed to save template.')
+        return
+      }
+
+      const saved = res.data
+      setTemplates((prev) => [saved, ...prev])
+      setSelectedTemplateId(saved.id || '')
+      setNewTemplateName('')
+      setIsSaveModalOpen(false)
+      setTemplateFeedback(`Saved "${saved.name}" to templates`)
+      setTimeout(() => {
+        setTemplateFeedback(null)
+      }, 3500)
+    } catch (err: any) {
+      console.error('Exception saving template:', err)
+      setSaveError(err.message || 'An unexpected error occurred.')
+    } finally {
+      setIsSavingTemplate(false)
+    }
+  }
 
   // Determine available variable chips
   const availableVars = headers.length > 0 ? headers : DEFAULT_VARIABLES
@@ -144,6 +253,145 @@ export function MessageStep({
 
   return (
     <div className="space-y-6">
+      {/* Template Toolbar: Load Template & Save as Template */}
+      <div className="p-3.5 rounded-2xl bg-gradient-to-r from-slate-50 via-indigo-50/30 to-slate-50 border border-slate-200/80 shadow-2xs space-y-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <div className="p-1.5 rounded-lg bg-indigo-600 text-white shadow-2xs">
+              <FolderOpen className="w-3.5 h-3.5" />
+            </div>
+            <div>
+              <span className="text-xs font-bold text-slate-800 block">Reusable Templates</span>
+              <span className="text-[10px] text-slate-500">
+                Load proven starter templates or save your high-converting copy
+              </span>
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex items-center gap-2">
+            {templateFeedback && (
+              <span className="inline-flex items-center gap-1 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg animate-fade-in font-medium">
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{templateFeedback}</span>
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setSaveError(null)
+                setIsSaveModalOpen(true)
+              }}
+              data-testid="save-template-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 hover:border-indigo-300 shadow-2xs hover:shadow-xs transition-all cursor-pointer active:scale-95"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Save as template</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Load Template Select Box */}
+        <div className="flex items-center gap-2 pt-1">
+          <label htmlFor="template-select" className="text-xs font-semibold text-slate-600 shrink-0 flex items-center gap-1">
+            <FileText className="w-3.5 h-3.5 text-slate-400" />
+            <span>Load Template:</span>
+          </label>
+          <div className="relative flex-1">
+            <select
+              id="template-select"
+              data-testid="load-template-select"
+              value={selectedTemplateId}
+              onChange={(e) => handleSelectTemplate(e.target.value)}
+              disabled={isLoadingTemplates}
+              className="w-full text-xs font-medium bg-white text-slate-800 border border-slate-200 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer shadow-2xs transition-all"
+            >
+              <option value="">-- Choose a template to load --</option>
+              {templates.map((tmpl) => (
+                <option key={tmpl.id} value={tmpl.id}>
+                  {tmpl.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Save Template Modal / Dialog */}
+      {isSaveModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-fade-in">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 border border-slate-200 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-indigo-600 text-white shadow-2xs">
+                  <BookmarkPlus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Save as Template</h3>
+                  <p className="text-[11px] text-slate-500">Save current subject & body for {activeDomain}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSaveModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTemplateSubmit} className="space-y-3.5">
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Template Name <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="template-name-input"
+                  placeholder="e.g. Cold Inbound Re-engagement"
+                  value={newTemplateName}
+                  onChange={(e) => setNewTemplateName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-medium text-slate-900"
+                />
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-[11px] text-slate-600 space-y-1">
+                <div className="font-semibold text-slate-700">Preview of content to be saved:</div>
+                <div className="truncate"><span className="text-slate-400">Subject:</span> {subject || '(empty)'}</div>
+                <div className="line-clamp-2"><span className="text-slate-400">Body:</span> {bodyTemplate || '(empty)'}</div>
+              </div>
+
+              {saveError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                  <span>{saveError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsSaveModalOpen(false)}
+                  className="px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  data-testid="save-template-submit"
+                  disabled={isSavingTemplate}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingTemplate ? 'Saving...' : 'Save Template'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Variable Chips Toolbar */}
       <div className="space-y-2 p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200/80">
         <div className="flex items-center justify-between">
