@@ -21,10 +21,22 @@ import {
   Zap,
   CheckCircle2,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react'
 
 export function SettingsSheet() {
-  const { domain, setDomain, rampDay, setRampDay, isLive, resetLaunch } = useCampaignStore()
+  const {
+    domain,
+    setDomain,
+    rampDay,
+    setRampDay,
+    isLive,
+    resetLaunch,
+    firstRunPreviewMode,
+    setFirstRunPreviewMode,
+    setTotalSent,
+    setTestEmailSent,
+  } = useCampaignStore()
   const [domainInput, setDomainInput] = useState(domain)
   const [saved, setSaved] = useState(false)
 
@@ -161,6 +173,60 @@ export function SettingsSheet() {
                     99.2% Healthy
                   </span>
                 </div>
+              </div>
+            </div>
+            <Separator className="bg-slate-200/60" />
+
+            {/* Developer / Evaluator Simulation Preview */}
+            <div className="space-y-3 p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-100">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                    First-Run Checklist Preview
+                  </span>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Preview onboarding flow for new domains with 0 completed sends.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFirstRunPreviewMode(!firstRunPreviewMode)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    firstRunPreviewMode ? 'bg-indigo-600' : 'bg-slate-300'
+                  }`}
+                  role="switch"
+                  aria-checked={firstRunPreviewMode}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      firstRunPreviewMode ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTotalSent(0)
+                    setTestEmailSent(false)
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-medium text-slate-700 transition-colors shadow-2xs"
+                >
+                  Reset Sent to 0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTotalSent(14820)
+                    setFirstRunPreviewMode(false)
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-medium text-slate-700 transition-colors shadow-2xs"
+                >
+                  Restore Active Telemetry
+                </button>
               </div>
             </div>
           </div>

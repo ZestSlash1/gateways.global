@@ -109,6 +109,14 @@ export interface CampaignStore {
   updateMailboxDailyLimit: (id: string, dailyLimit: number) => void
   removeMailbox: (id: string) => void
 
+  // First-Run Onboarding Checklist & Preview State
+  testEmailSent: boolean
+  firstRunPreviewMode: boolean
+  setTestEmailSent: (sent: boolean) => void
+  setFirstRunPreviewMode: (enabled: boolean) => void
+  setTotalSent: (count: number) => void
+  sendTestEmail: (toEmail: string) => Promise<{ success: boolean; messageId: string }>
+
   loadRealData: () => Promise<void>
   setDomain: (domain: string) => void
   setRampDay: (day: number) => void
@@ -453,6 +461,28 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     mailboxes: initialMailboxes,
     sendStatsRows: [],
     dataSource: 'mock',
+
+    // First-Run Onboarding Checklist & Preview State
+    testEmailSent: false,
+    firstRunPreviewMode: false,
+    setTestEmailSent: (sent: boolean) => set({ testEmailSent: sent }),
+    setFirstRunPreviewMode: (enabled: boolean) => set({ firstRunPreviewMode: enabled }),
+    setTotalSent: (count: number) =>
+      set((state) => ({
+        stats: {
+          ...state.stats,
+          totalSent: Math.max(0, count),
+        },
+      })),
+    sendTestEmail: async (toEmail: string) => {
+      // Simulate real/synthetic verification message dispatch
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      set({ testEmailSent: true })
+      return {
+        success: true,
+        messageId: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      }
+    },
 
     // Campaign State
     campaigns: initialCampaigns,
