@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useMemo } from 'react'
+import { useRouter } from 'next/navigation'
 import { useCampaignStore } from '@/lib/campaign-store'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -19,6 +20,8 @@ interface CampaignsHeaderProps {
 export const CampaignsHeader = React.forwardRef<HTMLDivElement, CampaignsHeaderProps>(
   ({ className = '' }, ref) => {
     const { campaigns, domain, stats, setBlastModalOpen } = useCampaignStore()
+
+    const router = useRouter()
 
     const metrics = useMemo(() => {
       const activeBlasts = campaigns.filter((c) => c.status === 'running').length
@@ -50,10 +53,7 @@ export const CampaignsHeader = React.forwardRef<HTMLDivElement, CampaignsHeaderP
     }, [campaigns, stats])
 
     const handleNewBlast = () => {
-      setBlastModalOpen(true)
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('conduit:open-blast-studio'))
-      }
+      router.push('/campaigns/new')
     }
 
     return (

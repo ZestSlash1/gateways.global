@@ -20,11 +20,7 @@ export function Topbar() {
   const [drawerOpen, setDrawerOpen] = useState(false)
 
   const handleNewBlast = () => {
-    setBlastModalOpen(true)
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('conduit:open-blast-studio'))
-    }
-    router.push('/campaigns?blast=new')
+    router.push('/campaigns/new')
   }
 
   return (

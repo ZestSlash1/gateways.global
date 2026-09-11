@@ -5,7 +5,6 @@ import { BgBlobs } from '@/components/layout/BgBlobs'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { Topbar } from '@/components/layout/Topbar'
 import { LaunchSequence } from '@/components/settings/LaunchSequence'
-import { BlastStudioModal } from '@/components/campaigns/BlastStudioModal'
 
 const inter = Inter({
   subsets: ['latin'],
@@ -43,9 +42,6 @@ export default function RootLayout({
 
         {/* Global Launch Sequence Modal */}
         <LaunchSequence />
-
-        {/* Flagship Blast Studio Wizard Modal */}
-        <BlastStudioModal />
       </body>
     </html>
   )

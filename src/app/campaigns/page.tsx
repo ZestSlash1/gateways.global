@@ -1,7 +1,8 @@
 'use client'
 
 import React, { useState, useMemo, useRef, Suspense, useEffect } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useSearchParams, useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
 import { useGsapEntrance } from '@/lib/gsap-hooks'
 import { CampaignsHeader } from '@/components/campaigns/CampaignsHeader'
@@ -25,21 +26,19 @@ import {
 type FilterTab = 'all' | 'active' | 'draft' | 'completed'
 
 function CampaignsPageContent() {
-  const { campaigns, setBlastModalOpen, domain } = useCampaignStore()
+  const { campaigns, domain } = useCampaignStore()
   const searchParams = useSearchParams()
+  const router = useRouter()
 
   const [activeTab, setActiveTab] = useState<FilterTab>('all')
   const [searchQuery, setSearchQuery] = useState('')
 
-  // Auto-trigger blast studio modal if query param blast=new is present
+  // Redirect to /campaigns/new if query param blast=new is present
   useEffect(() => {
     if (searchParams.get('blast') === 'new') {
-      setBlastModalOpen(true)
-      if (typeof window !== 'undefined') {
-        window.history.replaceState({}, '', '/campaigns')
-      }
+      router.replace('/campaigns/new')
     }
-  }, [searchParams, setBlastModalOpen])
+  }, [searchParams, router])
 
   // Refs for GSAP staggered entrance
   const headerRef = useRef<HTMLDivElement>(null)
@@ -243,14 +242,13 @@ function CampaignsPageContent() {
             </div>
 
             {campaigns.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => setBlastModalOpen(true)}
+              <Link
+                href="/campaigns/new"
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
               >
                 <Plus className="w-4 h-4" />
                 <span>Launch First Blast</span>
-              </button>
+              </Link>
             ) : (
               <button
                 type="button"
