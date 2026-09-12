@@ -91,6 +91,7 @@ export interface CampaignStore {
   createCampaign: (data: Partial<Campaign>) => Campaign
   pauseCampaign: (id: string) => void
   resumeCampaign: (id: string) => void
+  toggleCampaignStatus: (id: string) => void
   cancelCampaign: (id: string) => void
   deleteCampaign: (id: string) => void
   fireBlast: (campaignId: string) => Promise<void>
@@ -573,6 +574,16 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         }).catch(() => {
           // Graceful fallback
         })
+      }
+    },
+
+    toggleCampaignStatus: (id: string) => {
+      const camp = get().campaigns.find((c) => c.id === id)
+      if (!camp) return
+      if (camp.status === 'running') {
+        get().pauseCampaign(id)
+      } else {
+        get().resumeCampaign(id)
       }
     },
 
