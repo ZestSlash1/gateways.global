@@ -39,6 +39,7 @@ export function SettingsSheet() {
   } = useCampaignStore()
   const [domainInput, setDomainInput] = useState(domain)
   const [saved, setSaved] = useState(false)
+  const [open, setOpen] = useState(false)
 
   const handleSave = () => {
     setDomain(domainInput)
@@ -47,7 +48,7 @@ export function SettingsSheet() {
   }
 
   return (
-    <Sheet>
+    <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger
         render={
           <button
@@ -58,7 +59,7 @@ export function SettingsSheet() {
           </button>
         }
       />
-      <SheetContent className="w-full sm:max-w-md p-0 overflow-hidden bg-transparent border-0 shadow-none">
+      <SheetContent open={open} className="w-full sm:max-w-md p-0 overflow-hidden bg-transparent border-0 shadow-none">
         <LiquidGlassWrapper
           cornerRadius={0}
           blurAmount={0.15}

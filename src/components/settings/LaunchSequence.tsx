@@ -35,7 +35,7 @@ export function LaunchSequence() {
 
   return (
     <Dialog open={launchModalOpen} onOpenChange={setLaunchModalOpen}>
-      <DialogContent className="sm:max-w-[480px] p-6 glass border-white/60 shadow-2xl rounded-2xl">
+      <DialogContent open={launchModalOpen} className="sm:max-w-[480px] p-6 glass border-white/60 shadow-2xl rounded-2xl">
         <DialogHeader className="space-y-2">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-white shadow-md shadow-emerald-500/20">

@@ -247,6 +247,7 @@ export function MobileDrawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        open={open}
         side="left"
         className="w-[280px] sm:w-[300px] p-0 overflow-hidden bg-white/90 backdrop-blur-2xl border-r border-white/60 shadow-2xl"
       >

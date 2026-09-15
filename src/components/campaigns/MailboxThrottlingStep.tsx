@@ -170,10 +170,10 @@ export function MailboxThrottlingStep({
       </div>
 
       {/* Real-time Fleet Capacity Meter */}
-      <div className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200/80 space-y-2.5">
-        <div className="flex items-center justify-between text-xs">
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50/90 border border-slate-200/80 space-y-2.5">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1 text-xs">
           <div className="flex items-center gap-1.5 font-semibold text-slate-700">
-            <Layers className="w-4 h-4 text-indigo-600" />
+            <Layers className="w-4 h-4 text-indigo-600 shrink-0" />
             <span>Fleet Daily Capacity Meter</span>
           </div>
           <span className="font-mono text-xs font-bold text-slate-900">
@@ -200,17 +200,17 @@ export function MailboxThrottlingStep({
           />
         </div>
 
-        <div className="flex items-center justify-between text-[11px] text-slate-500">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1 text-[11px] text-slate-500">
           <span>Total Campaign Leads: <strong>{totalLeads.toLocaleString()}</strong></span>
           <span>
             {capacityInfo.isExceeded ? (
               <span className="text-amber-700 font-semibold flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" />
+                <AlertTriangle className="w-3 h-3 shrink-0" />
                 Exceeds 1-day quota by {capacityInfo.deficit.toLocaleString()} sends (auto-distributed across cycles)
               </span>
             ) : (
               <span className="text-emerald-700 font-medium flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" />
+                <CheckCircle2 className="w-3 h-3 shrink-0" />
                 Safe capacity: Fleet can fulfill entire list in 1 cycle
               </span>
             )}
@@ -219,10 +219,10 @@ export function MailboxThrottlingStep({
       </div>
 
       {/* Throttling Delay Controls & Jitter */}
-      <div className="p-4 rounded-2xl bg-white border border-slate-200/90 space-y-4 shadow-xs">
-        <div className="flex items-center justify-between">
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-white border border-slate-200/90 space-y-4 shadow-xs">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center shrink-0">
               <Sliders className="w-3.5 h-3.5" />
             </div>
             <div>
@@ -235,7 +235,7 @@ export function MailboxThrottlingStep({
             </div>
           </div>
 
-          <div className="text-right">
+          <div className="text-left sm:text-right">
             <span className="text-xs font-mono font-bold text-indigo-600">
               {minDelaySeconds}s – {maxDelaySeconds}s
             </span>

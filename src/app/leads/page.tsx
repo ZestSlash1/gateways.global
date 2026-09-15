@@ -377,7 +377,7 @@ export default function LeadsPage() {
 
       {/* Add Contact Modal */}
       <Dialog open={addContactModalOpen} onOpenChange={setAddContactModalOpen}>
-        <DialogContent className="sm:max-w-lg rounded-3xl p-6 space-y-4">
+        <DialogContent open={addContactModalOpen} className="sm:max-w-lg rounded-3xl p-6 space-y-4">
           <DialogHeader>
             <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-[#3382F9]" />

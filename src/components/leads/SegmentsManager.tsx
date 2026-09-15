@@ -182,7 +182,7 @@ export function SegmentsManager() {
 
       {/* Create Segment Modal */}
       <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
-        <DialogContent className="sm:max-w-md rounded-3xl p-6 space-y-4">
+        <DialogContent open={createModalOpen} className="sm:max-w-md rounded-3xl p-6 space-y-4">
           <DialogHeader>
             <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-[#3382F9]" />

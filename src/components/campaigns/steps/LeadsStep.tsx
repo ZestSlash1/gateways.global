@@ -485,7 +485,7 @@ export function LeadsStep({
 
       {/* Interactive Modal to Inspect / Export Excluded Leads */}
       <Dialog open={isExcludedModalOpen} onOpenChange={setIsExcludedModalOpen}>
-        <DialogContent className="max-w-xl glass border border-slate-200/80 rounded-3xl p-6 shadow-2xl">
+        <DialogContent open={isExcludedModalOpen} className="max-w-xl glass border border-slate-200/80 rounded-3xl p-6 shadow-2xl">
           <DialogHeader>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-amber-600">

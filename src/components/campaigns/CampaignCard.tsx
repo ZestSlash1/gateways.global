@@ -338,7 +338,7 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
             </div>
 
             {/* Metric Chips */}
-            <div className="grid grid-cols-4 gap-1.5 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
               <div className="bg-white/80 rounded-xl p-2 border border-slate-100 text-center shadow-2xs">
                 <div className="flex items-center justify-center gap-1 text-[10px] text-slate-400 font-medium">
                   <CheckCircle2 className="w-3 h-3 text-emerald-500" />
@@ -455,7 +455,7 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
 
         {/* Campaign Details Slide-over Sheet */}
         <Sheet open={isDetailsOpen} onOpenChange={setIsDetailsOpen}>
-          <SheetContent className="w-full sm:max-w-lg p-6 bg-white overflow-y-auto space-y-6">
+          <SheetContent open={isDetailsOpen} className="w-full sm:max-w-lg p-6 bg-white overflow-y-auto space-y-6">
             <SheetHeader className="space-y-1 text-left">
               <div className="flex items-center justify-between gap-2">
                 <SheetTitle className="text-xl font-bold text-slate-900 tracking-tight">

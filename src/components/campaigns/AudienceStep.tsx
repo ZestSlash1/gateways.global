@@ -131,12 +131,12 @@ export function AudienceStep({
 
       {/* Input Mode Switcher & Quick Demo */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/60 text-xs">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/60 text-xs w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setInputMode('upload')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
+              className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
                 inputMode === 'upload'
                   ? 'bg-white text-indigo-600 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -148,7 +148,7 @@ export function AudienceStep({
             <button
               type="button"
               onClick={() => setInputMode('paste')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
+              className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
                 inputMode === 'paste'
                   ? 'bg-white text-indigo-600 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -159,7 +159,7 @@ export function AudienceStep({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
             <button
               type="button"
               onClick={handleLoadDemo}
@@ -260,7 +260,7 @@ export function AudienceStep({
 
       {/* Audience Stats Badge Bar */}
       {totalLeadsCount > 0 && (
-        <div className="grid grid-cols-3 gap-3 p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 p-3 sm:p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
               <Users className="w-4 h-4" />
@@ -308,20 +308,20 @@ export function AudienceStep({
       {/* Detected Headers & Sample Table Preview */}
       {previewRows.length > 0 && (
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1 text-xs">
+            <span className="font-semibold text-slate-700 flex items-center gap-1.5 flex-wrap">
               <span>Preview Sample</span>
               <span className="text-[11px] font-normal text-slate-400">
                 (Showing first {previewRows.length} of {validLeadsCount} rows)
               </span>
             </span>
-            <span className="text-[11px] text-slate-500 font-mono">
+            <span className="text-[11px] text-slate-500 font-mono truncate max-w-full">
               Columns: {parsedData.headers.join(', ')}
             </span>
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs max-h-48">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full min-w-[500px] text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50/90 border-b border-slate-200 text-slate-600 font-medium font-mono">
                   {parsedData.headers.map((h, i) => (

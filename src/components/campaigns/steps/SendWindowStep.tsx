@@ -477,7 +477,7 @@ export function SendWindowStep({
 
       {/* Friction-Gated Ramp Override Confirmation Dialog */}
       <Dialog open={isOverrideModalOpen} onOpenChange={setIsOverrideModalOpen}>
-        <DialogContent className="max-w-md glass border border-amber-300 rounded-3xl p-6 shadow-2xl">
+        <DialogContent open={isOverrideModalOpen} className="max-w-md glass border border-amber-300 rounded-3xl p-6 shadow-2xl">
           <DialogHeader>
             <div className="flex items-center gap-2 text-amber-600">
               <ShieldAlert className="w-6 h-6" />

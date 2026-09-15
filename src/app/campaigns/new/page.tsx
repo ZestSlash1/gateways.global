@@ -347,7 +347,7 @@ export default function NewCampaignPage() {
 
       {/* 4-Step Behance Glass Pill Stepper Navigation */}
       <div className="p-3 rounded-3xl bg-white border border-slate-200/80 shadow-xs">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
           {STEP_DEFINITIONS.map((s) => {
             const Icon = s.icon
             const isCurrent = currentStep === s.step

@@ -221,7 +221,7 @@ export function BlastLaunchSummary({
 
       {/* Final Subject Line & Body Snapshot */}
       <div className="p-4 rounded-2xl bg-white border border-slate-200/90 shadow-xs space-y-2 text-xs">
-        <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1 pb-2 border-b border-slate-100">
           <span className="font-semibold text-slate-700">Sample Dispatched Message (Variant 1):</span>
           <span className="text-[10px] text-slate-400">Personalized for {sampleLead?.firstName || 'recipient'}</span>
         </div>

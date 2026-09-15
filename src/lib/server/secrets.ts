@@ -1,0 +1,204 @@
+import 'server-only'
+
+/**
+ * Server-only secrets boundary.
+ *
+ * This module guarantees that private server credentials (database service role keys,
+ * email service credentials, API tokens) are strictly isolated to the server runtime
+ * and never leaked to the client bundle.
+ */
+
+// ============================================================================
+// 1. Listmonk Configuration & Secrets
+// ============================================================================
+
+export interface ListmonkServerConfig {
+  apiUrl: string
+  apiToken?: string
+  apiUser?: string
+  apiPassword?: string
+  authHeader?: string
+}
+
+/**
+ * Retrieves the Listmonk server configuration from environment variables.
+ * Throws a descriptive error if LISTMONK_API_URL is missing, or if no valid authentication
+ * (LISTMONK_API_TOKEN or LISTMONK_API_USER + LISTMONK_API_PASSWORD) is present.
+ */
+export function getListmonkConfig(): ListmonkServerConfig {
+  const apiUrl = (process.env.LISTMONK_API_URL || process.env.NEXT_PUBLIC_LISTMONK_API_URL)?.trim()
+  if (!apiUrl) {
+    throw new Error('[secrets] Missing required server environment variable: LISTMONK_API_URL')
+  }
+
+  const apiToken = (process.env.LISTMONK_API_TOKEN || process.env.LISTMONK_TOKEN)?.trim()
+  const apiUser = (process.env.LISTMONK_API_USER || process.env.LISTMONK_USER)?.trim()
+  const apiPassword = (process.env.LISTMONK_API_PASSWORD || process.env.LISTMONK_PASSWORD)?.trim()
+
+  let authHeader: string | undefined
+
+  if (apiUser && apiPassword) {
+    const creds = Buffer.from(`${apiUser}:${apiPassword}`).toString('base64')
+    authHeader = `Basic ${creds}`
+  } else if (apiToken) {
+    if (
+      apiToken.startsWith('Basic ') ||
+      apiToken.startsWith('token ') ||
+      apiToken.startsWith('Bearer ')
+    ) {
+      authHeader = apiToken
+    } else if (apiToken.includes(':')) {
+      const creds = Buffer.from(apiToken).toString('base64')
+      authHeader = `Basic ${creds}`
+    } else {
+      authHeader = `token ${apiToken}`
+    }
+  }
+
+  if (!authHeader) {
+    throw new Error(
+      '[secrets] Missing Listmonk authentication credentials: Provide LISTMONK_API_TOKEN or both LISTMONK_API_USER and LISTMONK_API_PASSWORD'
+    )
+  }
+
+  return {
+    apiUrl: apiUrl.replace(/\/+$/, ''),
+    apiToken,
+    apiUser,
+    apiPassword,
+    authHeader,
+  }
+}
+
+/**
+ * Retrieves the Listmonk API token or derived authorization header.
+ * Throws a descriptive error if no valid Listmonk credentials are found in process.env.
+ */
+export function getListmonkApiToken(): string {
+  const token = (process.env.LISTMONK_API_TOKEN || process.env.LISTMONK_TOKEN)?.trim()
+  if (token) {
+    return token
+  }
+
+  const user = (process.env.LISTMONK_API_USER || process.env.LISTMONK_USER)?.trim()
+  const pass = (process.env.LISTMONK_API_PASSWORD || process.env.LISTMONK_PASSWORD)?.trim()
+  if (user && pass) {
+    return Buffer.from(`${user}:${pass}`).toString('base64')
+  }
+
+  throw new Error(
+    '[secrets] Missing required server secret: LISTMONK_API_TOKEN (or LISTMONK_API_USER & LISTMONK_API_PASSWORD)'
+  )
+}
+
+// ============================================================================
+// 2. Supabase Server Configuration & Secrets
+// ============================================================================
+
+export interface SupabaseServerConfig {
+  url: string
+  serviceRoleKey: string
+  anonKey?: string
+}
+
+/**
+ * Retrieves the Supabase service role key for administrative/server-side operations.
+ * Throws a descriptive error if SUPABASE_SERVICE_ROLE_KEY is not defined.
+ */
+export function getSupabaseServiceRoleKey(): string {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+  if (!key) {
+    throw new Error('[secrets] Missing required server environment variable: SUPABASE_SERVICE_ROLE_KEY')
+  }
+  return key
+}
+
+/**
+ * Retrieves the Supabase server configuration including URL and service role key.
+ * Throws a descriptive error if SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) or SUPABASE_SERVICE_ROLE_KEY is missing.
+ */
+export function getSupabaseConfig(): SupabaseServerConfig {
+  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL)?.trim()
+  if (!url) {
+    throw new Error(
+      '[secrets] Missing required environment variable: NEXT_PUBLIC_SUPABASE_URL or SUPABASE_URL'
+    )
+  }
+
+  const serviceRoleKey = getSupabaseServiceRoleKey()
+  const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY)?.trim()
+
+  return {
+    url,
+    serviceRoleKey,
+    anonKey,
+  }
+}
+
+// ============================================================================
+// 3. AWS SES Outbound Dispatch Credentials
+// ============================================================================
+
+export interface SesCredentials {
+  accessKeyId: string
+  secretAccessKey: string
+  region: string
+}
+
+/**
+ * Retrieves AWS SES credentials for outbound email dispatch.
+ * Throws a descriptive error if AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY is missing.
+ */
+export function getSesCredentials(): SesCredentials {
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim()
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim()
+  const region = (process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'us-east-1').trim()
+
+  if (!accessKeyId) {
+    throw new Error('[secrets] Missing required server environment variable: AWS_ACCESS_KEY_ID')
+  }
+  if (!secretAccessKey) {
+    throw new Error('[secrets] Missing required server environment variable: AWS_SECRET_ACCESS_KEY')
+  }
+
+  return {
+    accessKeyId,
+    secretAccessKey,
+    region,
+  }
+}
+
+// ============================================================================
+// 4. Upstash Redis Server Configuration
+// ============================================================================
+
+export interface UpstashRedisConfig {
+  url: string
+  token: string
+}
+
+/**
+ * Retrieves Upstash Redis credentials for server-side rate-limiting and cache state.
+ * Throws a descriptive error if UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN is missing.
+ */
+export function getUpstashRedisConfig(): UpstashRedisConfig {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim()
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+
+  if (!url) {
+    throw new Error('[secrets] Missing required server environment variable: UPSTASH_REDIS_REST_URL')
+  }
+  if (!token) {
+    throw new Error('[secrets] Missing required server environment variable: UPSTASH_REDIS_REST_TOKEN')
+  }
+
+  return {
+    url,
+    token,
+  }
+}
+
+/**
+ * Alias for getUpstashRedisConfig
+ */
+export const getRedisConfig = getUpstashRedisConfig

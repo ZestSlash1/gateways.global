@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { fetchSendStats, fetchMailboxes, type SendStat } from './supabase'
+import type { ListmonkCampaignStats } from './contracts'
 
 export interface LaunchStep {
   id: string
@@ -80,14 +81,19 @@ export interface CampaignStore {
   }
   mailboxes: MailboxStatus[]
   sendStatsRows: SendStat[]
-  dataSource: 'mock' | 'supabase'
+  dataSource: 'mock' | 'supabase' | 'listmonk'
 
-  // Campaign & Blasting Suite
+  // Campaign & UI State
   campaigns: Campaign[]
   activeCampaignId: string | null
   recentEvents: BlastEvent[]
   blastModalOpen: boolean
   setBlastModalOpen: (open: boolean) => void
+  setCampaigns: (campaigns: Campaign[]) => void
+  updateCampaignStats: (
+    id: string,
+    stats: Partial<Campaign> | Partial<ListmonkCampaignStats>
+  ) => void
   createCampaign: (data: Partial<Campaign>) => Campaign
   pauseCampaign: (id: string) => void
   resumeCampaign: (id: string) => void
@@ -96,6 +102,8 @@ export interface CampaignStore {
   deleteCampaign: (id: string) => void
   fireBlast: (campaignId: string) => Promise<void>
   setActiveCampaignId: (id: string | null) => void
+  addRecentEvent: (event: BlastEvent) => void
+  setRecentEvents: (events: BlastEvent[]) => void
 
   // Mailbox Fleet Actions
   addMailbox: (mailbox: {
@@ -301,147 +309,7 @@ const initialRecentEvents: BlastEvent[] = [
   },
 ]
 
-let tickerInterval: ReturnType<typeof setInterval> | null = null
-
-function ensureTickerStarted(
-  getState: () => CampaignStore,
-  setState: (fn: (state: CampaignStore) => Partial<CampaignStore>) => void
-) {
-  if (typeof window === 'undefined') return
-  if (tickerInterval) return
-
-  const sampleDomains = [
-    'acme.corp',
-    'hypergrowth.io',
-    'stripe.net',
-    'linear.app',
-    'vanguardtech.co',
-    'finscale.org',
-    'cloudpeak.dev',
-  ]
-  const sampleNames = [
-    'alex',
-    'elena',
-    'marcus',
-    'jordan',
-    'sarah',
-    'dave',
-    'rachel',
-    'liam',
-    'maya',
-  ]
-
-  tickerInterval = setInterval(() => {
-    const state = getState()
-    const { activeCampaignId, campaigns } = state
-    if (!activeCampaignId) return
-
-    const activeIndex = campaigns.findIndex((c) => c.id === activeCampaignId)
-    if (activeIndex === -1) return
-
-    const currentCampaign = campaigns[activeIndex]
-    if (currentCampaign.status !== 'running') return
-
-    if (currentCampaign.sentCount >= currentCampaign.totalLeads) {
-      setState((s) => ({
-        campaigns: s.campaigns.map((c) =>
-          c.id === activeCampaignId ? { ...c, status: 'completed' } : c
-        ),
-        activeCampaignId: s.activeCampaignId === activeCampaignId ? null : s.activeCampaignId,
-      }))
-      return
-    }
-
-    const newSent = currentCampaign.sentCount + 1
-    const isDelivered = Math.random() < 0.985
-    const newDelivered = currentCampaign.deliveredCount + (isDelivered ? 1 : 0)
-    const isOpened = isDelivered && Math.random() < 0.45
-    const newOpened = currentCampaign.openedCount + (isOpened ? 1 : 0)
-    const isReplied = isDelivered && Math.random() < 0.08
-    const newReplied = currentCampaign.repliedCount + (isReplied ? 1 : 0)
-    const isBounced = !isDelivered && Math.random() < 0.8
-    const newBounced = currentCampaign.bouncedCount + (isBounced ? 1 : 0)
-
-    const eventType: BlastEvent['type'] = isReplied
-      ? 'replied'
-      : isOpened
-      ? 'opened'
-      : isBounced
-      ? 'bounced'
-      : isDelivered && Math.random() < 0.5
-      ? 'delivered'
-      : 'sent'
-
-    const randName = sampleNames[Math.floor(Math.random() * sampleNames.length)]
-    const randDomain = sampleDomains[Math.floor(Math.random() * sampleDomains.length)]
-    const randRecipient = `${randName}@${randDomain}`
-
-    const mailboxes =
-      currentCampaign.throttling.selectedMailboxes.length > 0
-        ? currentCampaign.throttling.selectedMailboxes
-        : state.mailboxes.map((m) => m.email)
-    const assignedMailbox =
-      mailboxes[Math.floor(Math.random() * mailboxes.length)] || 'alex@gateways.global'
-
-    const newEvent: BlastEvent = {
-      id: `evt-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      type: eventType,
-      recipient: randRecipient,
-      mailbox: assignedMailbox,
-      timestamp: 'Just now',
-      campaignName: currentCampaign.name,
-    }
-
-    setState((s) => {
-      const updatedCampaigns = s.campaigns.map((c) =>
-        c.id === activeCampaignId
-          ? {
-              ...c,
-              sentCount: newSent,
-              deliveredCount: newDelivered,
-              openedCount: newOpened,
-              repliedCount: newReplied,
-              bouncedCount: newBounced,
-            }
-          : c
-      )
-
-      const updatedEvents = [newEvent, ...s.recentEvents].slice(0, 30)
-
-      const updatedTotalSent = s.stats.totalSent + 1
-      const deliveredRate =
-        Math.round((newDelivered / Math.max(1, newSent)) * 1000) / 10
-      const openRate =
-        Math.round((newOpened / Math.max(1, newDelivered)) * 1000) / 10
-      const replyRate =
-        Math.round((newReplied / Math.max(1, newDelivered)) * 1000) / 10
-      const bounceRate =
-        Math.round((newBounced / Math.max(1, newSent)) * 1000) / 10
-
-      return {
-        campaigns: updatedCampaigns,
-        recentEvents: updatedEvents,
-        stats: {
-          ...s.stats,
-          totalSent: updatedTotalSent,
-          deliveredRate: deliveredRate || s.stats.deliveredRate,
-          openRate: openRate || s.stats.openRate,
-          replyRate: replyRate || s.stats.replyRate,
-          bounceRate: bounceRate || s.stats.bounceRate,
-        },
-      }
-    })
-  }, 1200)
-}
-
 export const useCampaignStore = create<CampaignStore>((set, get) => {
-  // Start simulation ticker in browser environment
-  if (typeof window !== 'undefined') {
-    setTimeout(() => {
-      ensureTickerStarted(get, set)
-    }, 500)
-  }
-
   return {
     domain: 'gateways.global',
     rampDay: 4,
@@ -475,7 +343,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           totalSent: Math.max(0, count),
         },
       })),
-    sendTestEmail: async (toEmail: string) => {
+    sendTestEmail: async (_toEmail: string) => {
       // Simulate real/synthetic verification message dispatch
       await new Promise((resolve) => setTimeout(resolve, 800))
       set({ testEmailSent: true })
@@ -485,12 +353,124 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }
     },
 
-    // Campaign State
+    // Campaign State (UI Read-Through, No Simulation Ticker)
     campaigns: initialCampaigns,
     activeCampaignId: 'camp-q3-enterprise',
     recentEvents: initialRecentEvents,
     blastModalOpen: false,
     setBlastModalOpen: (open: boolean) => set({ blastModalOpen: open }),
+
+    setCampaigns: (campaigns: Campaign[]) => set({ campaigns }),
+
+    updateCampaignStats: (
+      id: string,
+      statsUpdate: Partial<Campaign> | Partial<ListmonkCampaignStats>
+    ) => {
+      set((state) => {
+        const updatedCampaigns = state.campaigns.map((c) => {
+          if (c.id !== id && String(c.id) !== String(id)) return c
+
+          const sent =
+            'sent' in statsUpdate && typeof statsUpdate.sent === 'number'
+              ? statsUpdate.sent
+              : 'sentCount' in statsUpdate && typeof statsUpdate.sentCount === 'number'
+              ? statsUpdate.sentCount
+              : c.sentCount
+
+          const bounces =
+            'bounces' in statsUpdate && typeof statsUpdate.bounces === 'number'
+              ? statsUpdate.bounces
+              : 'bouncedCount' in statsUpdate && typeof statsUpdate.bouncedCount === 'number'
+              ? statsUpdate.bouncedCount
+              : c.bouncedCount
+
+          const views =
+            'views' in statsUpdate && typeof statsUpdate.views === 'number'
+              ? statsUpdate.views
+              : 'openedCount' in statsUpdate && typeof statsUpdate.openedCount === 'number'
+              ? statsUpdate.openedCount
+              : c.openedCount
+
+          const replied =
+            'repliedCount' in statsUpdate && typeof statsUpdate.repliedCount === 'number'
+              ? statsUpdate.repliedCount
+              : c.repliedCount
+
+          const delivered =
+            'deliveredCount' in statsUpdate && typeof statsUpdate.deliveredCount === 'number'
+              ? statsUpdate.deliveredCount
+              : Math.max(0, sent - bounces)
+
+          const total =
+            'total' in statsUpdate && typeof statsUpdate.total === 'number'
+              ? statsUpdate.total
+              : 'totalLeads' in statsUpdate && typeof statsUpdate.totalLeads === 'number'
+              ? statsUpdate.totalLeads
+              : c.totalLeads
+
+          return {
+            ...c,
+            ...statsUpdate,
+            sentCount: sent,
+            bouncedCount: bounces,
+            openedCount: views,
+            deliveredCount: delivered,
+            repliedCount: replied,
+            totalLeads: total,
+          }
+        })
+
+        const totalSent = updatedCampaigns.reduce(
+          (acc, curr) => acc + (curr.sentCount || 0),
+          0
+        )
+        const totalDelivered = updatedCampaigns.reduce(
+          (acc, curr) => acc + (curr.deliveredCount || 0),
+          0
+        )
+        const totalOpened = updatedCampaigns.reduce(
+          (acc, curr) => acc + (curr.openedCount || 0),
+          0
+        )
+        const totalReplied = updatedCampaigns.reduce(
+          (acc, curr) => acc + (curr.repliedCount || 0),
+          0
+        )
+        const totalBounced = updatedCampaigns.reduce(
+          (acc, curr) => acc + (curr.bouncedCount || 0),
+          0
+        )
+
+        const deliveredRate =
+          totalSent > 0
+            ? Math.round((totalDelivered / totalSent) * 1000) / 10
+            : state.stats.deliveredRate
+        const openRate =
+          totalDelivered > 0
+            ? Math.round((totalOpened / totalDelivered) * 1000) / 10
+            : state.stats.openRate
+        const replyRate =
+          totalDelivered > 0
+            ? Math.round((totalReplied / totalDelivered) * 1000) / 10
+            : state.stats.replyRate
+        const bounceRate =
+          totalSent > 0
+            ? Math.round((totalBounced / totalSent) * 1000) / 10
+            : state.stats.bounceRate
+
+        return {
+          campaigns: updatedCampaigns,
+          stats: {
+            ...state.stats,
+            totalSent: totalSent > 0 ? totalSent : state.stats.totalSent,
+            deliveredRate,
+            openRate,
+            replyRate,
+            bounceRate,
+          },
+        }
+      })
+    },
 
     createCampaign: (data: Partial<Campaign>) => {
       const newCampaign: Campaign = {
@@ -522,10 +502,6 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         activeCampaignId:
           newCampaign.status === 'running' ? newCampaign.id : state.activeCampaignId,
       }))
-
-      if (newCampaign.status === 'running') {
-        ensureTickerStarted(get, set)
-      }
 
       return newCampaign
     },
@@ -559,8 +535,6 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         ),
         activeCampaignId: id,
       }))
-
-      ensureTickerStarted(get, set)
 
       if (typeof window !== 'undefined') {
         fetch('/api/campaigns/blast', {
@@ -625,8 +599,6 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         activeCampaignId: campaignId,
       }))
 
-      ensureTickerStarted(get, set)
-
       if (typeof window !== 'undefined') {
         try {
           await fetch('/api/campaigns/blast', {
@@ -645,6 +617,13 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     },
 
     setActiveCampaignId: (id: string | null) => set({ activeCampaignId: id }),
+
+    addRecentEvent: (event: BlastEvent) =>
+      set((state) => ({
+        recentEvents: [event, ...state.recentEvents].slice(0, 30),
+      })),
+
+    setRecentEvents: (events: BlastEvent[]) => set({ recentEvents: events }),
 
     addMailbox: (newMb) => {
       const id = `mb-${Date.now()}`
@@ -746,6 +725,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         })
       }
     },
+
     setDomain: (domain) => set({ domain }),
     setRampDay: (rampDay) => set({ rampDay }),
     setLive: (isLive) => set({ isLive }),

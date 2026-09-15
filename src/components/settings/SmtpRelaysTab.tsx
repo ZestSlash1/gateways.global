@@ -6,6 +6,7 @@ import {
   type SmtpRelay,
   type SmtpProvider,
 } from '@/lib/settings-store'
+import { useModalA11y } from '@/components/ui/modal-trap'
 import {
   Server,
   Plus,
@@ -34,6 +35,7 @@ export function SmtpRelaysTab() {
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
   const [testingId, setTestingId] = useState<string | null>(null)
+  const modalRef = useModalA11y<HTMLDivElement>(isAddModalOpen, () => setIsAddModalOpen(false))
 
   // Form state
   const [name, setName] = useState('')
@@ -55,11 +57,11 @@ export function SmtpRelaysTab() {
     } else if (newProvider === 'Microsoft 365') {
       setHost('smtp.office365.com')
       setPort(587)
-      setDailyCapacity(150)
+      setDailyCapacity(300)
     } else {
-      setHost('relay-01.gateways.global')
-      setPort(465)
-      setDailyCapacity(1000)
+      setHost('')
+      setPort(587)
+      setDailyCapacity(100)
     }
   }
 
@@ -84,7 +86,6 @@ export function SmtpRelaysTab() {
       host,
       port: Number(port),
       username,
-      password,
       dailyCapacity: Number(dailyCapacity),
       sentToday: 0,
       active: true,
@@ -325,15 +326,26 @@ export function SmtpRelaysTab() {
 
       {/* Connect New Relay Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 max-w-lg w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsAddModalOpen(false)
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-xs"
+        >
+          <div
+            ref={modalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="smtp-relay-modal-title"
+            className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 p-4 sm:p-6 max-w-lg w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-indigo-50 text-[#3382F9] flex items-center justify-center">
                   <Server className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Connect SMTP Relay / Mailbox</h3>
+                  <h3 id="smtp-relay-modal-title" className="text-sm font-bold text-slate-900">Connect SMTP Relay / Mailbox</h3>
                   <p className="text-[11px] text-slate-500">Configure outbound SMTP credentials</p>
                 </div>
               </div>
@@ -341,6 +353,7 @@ export function SmtpRelaysTab() {
                 type="button"
                 onClick={() => setIsAddModalOpen(false)}
                 className="p-1 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                aria-label="Close modal"
               >
                 ✕
               </button>
@@ -350,7 +363,7 @@ export function SmtpRelaysTab() {
               {/* Provider Selector */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-800 block">Mailbox Provider</label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {(['Google Workspace', 'Microsoft 365', 'Custom SMTP'] as SmtpProvider[]).map((p) => (
                     <button
                       key={p}
@@ -394,8 +407,8 @@ export function SmtpRelaysTab() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                <div className="col-span-2 space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2 space-y-1">
                   <label className="text-xs font-bold text-slate-800 block">SMTP Host</label>
                   <input
                     type="text"
@@ -468,17 +481,17 @@ export function SmtpRelaysTab() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer text-center justify-center"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold shadow-sm transition-all cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold shadow-sm transition-all cursor-pointer text-center justify-center"
                 >
                   Add Relay to Fleet
                 </button>

@@ -6,6 +6,7 @@ import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
+import { useBodyScrollLock } from "@/components/ui/modal-trap"
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
@@ -43,10 +44,14 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  open = true,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
+  /** Whether the parent Dialog is currently open — controls the body scroll lock. */
+  open?: boolean
 }) {
+  useBodyScrollLock(open)
   return (
     <DialogPortal>
       <DialogOverlay />

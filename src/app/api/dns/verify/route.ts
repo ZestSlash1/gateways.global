@@ -1,10 +1,8 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import dns from 'dns/promises'
-
-interface VerifyRequestBody {
-  domain?: string
-  dkimSelector?: string
-}
+import { requireRole } from '@/lib/server/auth'
+import { dnsVerifyRequestSchema } from '@/lib/schemas'
+import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
 
 export type DnsRecordType = 'SPF' | 'DKIM' | 'DMARC' | 'MX'
 export type DnsRecordStatus = 'valid' | 'invalid'
@@ -41,40 +39,52 @@ function cleanDomainString(input: string): string {
     .replace(/:\d+$/, '')
 }
 
-export async function POST(req: Request) {
-  try {
-    const body: VerifyRequestBody = await req.json().catch(() => ({}))
-    const rawDomain = body.domain || ''
-    const dkimSelector = (body.dkimSelector || 'default').trim()
+export async function POST(req: NextRequest) {
+  // 1. RBAC guard
+  const auth = await requireRole(req, 'operator')
+  if (auth.errorResponse) return auth.errorResponse
 
-    return await performVerification(rawDomain, dkimSelector)
-  } catch (error) {
+  // 2. Rate limit (dns_verify: 15/min)
+  const rateLimit = await enforceRateLimit(req, 'dns_verify', auth.user.id)
+  if (rateLimit.errorResponse) return rateLimit.errorResponse
+
+  // 3. Schema validation
+  const rawBody = await req.json().catch(() => ({}))
+  const parsed = dnsVerifyRequestSchema.safeParse(rawBody)
+  if (!parsed.success) {
     return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : 'Internal verification failure',
-      },
-      { status: 500 }
+      { error: 'Validation failed', issues: parsed.error.issues },
+      { status: 400 }
     )
   }
+
+  const { domain, dkimSelector = 'default' } = parsed.data
+  return await performVerification(domain, dkimSelector)
 }
 
-export async function GET(req: Request) {
-  try {
-    const { searchParams } = new URL(req.url)
-    const rawDomain = searchParams.get('domain') || ''
-    const dkimSelector = searchParams.get('dkimSelector') || 'default'
+export async function GET(req: NextRequest) {
+  // 1. RBAC guard
+  const auth = await requireRole(req, 'operator')
+  if (auth.errorResponse) return auth.errorResponse
 
-    return await performVerification(rawDomain, dkimSelector)
-  } catch (error) {
+  // 2. Rate limit (dns_verify: 15/min)
+  const rateLimit = await enforceRateLimit(req, 'dns_verify', auth.user.id)
+  if (rateLimit.errorResponse) return rateLimit.errorResponse
+
+  // 3. Schema validation from search parameters
+  const { searchParams } = new URL(req.url)
+  const rawDomain = searchParams.get('domain') || ''
+  const dkimSelector = searchParams.get('dkimSelector') || 'default'
+
+  const parsed = dnsVerifyRequestSchema.safeParse({ domain: rawDomain, dkimSelector })
+  if (!parsed.success) {
     return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : 'Internal verification failure',
-      },
-      { status: 500 }
+      { error: 'Validation failed', issues: parsed.error.issues },
+      { status: 400 }
     )
   }
+
+  return await performVerification(parsed.data.domain, parsed.data.dkimSelector || 'default')
 }
 
 async function performVerification(rawDomain: string, dkimSelector: string) {
@@ -104,7 +114,6 @@ async function performVerification(rawDomain: string, dkimSelector: string) {
   // 1. Resolve SPF TXT records
   try {
     const txtRecords = await withTimeout(dns.resolveTxt(domain), 2500)
-    // txtRecords is string[][]
     for (const chunk of txtRecords) {
       const fullTxt = chunk.join('')
       if (fullTxt.toLowerCase().startsWith('v=spf1')) {
@@ -162,7 +171,6 @@ async function performVerification(rawDomain: string, dkimSelector: string) {
   }
 
   // Apply realistic simulation fallback if DNS resolution didn't find live records
-  // (e.g. local environment, airgapped/test domains)
   if (isGatewaysGlobal) {
     spfValid = true
     liveSpf = liveSpf || 'v=spf1 include:_spf.google.com include:relay.gateways.global ~all'
@@ -182,7 +190,6 @@ async function performVerification(rawDomain: string, dkimSelector: string) {
     mxValid = true
     liveMx = liveMx || '10 mail.conduit-outbound.net'
   } else if (!spfValid && !dkimValid && !dmarcValid && !mxValid) {
-    // If arbitrary domain has no public records, simulate realistic initial checking
     if (domain.includes('verified') || domain.includes('google') || domain.includes('dispatch')) {
       spfValid = true
       liveSpf = `v=spf1 include:_spf.google.com ~all`

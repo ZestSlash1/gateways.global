@@ -244,7 +244,7 @@ export function ManageTable() {
 
       {/* Main Mailbox Table */}
       <div className="rounded-xl border border-slate-200/80 overflow-hidden">
-        <Table>
+        <Table className="min-w-[700px]">
           <TableHeader className="bg-slate-50/80">
             <TableRow className="border-b border-slate-200/80">
               <TableHead className="text-xs font-semibold text-slate-600">Mailbox Account</TableHead>

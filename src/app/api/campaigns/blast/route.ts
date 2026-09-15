@@ -1,169 +1,103 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { filterSuppressed } from '@/lib/suppression'
-import { checkSendAllowed } from '@/lib/ramp-guard'
-import { insertAuditLog } from '@/lib/supabase'
+import { requireRole } from '@/lib/server/auth'
+import { blastRequestSchema } from '@/lib/schemas'
+import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
+import {
+  createCampaign,
+  startCampaign,
+  pauseCampaign,
+  cancelCampaign,
+  getCampaign,
+  type ListmonkCampaign,
+  type ListmonkCreateCampaignInput,
+} from '@/lib/listmonk'
 
-export interface BlastRequestBody {
-  campaignId: string
-  action?: 'start' | 'pause' | 'resume' | 'cancel'
-  domain?: string
-  recipients?: string[]
-  leadCount?: number
-  actor?: string
-}
+export async function POST(req: NextRequest) {
+  // 1. RBAC authentication guard (first statement)
+  const auth = await requireRole(req, 'operator')
+  if (auth.errorResponse) return auth.errorResponse
 
-export async function POST(request: NextRequest) {
+  // 2. Enforce rate limiting (campaign_start: 5/min)
+  const rateLimit = await enforceRateLimit(req, 'campaign_start', auth.user.id)
+  if (rateLimit.errorResponse) return rateLimit.errorResponse
+
+  // 3. Request body parsing and validation via Zod
+  const rawBody = await req.json().catch(() => ({}))
+  const parsed = blastRequestSchema.safeParse(rawBody)
+  if (!parsed.success) {
+    return NextResponse.json(
+      { ok: false, error: 'Validation failed', issues: parsed.error.issues },
+      { status: 400 }
+    )
+  }
+
+  const {
+    campaignId,
+    action = 'start',
+    domain = 'gateways.global',
+    name,
+    subject,
+    body,
+    bodyTemplate,
+    lists = [1],
+    template_id,
+    from_email,
+  } = parsed.data
+
   try {
-    const body = (await request.json().catch(() => ({}))) as Partial<BlastRequestBody>
-    const { campaignId, action = 'start' } = body
-    const domain = typeof body.domain === 'string' && body.domain.trim() ? body.domain.trim() : 'gateways.global'
-    const actor = typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim() : 'system'
+    let campaign: ListmonkCampaign | null = null
+    const numericId = typeof campaignId === 'number' ? campaignId : parseInt(String(campaignId), 10)
 
-    if (!campaignId || typeof campaignId !== 'string' || !campaignId.trim()) {
-      return NextResponse.json(
-        { ok: false, error: 'campaignId is required' },
-        { status: 400 }
-      )
-    }
-
-    const trimmedCampaignId = campaignId.trim()
-
-    // 1. Suppression filtering & Cap enforcement (specifically for 'start' or 'resume' actions or when leads are submitted)
-    let sendableRecipients: string[] = []
-    let suppressedRecipients: { email: string; reason: string }[] = []
-    let eligibleCount = 0
-
-    if (Array.isArray(body.recipients) && body.recipients.length > 0) {
-      const suppressionCheck = await filterSuppressed(domain, body.recipients)
-      sendableRecipients = suppressionCheck.sendable
-      suppressedRecipients = suppressionCheck.suppressed
-      eligibleCount = sendableRecipients.length
-    } else if (typeof body.leadCount === 'number' && body.leadCount > 0) {
-      eligibleCount = Math.floor(body.leadCount)
-    }
-
-    // Only enforce ramp cap check if there is an intended dispatch volume (eligibleCount > 0)
-    if (eligibleCount > 0 && (action === 'start' || action === 'resume')) {
-      const sendCheck = await checkSendAllowed(domain, eligibleCount)
-
-      if (eligibleCount > sendCheck.allowed) {
-        // Log rejected audit attempt
-        await insertAuditLog({
-          actor,
-          action: `blast_${action}_rejected`,
-          campaign_id: trimmedCampaignId,
-          detail: {
-            domain,
-            requested: eligibleCount,
-            allowed: sendCheck.allowed,
-            blocked: sendCheck.blocked,
-            reason: sendCheck.reason,
-            suppressedCount: suppressedRecipients.length,
-            timestamp: new Date().toISOString(),
-          },
-        })
-
-        // DO NOT silently truncate — return HTTP 422
-        return NextResponse.json(
-          {
-            ok: false,
-            error: 'Ramp cap exceeded for today',
-            requested: eligibleCount,
-            allowed: sendCheck.allowed,
-            blocked: sendCheck.blocked,
-            reason: sendCheck.reason,
-          },
-          { status: 422 }
-        )
-      }
-    }
-
-    // 2. Record audit_log row for blast action
-    await insertAuditLog({
-      actor,
-      action: `blast_${action}`,
-      campaign_id: trimmedCampaignId,
-      detail: {
-        domain,
-        action,
-        requestedCount: eligibleCount,
-        allowedCount: eligibleCount,
-        suppressedCount: suppressedRecipients.length,
-        timestamp: new Date().toISOString(),
-      },
-    })
-
-    const webhookUrl = process.env.N8N_GO_LIVE_WEBHOOK
-
-    // 3. If n8n webhook is configured, attempt relay
-    if (webhookUrl && webhookUrl.trim()) {
+    // Attempt to load existing campaign from Listmonk if numeric ID is valid
+    if (!isNaN(numericId) && numericId > 0) {
       try {
-        const res = await fetch(webhookUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(8000),
-          body: JSON.stringify({
-            event: 'campaign_blast',
-            campaignId: trimmedCampaignId,
-            action,
-            domain,
-            recipientCount: eligibleCount,
-            sendableRecipients: sendableRecipients.length > 0 ? sendableRecipients : undefined,
-            suppressedCount: suppressedRecipients.length,
-            timestamp: new Date().toISOString(),
-          }),
-        })
-
-        if (!res.ok) {
-          const errorText = await res.text().catch(() => '')
-          console.warn(`[Blast API] n8n webhook returned status ${res.status}:`, errorText)
-          return NextResponse.json(
-            {
-              ok: false,
-              campaignId: trimmedCampaignId,
-              error: 'n8n webhook failed',
-              status: action,
-            },
-            { status: 502 }
-          )
-        }
-
-        return NextResponse.json({
-          ok: true,
-          campaignId: trimmedCampaignId,
-          status: action,
-          dispatchedToWebhook: true,
-          suppressedCount: suppressedRecipients.length,
-          sendableCount: eligibleCount,
-        })
-      } catch (err) {
-        console.warn('[Blast API] n8n webhook connection failed:', err)
-        return NextResponse.json(
-          {
-            ok: false,
-            campaignId: trimmedCampaignId,
-            error: 'n8n webhook failed',
-            status: action,
-          },
-          { status: 502 }
-        )
+        campaign = await getCampaign(numericId)
+      } catch {
+        // Not found by ID in Listmonk, will create below if creating
       }
     }
 
-    // 4. Local dev or unconfigured webhook: Return simulated success
+    // If campaign does not exist yet, create it via Listmonk client
+    if (!campaign) {
+      const createInput: ListmonkCreateCampaignInput = {
+        name: name || `Campaign ${campaignId}`,
+        subject: subject || `Dispatch Notification - ${domain}`,
+        lists: lists.length > 0 ? lists : [1],
+        body: body || bodyTemplate || '',
+        from_email: from_email || `dispatch@${domain}`,
+        template_id,
+      }
+      campaign = await createCampaign(createInput)
+    }
+
+    // Execute requested campaign status transition
+    if (action === 'start' || action === 'resume') {
+      await startCampaign(campaign.id)
+      campaign.status = 'running'
+    } else if (action === 'pause') {
+      await pauseCampaign(campaign.id)
+      campaign.status = 'paused'
+    } else if (action === 'cancel') {
+      await cancelCampaign(campaign.id)
+      campaign.status = 'cancelled'
+    }
+
+    // Return Listmonk campaign details
     return NextResponse.json({
       ok: true,
-      campaignId: trimmedCampaignId,
-      status: action,
-      simulated: true,
-      suppressedCount: suppressedRecipients.length,
-      sendableCount: eligibleCount,
+      campaignId: campaign.id,
+      status: campaign.status,
+      campaign,
     })
   } catch (error) {
-    console.error('[Blast API] Unexpected error handling blast request:', error)
+    console.error('[Blast Route] Listmonk proxy operation failed:', error)
     return NextResponse.json(
-      { ok: false, error: 'Internal Server Error' },
-      { status: 500 }
+      {
+        ok: false,
+        error: error instanceof Error ? error.message : 'Listmonk operation failed',
+        campaignId,
+      },
+      { status: 502 }
     )
   }
 }

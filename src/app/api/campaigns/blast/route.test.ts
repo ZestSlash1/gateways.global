@@ -1,91 +1,192 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { NextRequest } from 'next/server'
-import { POST } from './route'
-import { addSuppression } from '@/lib/suppression'
-import { fetchAuditLog } from '@/lib/supabase'
+import { clearRateLimitMemoryStore } from '@/app/api/_lib/rate-limit'
 
-test('Blast API route: returns 400 when campaignId is missing', async () => {
+// Stub server-only before dynamically loading server route
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const mod = require('module')
+  const origRequire = mod.prototype.require
+  mod.prototype.require = function (path: string) {
+    if (path === 'server-only') {
+      return {}
+    }
+    return origRequire.apply(this, arguments)
+  }
+} catch {}
+
+let postHandler: typeof import('./route').POST
+
+async function getPost() {
+  if (!postHandler) {
+    const route = await import('./route')
+    postHandler = route.POST
+  }
+  return postHandler
+}
+
+test('Blast API route: returns 400 when campaignId is missing or invalid', async () => {
+  clearRateLimitMemoryStore()
+  const POST = await getPost()
   const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
     method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-test-role': 'operator',
+    },
     body: JSON.stringify({ action: 'start' }),
   })
   const res = await POST(req)
   assert.equal(res.status, 400)
   const json = await res.json()
   assert.equal(json.ok, false)
-  assert.equal(json.error, 'campaignId is required')
+  assert.equal(json.error, 'Validation failed')
 })
 
-test('Blast API route: returns 422 when requested send volume exceeds ramp cap', async () => {
-  const domain = 'gateways.global'
-  const campId = `camp-overcap-${Date.now()}`
-
-  // Requesting an enormous number of leads that exceeds any realistic daily ramp cap
+test('Blast API route: returns 403 when role is viewer (requires operator)', async () => {
+  clearRateLimitMemoryStore()
+  const POST = await getPost()
   const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
     method: 'POST',
-    body: JSON.stringify({
-      campaignId: campId,
-      action: 'start',
-      domain,
-      leadCount: 999999,
-      actor: 'operator-test',
-    }),
+    headers: {
+      'content-type': 'application/json',
+      'x-test-role': 'viewer',
+    },
+    body: JSON.stringify({ campaignId: 'camp-123' }),
   })
-
   const res = await POST(req)
-  assert.equal(res.status, 422, 'Should reject over-cap blast with HTTP 422')
-
+  assert.equal(res.status, 403)
   const json = await res.json()
-  assert.equal(json.ok, false)
-  assert.equal(json.error, 'Ramp cap exceeded for today')
-  assert.equal(json.requested, 999999)
-  assert.ok(typeof json.allowed === 'number')
-  assert.ok(json.blocked > 0)
-  assert.ok(typeof json.reason === 'string')
-
-  // Verify audit log recorded the rejected attempt
-  const logs = await fetchAuditLog({ campaignId: campId })
-  assert.ok(logs.length >= 1)
-  assert.equal(logs[0].action, 'blast_start_rejected')
-  assert.equal(logs[0].actor, 'operator-test')
+  assert.equal(json.code, 'FORBIDDEN')
 })
 
-test('Blast API route: filters suppressed emails first so they do not count against cap', async () => {
-  const domain = 'blast-route-test.org'
-  const campId = `camp-suppressed-blast-${Date.now()}`
-
-  // Suppress an email first
-  await addSuppression(domain, 'unsubscribed@blast-route-test.org', 'unsubscribe')
-
-  const recipients = [
-    'sendable1@blast-route-test.org',
-    'sendable2@blast-route-test.org',
-    'unsubscribed@blast-route-test.org',
-  ]
-
+test('Blast API route: validates leads and campaign payload', async () => {
+  clearRateLimitMemoryStore()
+  const POST = await getPost()
   const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
     method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-test-role': 'operator',
+    },
     body: JSON.stringify({
-      campaignId: campId,
+      campaignId: 'camp-123',
       action: 'start',
-      domain,
-      recipients,
-      actor: 'compliance-agent',
+      leads: ['not-an-email'],
     }),
   })
-
   const res = await POST(req)
-  assert.equal(res.status, 200)
-
+  assert.equal(res.status, 400)
   const json = await res.json()
-  assert.equal(json.ok, true)
-  assert.equal(json.suppressedCount, 1)
-  assert.equal(json.sendableCount, 2)
+  assert.equal(json.error, 'Validation failed')
+})
 
-  // Verify audit log has the details
-  const logs = await fetchAuditLog({ campaignId: campId })
-  assert.ok(logs.length >= 1)
-  assert.equal(logs[0].action, 'blast_start')
-  assert.equal(logs[0].detail?.suppressedCount, 1)
+test('Blast API route: enforces campaign_start rate limit (5/min)', async () => {
+  clearRateLimitMemoryStore()
+  const POST = await getPost()
+  let lastStatus = 200
+
+  // 5 allowed requests
+  for (let i = 0; i < 6; i++) {
+    const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-test-role': 'operator',
+        'x-test-user-id': 'rate-limit-tester',
+      },
+      body: JSON.stringify({
+        campaignId: `camp-rate-${i}`,
+        action: 'start',
+      }),
+    })
+    const res = await POST(req)
+    lastStatus = res.status
+  }
+
+  // 6th request trips 5/min limit
+  assert.equal(lastStatus, 429)
+})
+
+test('Blast API route: proxies successfully to Listmonk client and returns campaign details', async () => {
+  clearRateLimitMemoryStore()
+  const POST = await getPost()
+
+  // Mock global fetch for Listmonk API
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url: string | URL | Request, init?: RequestInit) => {
+    const urlStr = String(url)
+    if (urlStr.includes('/api/campaigns/999/status')) {
+      return new Response(JSON.stringify({ data: true }), { status: 200 })
+    }
+    if (urlStr.includes('/api/campaigns/999')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            id: 999,
+            uuid: 'mock-uuid-999',
+            name: 'Listmonk Proxy Test',
+            subject: 'Test Subject',
+            from_email: 'dispatch@gateways.global',
+            body: 'Hello world',
+            content_type: 'richtext',
+            type: 'regular',
+            status: 'draft',
+            lists: [1],
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        }),
+        { status: 200 }
+      )
+    }
+    if (urlStr.includes('/api/campaigns')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            id: 999,
+            uuid: 'mock-uuid-999',
+            name: 'New Created Campaign',
+            subject: 'New Subject',
+            from_email: 'dispatch@gateways.global',
+            body: 'Hello',
+            content_type: 'richtext',
+            type: 'regular',
+            status: 'draft',
+            lists: [1],
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        }),
+        { status: 200 }
+      )
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-test-role': 'operator',
+        'x-test-user-id': 'listmonk-proxy-test-user',
+      },
+      body: JSON.stringify({
+        campaignId: 999,
+        action: 'start',
+      }),
+    })
+
+    const res = await POST(req)
+    assert.equal(res.status, 200)
+    const json = await res.json()
+    assert.equal(json.ok, true)
+    assert.equal(json.campaignId, 999)
+    assert.equal(json.status, 'running')
+    assert.equal(json.campaign.id, 999)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })

@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { AiCopilotRequest, AiCopilotResponse } from '@/lib/types/campaign-types'
+import { requireRole } from '@/lib/server/auth'
+import { ollamaRequestSchema } from '@/lib/schemas'
+import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
 
 const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://localhost:11434'
 const DEFAULT_MODEL = 'llama3.2'
@@ -140,23 +143,31 @@ Ring our team directly at ${phone} — no automated menus, no hold music. Just s
 }
 
 export async function POST(req: NextRequest) {
-  let body: Partial<AiCopilotRequest> = {}
-  try {
-    body = await req.json()
-  } catch {
+  // 1. RBAC authentication guard
+  const auth = await requireRole(req, 'operator')
+  if (auth.errorResponse) return auth.errorResponse
+
+  // 2. Rate limit enforcement (10 requests/min for Ollama)
+  const rateLimit = await enforceRateLimit(req, 'ollama', auth.user.id)
+  if (rateLimit.errorResponse) return rateLimit.errorResponse
+
+  // 3. Request body parsing and validation via Zod
+  const rawBody = await req.json().catch(() => ({}))
+  const parsed = ollamaRequestSchema.safeParse(rawBody)
+  if (!parsed.success) {
     return NextResponse.json(
-      { success: false, error: 'Invalid JSON request body' },
+      { error: 'Validation failed', issues: parsed.error.issues },
       { status: 400 }
     )
   }
 
   const {
-    prompt = '',
+    prompt,
     mode = 'generate',
     model = DEFAULT_MODEL,
     currentCopy = '',
     company = '{{company}}',
-  } = body
+  } = parsed.data
 
   // Construct optimized system instructions for Ollama
   let systemPrompt = `You are Dispatch AI, an elite cold email copywriter specializing in inbound telephone callback conversion.
@@ -190,7 +201,7 @@ Include a prominent callback block with phone number "+1 (800) 555-0199", live d
         prompt: systemPrompt,
         stream: false,
         options: {
-          temperature: 0.7,
+          temperature: parsed.data.temperature ?? 0.7,
           top_p: 0.9,
         },
       }),

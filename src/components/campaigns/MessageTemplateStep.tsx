@@ -117,10 +117,10 @@ export function MessageTemplateStep({
   return (
     <div className="space-y-6">
       {/* Variable Chips Toolbar */}
-      <div className="space-y-2 p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200/80">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-            <Tag className="w-3.5 h-3.5 text-indigo-600" />
+      <div className="space-y-2 p-3 sm:p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200/80">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 flex-wrap">
+            <Tag className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
             <span>Click variable to insert (Target: {activeFocus === 'subject' ? 'Subject' : 'Body'}):</span>
           </div>
           <span className="text-[11px] text-slate-400">Double curly tags: {'{{var}}'}</span>
@@ -213,14 +213,14 @@ export function MessageTemplateStep({
 
       {/* Spintax & Variable Simulator Box */}
       <div className="space-y-3 p-4 rounded-2xl bg-gradient-to-br from-indigo-50/70 via-white to-violet-50/70 border border-indigo-100 shadow-xs">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
               <Eye className="w-3.5 h-3.5" />
             </div>
             <div>
               <span className="text-xs font-bold text-slate-900 block">
-                Spintax & Variable Simulator
+                Spintax &amp; Variable Simulator
               </span>
               <span className="text-[10px] text-slate-500">
                 Live preview resolved with lead sample data
@@ -231,7 +231,7 @@ export function MessageTemplateStep({
           <button
             type="button"
             onClick={handleSpinVariant}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
           >
             <RefreshCw className="w-3 h-3 animate-spin-reverse" />
             <span>Spin Variant #{spinCount + 1}</span>

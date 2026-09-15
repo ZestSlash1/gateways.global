@@ -1,7 +1,10 @@
-﻿import { create } from 'zustand'
+import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type { ParsedLeadsResult } from './blast-utils'
-import type { SuppressedRecipient } from './suppression'
+export interface SuppressedRecipient {
+  email: string
+  reason: string
+}
 
 export interface BlastDraftState {
   currentStep: 1 | 2 | 3 | 4

@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { simulateMessagePreview } from '../wizard-helpers'
 import { fetchDomainSettings, fetchMessageTemplates, insertMessageTemplate, type DomainSettings, type MessageTemplate } from '@/lib/supabase'
 import { useCampaignStore } from '@/lib/campaign-store'
+import { useModalA11y } from '@/components/ui/modal-trap'
 import {
   Sparkles,
   RefreshCw,
@@ -64,6 +65,7 @@ export function MessageStep({
 
   // Save as template modal state
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false)
+  const saveModalRef = useModalA11y<HTMLDivElement>(isSaveModalOpen, () => setIsSaveModalOpen(false))
   const [newTemplateName, setNewTemplateName] = useState('')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [isSavingTemplate, setIsSavingTemplate] = useState(false)
@@ -320,15 +322,26 @@ export function MessageStep({
 
       {/* Save Template Modal / Dialog */}
       {isSaveModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-fade-in">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 border border-slate-200 shadow-2xl space-y-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsSaveModalOpen(false)
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-xs animate-fade-in"
+        >
+          <div
+            ref={saveModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="save-template-modal-title"
+            className="w-full max-w-md rounded-2xl bg-white p-4 sm:p-5 border border-slate-200 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <div className="p-1.5 rounded-lg bg-indigo-600 text-white shadow-2xs">
                   <BookmarkPlus className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Save as Template</h3>
+                  <h3 id="save-template-modal-title" className="text-sm font-bold text-slate-900">Save as Template</h3>
                   <p className="text-[11px] text-slate-500">Save current subject & body for {activeDomain}</p>
                 </div>
               </div>
@@ -336,6 +349,7 @@ export function MessageStep({
                 type="button"
                 onClick={() => setIsSaveModalOpen(false)}
                 className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -370,11 +384,11 @@ export function MessageStep({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setIsSaveModalOpen(false)}
-                  className="px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer text-center justify-center"
                 >
                   Cancel
                 </button>
@@ -382,7 +396,7 @@ export function MessageStep({
                   type="submit"
                   data-testid="save-template-submit"
                   disabled={isSavingTemplate}
-                  className="px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                  className="w-full sm:w-auto px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 text-center justify-center"
                 >
                   {isSavingTemplate ? 'Saving...' : 'Save Template'}
                 </button>

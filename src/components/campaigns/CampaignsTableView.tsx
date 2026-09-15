@@ -257,7 +257,7 @@ export function CampaignsTableView() {
       {/* Campaigns Data Table */}
       <div className="dispatch-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
+          <table className="w-full min-w-[760px] text-left text-xs border-collapse">
             <thead>
               <tr className="bg-slate-50/75 border-b border-slate-100 text-slate-500 font-semibold text-[11px] select-none">
                 <th className="py-3 px-4 w-10">

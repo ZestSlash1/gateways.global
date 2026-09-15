@@ -6,6 +6,7 @@ import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
+import { useBodyScrollLock } from "@/components/ui/modal-trap"
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />
@@ -41,11 +42,16 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  open = true,
   ...props
 }: SheetPrimitive.Popup.Props & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  /** Whether the parent Sheet is currently open — controls the body scroll lock. */
+  open?: boolean
 }) {
+  useBodyScrollLock(open)
+
   return (
     <SheetPortal>
       <SheetOverlay />

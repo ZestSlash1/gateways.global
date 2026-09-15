@@ -6,6 +6,7 @@ import {
   type DomainItem,
   type DnsRecord,
 } from '@/lib/settings-store'
+import { useModalA11y } from '@/components/ui/modal-trap'
 import {
   Globe,
   ShieldCheck,
@@ -38,6 +39,7 @@ export function DomainsDnsTab() {
   } = useSettingsStore()
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
+  const modalRef = useModalA11y<HTMLDivElement>(isAddModalOpen, () => setIsAddModalOpen(false))
   const [newDomainInput, setNewDomainInput] = useState('')
   const [newDkimSelector, setNewDkimSelector] = useState('default')
   const [verifyingId, setVerifyingId] = useState<string | null>(null)
@@ -120,7 +122,7 @@ export function DomainsDnsTab() {
       {/* DNS Propagation Guides Accordion */}
       {showGuide && (
         <div className="bg-slate-50/90 border border-slate-200/90 rounded-2xl p-5 space-y-4 animate-in fade-in duration-200">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-0.5">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 DNS Provider Setup Instructions
@@ -131,7 +133,7 @@ export function DomainsDnsTab() {
             </div>
 
             {/* Provider Tabs */}
-            <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200/80">
+            <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200/80">
               {(['cloudflare', 'route53', 'godaddy', 'namecheap'] as const).map((p) => (
                 <button
                   key={p}
@@ -322,7 +324,7 @@ export function DomainsDnsTab() {
 
           {/* Records Table */}
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full min-w-[700px] text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-slate-200/80 text-[11px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50/60">
                   <th className="py-2.5 px-3">Type</th>
@@ -439,15 +441,26 @@ export function DomainsDnsTab() {
 
       {/* Add New Domain Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 max-w-md w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsAddModalOpen(false)
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-xs"
+        >
+          <div
+            ref={modalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-domain-modal-title"
+            className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 p-4 sm:p-6 max-w-md w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-indigo-50 text-[#3382F9] flex items-center justify-center">
                   <Globe className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Add Sending Domain</h3>
+                  <h3 id="add-domain-modal-title" className="text-sm font-bold text-slate-900">Add Sending Domain</h3>
                   <p className="text-[11px] text-slate-500">Configure DNS verification records</p>
                 </div>
               </div>
@@ -455,6 +468,7 @@ export function DomainsDnsTab() {
                 type="button"
                 onClick={() => setIsAddModalOpen(false)}
                 className="p-1 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                aria-label="Close modal"
               >
                 ✕
               </button>
@@ -491,17 +505,17 @@ export function DomainsDnsTab() {
                 </p>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer text-center justify-center"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold shadow-sm transition-all cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold shadow-sm transition-all cursor-pointer text-center justify-center"
                 >
                   Add & Generate Records
                 </button>

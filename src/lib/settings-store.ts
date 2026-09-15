@@ -34,9 +34,8 @@ export interface SmtpRelay {
   host: string
   port: number
   username: string
-  password?: string
-  apiKey?: string
   dailyCapacity: number
+  dailyLimit?: number
   sentToday: number
   active: boolean
   warmupStage: string
@@ -85,8 +84,8 @@ export interface SettingsStore {
 
   // SMTP Relays Fleet
   smtpRelays: SmtpRelay[]
-  updateSmtpRelay: (id: string, partial: Partial<SmtpRelay>) => void
-  addSmtpRelay: (relay: Omit<SmtpRelay, 'id' | 'sentToday'> & { sentToday?: number }) => void
+  updateSmtpRelay: (id: string, partial: Partial<SmtpRelay> & Record<string, unknown>) => void
+  addSmtpRelay: (relay: Omit<SmtpRelay, 'id' | 'sentToday'> & { sentToday?: number } & Record<string, unknown>) => void
   removeSmtpRelay: (id: string) => void
   testSmtpRelay: (id: string) => Promise<boolean>
 
@@ -487,18 +486,22 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   smtpRelays: initialSmtpRelays,
 
-  updateSmtpRelay: (id: string, partial: Partial<SmtpRelay>) => {
+  updateSmtpRelay: (id: string, partial: Partial<SmtpRelay> & Record<string, unknown>) => {
+    // Strip sensitive fields unconditionally to ensure they are never stored in client state
+    const { password: _p, apiKey: _k, smtpPassword: _sp, authSecret: _as, ...cleanPartial } = partial
     set((state) => ({
       smtpRelays: state.smtpRelays.map((r) =>
-        r.id === id ? { ...r, ...partial } : r
+        r.id === id ? { ...r, ...(cleanPartial as Partial<SmtpRelay>) } : r
       ),
     }))
   },
 
-  addSmtpRelay: (relayData) => {
+  addSmtpRelay: (relayData: Omit<SmtpRelay, 'id' | 'sentToday'> & { sentToday?: number } & Record<string, unknown>) => {
     const newId = `relay-${Date.now()}`
+    // Strip sensitive fields unconditionally to ensure they are never stored in client state
+    const { password: _p, apiKey: _k, smtpPassword: _sp, authSecret: _as, ...cleanRelay } = relayData
     const newRelay: SmtpRelay = {
-      ...relayData,
+      ...(cleanRelay as unknown as Omit<SmtpRelay, 'id' | 'sentToday'>),
       id: newId,
       sentToday: 0,
       connectionStatus: 'connected',

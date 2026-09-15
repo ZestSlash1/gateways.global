@@ -347,7 +347,7 @@ export function SubscribersTableView() {
 
       {/* Main Table Container */}
       <div className="overflow-x-auto rounded-2xl border border-slate-200/80">
-        <Table>
+        <Table className="min-w-[850px]">
           <TableHeader className="bg-slate-50/70 border-b border-slate-200/80">
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-10 px-4 py-3">
@@ -605,7 +605,7 @@ export function SubscribersTableView() {
       {/* Edit Lead Modal */}
       {editingLead && (
         <Dialog open={!!editingLead} onOpenChange={(open) => !open && setEditingLead(null)}>
-          <DialogContent className="sm:max-w-lg rounded-3xl p-6 space-y-4">
+          <DialogContent open={!!editingLead} className="sm:max-w-lg rounded-3xl p-6 space-y-4">
             <DialogHeader>
               <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#3382F9]" />
@@ -738,7 +738,7 @@ export function SubscribersTableView() {
       {/* Single Delete Confirm Dialog */}
       {deletingLeadId && (
         <Dialog open={!!deletingLeadId} onOpenChange={(open) => !open && setDeletingLeadId(null)}>
-          <DialogContent className="sm:max-w-md rounded-3xl p-6 space-y-4">
+          <DialogContent open={!!deletingLeadId} className="sm:max-w-md rounded-3xl p-6 space-y-4">
             <DialogHeader>
               <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Trash2 className="w-5 h-5 text-[#E11D48]" />
