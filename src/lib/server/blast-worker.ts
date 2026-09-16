@@ -17,6 +17,8 @@ export interface DirectBlastInput {
   bodyTemplate: string
   throttling: DirectBlastThrottling
   leadCount?: number
+  /** Mailbox to send from (e.g. payments@gateways.global). Falls back to the default SMTP_USER identity. */
+  fromMailbox?: string
 }
 
 function jitterDelayMs(throttling: DirectBlastThrottling): number {
@@ -81,6 +83,7 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
         subject: resolvedSubject,
         html: resolvedBody.includes('<') ? resolvedBody : undefined,
         text: resolvedBody.includes('<') ? undefined : resolvedBody,
+        from: input.fromMailbox,
       })
       sent += 1
       await recordBlastResult(campaignId, lead.email, 'sent')

@@ -31,7 +31,7 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const { to, domain, subject, bodyTemplate } = parsed.data
+  const { to, domain, subject, bodyTemplate, from } = parsed.data
   const sampleData = {
     firstName: 'Alex',
     lastName: 'Sample',
@@ -55,6 +55,7 @@ export async function POST(request: NextRequest) {
       html: resolvedBody.includes('<') ? resolvedBody : undefined,
       text: resolvedBody.includes('<') ? undefined : resolvedBody,
       headers: { 'X-Dispatch-Test': 'true' },
+      from,
     })
 
     return NextResponse.json({ success: true, messageId: result.messageId })

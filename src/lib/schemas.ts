@@ -116,6 +116,7 @@ export const sendTestEmailRequestSchema = z.object({
   domain: z.string().optional(),
   subject: z.string().optional(),
   bodyTemplate: z.string().optional(),
+  from: z.string().email().optional(),
 })
 
 export type SendTestEmailRequest = z.infer<typeof sendTestEmailRequestSchema>

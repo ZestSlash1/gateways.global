@@ -250,3 +250,26 @@ export function getSmtpConfig(): SmtpServerConfig {
 export function isSmtpConfigured(): boolean {
   return Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD?.trim())
 }
+
+/**
+ * Additional sending mailboxes beyond the default SMTP_USER, for campaigns
+ * that need to send as a specific address (e.g. payments@gateways.global
+ * instead of dispatch@gateways.global). Set SMTP_ACCOUNTS as a JSON object
+ * mapping the mailbox address to its password:
+ *   SMTP_ACCOUNTS={"payments@gateways.global":"..."}
+ * All accounts share the host/port/secure settings from SMTP_HOST/SMTP_PORT.
+ */
+export function getSmtpAccounts(): Record<string, string> {
+  const raw = process.env.SMTP_ACCOUNTS?.trim()
+  if (!raw) return {}
+
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>
+    }
+  } catch (err) {
+    console.error('[secrets] Failed to parse SMTP_ACCOUNTS as JSON:', err)
+  }
+  return {}
+}

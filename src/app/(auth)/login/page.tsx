@@ -35,7 +35,7 @@ function getBrowserSupabase() {
 function LoginForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const redirectTarget = searchParams.get('redirect') || searchParams.get('next') || '/'
+  const redirectTarget = searchParams.get('redirect') || searchParams.get('next') || '/campaigns/new'
 
   const [authMode, setAuthMode] = useState<'password' | 'magic-link'>('password')
   const [email, setEmail] = useState('')

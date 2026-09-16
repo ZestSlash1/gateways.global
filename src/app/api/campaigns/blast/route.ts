@@ -75,6 +75,7 @@ export async function POST(req: NextRequest) {
         maxPerHour: 180,
       },
       leadCount,
+      fromMailbox: from_email,
     }).catch((err) => {
       console.error('[Blast Route] Direct SMTP dispatch failed:', err)
     })

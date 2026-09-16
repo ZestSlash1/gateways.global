@@ -614,6 +614,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }))
 
       if (typeof window !== 'undefined') {
+        const campaign = get().campaigns.find((c) => c.id === campaignId)
         try {
           await fetch('/api/campaigns/blast', {
             method: 'POST',
@@ -622,6 +623,9 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
               campaignId,
               action: 'start',
               domain: get().domain,
+              subject: campaign?.subject,
+              bodyTemplate: campaign?.bodyTemplate,
+              from_email: campaign?.throttling?.selectedMailboxes?.[0],
             }),
           })
         } catch {
