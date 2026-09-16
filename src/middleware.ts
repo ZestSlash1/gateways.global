@@ -12,6 +12,7 @@ const ALLOWED_EXACT_PATHS = new Set([
   '/login',
   '/callback',
   '/auth/callback',
+  '/session',
   '/api/unsubscribe',
   '/favicon.ico',
 ])
