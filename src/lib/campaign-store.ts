@@ -347,13 +347,23 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           totalSent: Math.max(0, count),
         },
       })),
-    sendTestEmail: async (_toEmail: string) => {
-      // Simulate real/synthetic verification message dispatch
-      await new Promise((resolve) => setTimeout(resolve, 800))
-      set({ testEmailSent: true })
-      return {
-        success: true,
-        messageId: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    sendTestEmail: async (toEmail: string) => {
+      try {
+        const res = await fetch('/api/campaigns/send-test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ to: toEmail, domain: get().domain }),
+        })
+        const body = await res.json().catch(() => ({}))
+
+        if (!res.ok || !body.success) {
+          return { success: false, messageId: '' }
+        }
+
+        set({ testEmailSent: true })
+        return { success: true, messageId: body.messageId as string }
+      } catch {
+        return { success: false, messageId: '' }
       }
     },
 

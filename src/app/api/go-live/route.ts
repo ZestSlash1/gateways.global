@@ -24,8 +24,11 @@ export async function POST(request: NextRequest) {
 
   const webhookUrl = process.env.N8N_GO_LIVE_WEBHOOK
 
+  // n8n is optional: when it isn't configured (direct-SMTP deployments),
+  // this route is just the "activation" step in the launch sequence — the
+  // actual send happens via /api/campaigns/blast's direct-SMTP dispatch.
   if (!webhookUrl) {
-    return NextResponse.json({ error: 'N8N_GO_LIVE_WEBHOOK is not configured' }, { status: 501 })
+    return NextResponse.json({ ok: true, skipped: 'n8n not configured, direct-SMTP dispatch in use' })
   }
 
   try {

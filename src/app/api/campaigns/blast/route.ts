@@ -11,6 +11,9 @@ import {
   type ListmonkCampaign,
   type ListmonkCreateCampaignInput,
 } from '@/lib/listmonk'
+import { isSmtpConfigured } from '@/lib/server/mailer'
+import { dispatchBlastDirect } from '@/lib/server/blast-worker'
+import { updateCampaignStatus } from '@/lib/supabase'
 
 export async function POST(req: NextRequest) {
   // 1. RBAC authentication guard (first statement)
@@ -42,7 +45,42 @@ export async function POST(req: NextRequest) {
     lists = [1],
     template_id,
     from_email,
+    leadCount,
   } = parsed.data
+
+  // Direct-SMTP path: used whenever Listmonk isn't configured on this
+  // deployment (mailcow is dialed directly instead). campaignId here is the
+  // Supabase `campaigns` row id, not a Listmonk numeric id.
+  if (!process.env.LISTMONK_API_URL && isSmtpConfigured()) {
+    const id = String(campaignId)
+
+    if (action === 'pause' || action === 'cancel') {
+      await updateCampaignStatus(id, action === 'pause' ? 'paused' : 'completed')
+      return NextResponse.json({ ok: true, campaignId: id, status: action === 'pause' ? 'paused' : 'completed' })
+    }
+
+    await updateCampaignStatus(id, 'running')
+
+    // Fire-and-forget: a real blast runs for minutes-to-hours under throttling,
+    // far longer than an HTTP request should stay open. The dashboard polls
+    // campaigns/send_stats separately to reflect progress.
+    dispatchBlastDirect({
+      campaignId: id,
+      domain,
+      subject: subject || `Dispatch Notification - ${domain}`,
+      bodyTemplate: bodyTemplate || body || '',
+      throttling: {
+        minDelaySeconds: 20,
+        maxDelaySeconds: 45,
+        maxPerHour: 180,
+      },
+      leadCount,
+    }).catch((err) => {
+      console.error('[Blast Route] Direct SMTP dispatch failed:', err)
+    })
+
+    return NextResponse.json({ ok: true, campaignId: id, status: 'running' })
+  }
 
   try {
     let campaign: ListmonkCampaign | null = null

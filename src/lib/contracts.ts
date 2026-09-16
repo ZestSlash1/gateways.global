@@ -191,6 +191,7 @@ export type RateLimitKey =
   | 'campaign_start'
   | 'dns_verify'
   | 'unsubscribe'
+  | 'test_email'
 
 export interface RateLimitConfig {
   limit: number
@@ -218,5 +219,10 @@ export const RATE_LIMIT_CONFIGS: Record<RateLimitKey, RateLimitConfig> = {
     limit: 30,
     windowSeconds: 60,
     description: 'Unsubscribe action by client IP',
+  },
+  test_email: {
+    limit: 10,
+    windowSeconds: 60,
+    description: 'Manual test-email send (10/min)',
   },
 }

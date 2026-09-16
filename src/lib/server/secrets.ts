@@ -202,3 +202,51 @@ export function getUpstashRedisConfig(): UpstashRedisConfig {
  * Alias for getUpstashRedisConfig
  */
 export const getRedisConfig = getUpstashRedisConfig
+
+// ============================================================================
+// 5. Direct SMTP (mailcow) Configuration
+// ============================================================================
+
+export interface SmtpServerConfig {
+  host: string
+  port: number
+  secure: boolean
+  user: string
+  password: string
+  from: string
+}
+
+/**
+ * Retrieves direct SMTP credentials for sending mail without n8n as an
+ * intermediary (e.g. mailcow's dispatch@ mailbox). Throws a descriptive
+ * error if SMTP_HOST, SMTP_USER, or SMTP_PASSWORD is missing.
+ */
+export function getSmtpConfig(): SmtpServerConfig {
+  const host = process.env.SMTP_HOST?.trim()
+  const user = process.env.SMTP_USER?.trim()
+  const password = process.env.SMTP_PASSWORD?.trim()
+
+  if (!host) {
+    throw new Error('[secrets] Missing required server environment variable: SMTP_HOST')
+  }
+  if (!user) {
+    throw new Error('[secrets] Missing required server environment variable: SMTP_USER')
+  }
+  if (!password) {
+    throw new Error('[secrets] Missing required server environment variable: SMTP_PASSWORD')
+  }
+
+  const port = Number(process.env.SMTP_PORT?.trim() || '587')
+  const secure = process.env.SMTP_SECURE?.trim().toLowerCase() === 'true' || port === 465
+  const from = process.env.SMTP_FROM?.trim() || user
+
+  return { host, port, secure, user, password, from }
+}
+
+/**
+ * True when direct SMTP credentials are present in the environment, without
+ * throwing — use this to branch between Listmonk and direct-SMTP dispatch.
+ */
+export function isSmtpConfigured(): boolean {
+  return Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD?.trim())
+}

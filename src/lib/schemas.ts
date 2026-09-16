@@ -107,3 +107,15 @@ export const unsubscribeRequestSchema = z.object({
 })
 
 export type UnsubscribeRequest = z.infer<typeof unsubscribeRequestSchema>
+
+/**
+ * 6. Test Email Request Schema (/api/campaigns/send-test)
+ */
+export const sendTestEmailRequestSchema = z.object({
+  to: z.string().email('Valid recipient email address is required'),
+  domain: z.string().optional(),
+  subject: z.string().optional(),
+  bodyTemplate: z.string().optional(),
+})
+
+export type SendTestEmailRequest = z.infer<typeof sendTestEmailRequestSchema>
