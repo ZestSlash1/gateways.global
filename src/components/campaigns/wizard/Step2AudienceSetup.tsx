@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Filter,
 } from 'lucide-react'
+import * as XLSX from 'xlsx'
 import { parseCsvLeads, type ParsedLeadsResult } from '@/lib/blast-utils'
 import { filterSuppressed, type SuppressedRecipient } from '@/lib/suppression'
 
@@ -85,6 +86,7 @@ export function Step2AudienceSetup({
   validationError,
 }: Step2AudienceSetupProps) {
   const [isProcessing, setIsProcessing] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
   const fileInputId = useId()
 
   // Re-run parser and suppression check whenever rawCsv changes
@@ -122,16 +124,44 @@ export function Step2AudienceSetup({
     }
   }, [rawCsv, domain, setParsedData, setSuppressionResults])
 
+  const EXCEL_EXTENSIONS = /\.(xlsx|xls)$/i
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
 
+    setUploadError(null)
     const reader = new FileReader()
-    reader.onload = (evt) => {
-      const text = evt.target?.result as string
-      if (text) setRawCsv(text)
+
+    if (EXCEL_EXTENSIONS.test(file.name)) {
+      // Excel files are binary (zip), not text - parse the workbook and
+      // convert the first sheet to CSV text so the rest of this component
+      // (which works on a rawCsv string) doesn't need to change.
+      reader.onload = (evt) => {
+        try {
+          const buffer = evt.target?.result as ArrayBuffer
+          const workbook = XLSX.read(buffer, { type: 'array' })
+          const firstSheetName = workbook.SheetNames[0]
+          if (!firstSheetName) {
+            setUploadError('No sheets found in this workbook')
+            return
+          }
+          const csvText = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName])
+          setRawCsv(csvText)
+        } catch (err) {
+          setUploadError(err instanceof Error ? err.message : 'Failed to read Excel file')
+        }
+      }
+      reader.onerror = () => setUploadError('Failed to read file')
+      reader.readAsArrayBuffer(file)
+    } else {
+      reader.onload = (evt) => {
+        const text = evt.target?.result as string
+        if (text) setRawCsv(text)
+      }
+      reader.onerror = () => setUploadError('Failed to read file')
+      reader.readAsText(file)
     }
-    reader.readAsText(file)
   }
 
   const loadSampleLeads = () => {
@@ -254,18 +284,25 @@ export function Step2AudienceSetup({
           <input
             id={fileInputId}
             type="file"
-            accept=".csv,.txt"
+            accept=".csv,.txt,.xlsx,.xls"
             onChange={handleFileUpload}
             className="hidden"
           />
           <FileSpreadsheet className="w-8 h-8 text-slate-400 group-hover:text-[#3382F9] mb-2 transition-colors" />
           <span className="text-xs font-bold text-slate-800">
-            Click to upload recipient CSV file
+            Click to upload recipient CSV or Excel file
           </span>
           <span className="text-[11px] text-slate-400 mt-0.5">
             Or paste raw CSV text directly into the textarea below
           </span>
         </label>
+
+        {uploadError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>Couldn&apos;t read this file: {uploadError}</span>
+          </div>
+        )}
 
         {/* Raw CSV Textarea */}
         <textarea
