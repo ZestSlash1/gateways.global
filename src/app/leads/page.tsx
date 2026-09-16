@@ -83,28 +83,22 @@ export default function LeadsPage() {
     const validContacts = result.contacts.filter((c) => c.status === 'valid')
 
     const mappedLeads: Lead[] = validContacts.map((c, idx) => {
-      const isHighTier = c.engagementTier === 'High'
       const cleanEmail = c.email
-      const domain = cleanEmail.split('@')[1] || 'enterprise.io'
-      const inferredCompany =
-        c.company ||
-        domain.split('.')[0].charAt(0).toUpperCase() + domain.split('.')[0].slice(1)
 
       return {
         id: `lead-import-${Date.now()}-${idx}`,
         email: cleanEmail,
         firstName: c.firstName || cleanEmail.split('@')[0],
         lastName: c.lastName || '',
-        company: inferredCompany,
-        phone: c.phone || `+1 (415) ${Math.floor(100 + Math.random() * 900)}-${Math.floor(1000 + Math.random() * 9000)}`,
-        status: isHighTier && Math.random() > 0.6 ? 'callback-requested' : 'active',
-        tags: isHighTier
-          ? ['Imported', 'Enterprise', 'High-Intent']
-          : ['Imported', 'Warm', 'SaaS'],
-        score: isHighTier ? Math.floor(88 + Math.random() * 11) : Math.floor(65 + Math.random() * 20),
+        // Leave blank rather than inventing a company/phone/score the file
+        // didn't actually provide — these are real leads, not demo data.
+        company: c.company || '',
+        phone: c.phone || '',
+        status: 'active',
+        tags: ['Imported'],
+        score: 0,
         lastActivity: 'Just now (Imported)',
         customFields: {
-          engagementTier: c.engagementTier,
           source: 'CSV Upload',
         },
       }

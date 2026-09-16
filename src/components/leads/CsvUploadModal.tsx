@@ -10,7 +10,7 @@ import {
   Users,
   ArrowRight,
 } from 'lucide-react'
-import { parseAndValidateContacts, ParseResult } from '@/lib/csv-importer'
+import { parseContactsFile, ParseResult } from '@/lib/csv-importer'
 import { useModalA11y } from '@/components/ui/modal-trap'
 
 interface CsvUploadModalProps {
@@ -28,6 +28,7 @@ export function CsvUploadModal({
   const [parseResult, setParseResult] = useState<ParseResult | null>(null)
   const [isProcessing, setIsProcessing] = useState(false)
   const [isSuccess, setIsSuccess] = useState(false)
+  const [parseError, setParseError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const modalRef = useRef<HTMLDivElement>(null)
 
@@ -36,6 +37,7 @@ export function CsvUploadModal({
     setParseResult(null)
     setIsProcessing(false)
     setIsSuccess(false)
+    setParseError(null)
     onClose()
   }
 
@@ -56,15 +58,18 @@ export function CsvUploadModal({
   const processFile = (selectedFile: File) => {
     setFile(selectedFile)
     setIsProcessing(true)
+    setParseError(null)
 
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      const content = event.target?.result as string
-      const result = parseAndValidateContacts(content)
-      setParseResult(result)
-      setIsProcessing(false)
-    }
-    reader.readAsText(selectedFile)
+    parseContactsFile(selectedFile)
+      .then((result) => {
+        setParseResult(result)
+        setIsProcessing(false)
+      })
+      .catch((err) => {
+        setParseError(err instanceof Error ? err.message : 'Failed to parse file')
+        setParseResult(null)
+        setIsProcessing(false)
+      })
   }
 
   const handleConfirmImport = () => {
@@ -138,6 +143,31 @@ export function CsvUploadModal({
               onChange={handleFileChange}
               className="hidden"
             />
+          </div>
+        )}
+
+        {/* Parse Error */}
+        {file && parseError && (
+          <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 flex items-center justify-between">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <FileSpreadsheet className="w-6 h-6 text-[#E11D48] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 truncate max-w-[180px] sm:max-w-[240px]">
+                  {file.name}
+                </div>
+                <div className="text-[10px] text-[#E11D48]">Couldn&apos;t read this file: {parseError}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setFile(null)
+                setParseError(null)
+              }}
+              className="text-xs font-semibold text-[#E11D48] hover:underline shrink-0 ml-2"
+            >
+              Change
+            </button>
           </div>
         )}
 
