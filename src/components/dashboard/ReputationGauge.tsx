@@ -7,7 +7,7 @@ interface ReputationGaugeProps {
   score?: number
 }
 
-export function ReputationGauge({ score = 85.2 }: ReputationGaugeProps) {
+export function ReputationGauge({ score = 0 }: ReputationGaugeProps) {
   // Semi-circle SVG path math
   const radius = 68
   const strokeWidth = 12
@@ -39,7 +39,7 @@ export function ReputationGauge({ score = 85.2 }: ReputationGaugeProps) {
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-semibold text-slate-600">Rate</span>
         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#EBF3FE] text-[#3382F9] border border-[#3382F9]/20">
-          Good!
+          {score >= 70 ? 'Good!' : score >= 40 ? 'Fair' : 'Needs Work'}
         </span>
       </div>
 
@@ -124,7 +124,9 @@ export function ReputationGauge({ score = 85.2 }: ReputationGaugeProps) {
         </div>
         <p className="text-[10px] text-slate-700 leading-tight">
           Reputation Score is auto generated based on recent engagements{' '}
-          <span className="font-bold text-[#2E8B57]">85.2% high performance</span>
+          <span className="font-bold text-[#2E8B57]">
+            {score.toFixed(1)}% {score >= 70 ? 'high performance' : score >= 40 ? 'moderate performance' : 'needs attention'}
+          </span>
         </p>
       </div>
     </div>

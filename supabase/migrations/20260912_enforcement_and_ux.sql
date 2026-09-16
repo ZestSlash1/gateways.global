@@ -46,10 +46,10 @@ CREATE TABLE IF NOT EXISTS message_templates (
 );
 
 -- 5. Ensure campaigns table has ramp_day and daily_target columns
-DO $\$
+DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'campaigns') THEN
     ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS ramp_day integer DEFAULT 1;
     ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS daily_target integer DEFAULT 50;
   END IF;
-END $\$;
+END $$;

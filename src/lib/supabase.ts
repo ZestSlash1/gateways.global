@@ -288,6 +288,111 @@ export async function updateCampaignStatus(
 }
 
 // ---------------------------------------------------------------------------
+// Leads
+// ---------------------------------------------------------------------------
+
+export interface LeadRow {
+  id: string
+  domain: string
+  email: string
+  first_name: string
+  last_name: string
+  company: string
+  phone: string
+  status: 'active' | 'unsubscribed' | 'bounced' | 'callback-requested'
+  tags: string[]
+  score: number
+  custom_fields: Record<string, string>
+  updated_at?: string
+}
+
+export async function fetchLeads(domain: string): Promise<LeadRow[]> {
+  if (!supabase) return []
+
+  try {
+    const { data, error } = await supabase
+      .from('leads')
+      .select('*')
+      .eq('domain', domain)
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('Error fetching leads from Supabase:', error)
+      return []
+    }
+
+    return (data || []) as LeadRow[]
+  } catch (err) {
+    console.error('Exception fetching leads from Supabase:', err)
+    return []
+  }
+}
+
+export async function insertLeadRows(
+  rows: Array<Omit<LeadRow, 'updated_at'>>
+): Promise<{ count: number; error: any }> {
+  if (!supabase || rows.length === 0) {
+    return { count: 0, error: null }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('leads')
+      .upsert(rows, { onConflict: 'domain,email' })
+      .select('id')
+
+    if (error) {
+      console.error('Error inserting leads into Supabase:', error)
+      return { count: 0, error }
+    }
+
+    return { count: data ? data.length : rows.length, error: null }
+  } catch (err) {
+    console.error('Exception inserting leads into Supabase:', err)
+    return { count: 0, error: err }
+  }
+}
+
+export async function updateLeadRow(
+  id: string,
+  partial: Record<string, unknown>
+): Promise<{ ok: boolean }> {
+  if (!supabase) return { ok: true }
+
+  try {
+    const { error } = await supabase
+      .from('leads')
+      .update({ ...partial, updated_at: new Date().toISOString() })
+      .eq('id', id)
+
+    if (error) {
+      console.error('Error updating lead in Supabase:', error)
+      return { ok: false }
+    }
+    return { ok: true }
+  } catch (err) {
+    console.error('Exception updating lead in Supabase:', err)
+    return { ok: false }
+  }
+}
+
+export async function deleteLeadRows(ids: string[]): Promise<{ ok: boolean }> {
+  if (!supabase || ids.length === 0) return { ok: true }
+
+  try {
+    const { error } = await supabase.from('leads').delete().in('id', ids)
+    if (error) {
+      console.error('Error deleting leads from Supabase:', error)
+      return { ok: false }
+    }
+    return { ok: true }
+  } catch (err) {
+    console.error('Exception deleting leads from Supabase:', err)
+    return { ok: false }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Enforcement & UX Layer: Types and Helpers
 // ---------------------------------------------------------------------------
 

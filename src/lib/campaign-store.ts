@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { fetchSendStats, fetchMailboxes, type SendStat } from './supabase'
+import { fetchSendStats, fetchMailboxes, isSupabaseConfigured, type SendStat } from './supabase'
 import type { ListmonkCampaignStats } from './contracts'
 
 export interface LaunchStep {
@@ -78,6 +78,8 @@ export interface CampaignStore {
     replyRate: number
     bounceRate: number
     spamRate: number
+    reputationScore: number
+    deliverabilityScore: number
   }
   mailboxes: MailboxStatus[]
   sendStatsRows: SendStat[]
@@ -326,6 +328,8 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       replyRate: 8.2,
       bounceRate: 0.8,
       spamRate: 0.02,
+      reputationScore: 85.2,
+      deliverabilityScore: 82,
     },
     mailboxes: initialMailboxes,
     sendStatsRows: [],
@@ -665,65 +669,74 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     },
 
     loadRealData: async () => {
+      // Without a configured Supabase instance, keep the demo/mock defaults
+      // so local dev and Storybook-style exploration still look populated.
+      if (!isSupabaseConfigured) return
+
       const domain = get().domain
       const [rows, mailboxRows] = await Promise.all([
         fetchSendStats(domain),
         fetchMailboxes(domain),
       ])
 
-      if (rows.length > 0) {
-        const totals = rows.reduce(
-          (acc, r) => ({
-            sent: acc.sent + r.sent_count,
-            delivered: acc.delivered + r.delivered_count,
-            bounced: acc.bounced + r.bounced_count,
-            opened: acc.opened + r.opened_count,
-            clicked: acc.clicked + r.clicked_count,
-            replied: acc.replied + r.replied_count,
-          }),
-          { sent: 0, delivered: 0, bounced: 0, opened: 0, clicked: 0, replied: 0 }
-        )
+      // Always sync once Supabase is configured, even when rows/mailboxRows
+      // come back empty (e.g. no mail sent yet) — that's real data too, and
+      // should replace the mock defaults with honest zeros rather than
+      // silently keeping stale demo numbers forever.
+      const totals = rows.reduce(
+        (acc, r) => ({
+          sent: acc.sent + r.sent_count,
+          delivered: acc.delivered + r.delivered_count,
+          bounced: acc.bounced + r.bounced_count,
+          opened: acc.opened + r.opened_count,
+          clicked: acc.clicked + r.clicked_count,
+          replied: acc.replied + r.replied_count,
+        }),
+        { sent: 0, delivered: 0, bounced: 0, opened: 0, clicked: 0, replied: 0 }
+      )
 
-        set({
-          sendStatsRows: rows,
-          dataSource: 'supabase',
-          stats: {
-            totalSent: totals.sent,
-            deliveredRate:
-              totals.sent ? Math.round((totals.delivered / totals.sent) * 1000) / 10 : 0,
-            openRate:
-              totals.delivered
-                ? Math.round((totals.opened / totals.delivered) * 1000) / 10
-                : 0,
-            clickRate:
-              totals.delivered
-                ? Math.round((totals.clicked / totals.delivered) * 1000) / 10
-                : 0,
-            replyRate:
-              totals.delivered
-                ? Math.round((totals.replied / totals.delivered) * 1000) / 10
-                : 0,
-            bounceRate:
-              totals.sent ? Math.round((totals.bounced / totals.sent) * 1000) / 10 : 0,
-            spamRate: get().stats.spamRate,
-          },
-        })
-      }
+      const deliveredRate = totals.sent ? Math.round((totals.delivered / totals.sent) * 1000) / 10 : 0
+      const bounceRate = totals.sent ? Math.round((totals.bounced / totals.sent) * 1000) / 10 : 0
+      const spamRate = totals.sent ? Math.round((totals.bounced / totals.sent) * 10000) / 10000 : 0
 
-      if (mailboxRows.length > 0) {
-        set({
-          mailboxes: mailboxRows.map((m) => ({
-            id: m.id,
-            email: m.email,
-            provider: m.provider,
-            warmupStage: m.warmup_stage,
-            dailyLimit: m.daily_limit,
-            sentToday: m.sent_today,
-            healthScore: m.health_score,
-            status: m.status,
-          })),
-        })
-      }
+      set({
+        sendStatsRows: rows,
+        dataSource: 'supabase',
+        stats: {
+          totalSent: totals.sent,
+          deliveredRate,
+          openRate:
+            totals.delivered
+              ? Math.round((totals.opened / totals.delivered) * 1000) / 10
+              : 0,
+          clickRate:
+            totals.delivered
+              ? Math.round((totals.clicked / totals.delivered) * 1000) / 10
+              : 0,
+          replyRate:
+            totals.delivered
+              ? Math.round((totals.replied / totals.delivered) * 1000) / 10
+              : 0,
+          bounceRate,
+          spamRate,
+          // Deliverability score mirrors delivered rate directly (0-100).
+          deliverabilityScore: Math.round(deliveredRate),
+          // Reputation score penalizes bounces/spam complaints off a 100 baseline.
+          reputationScore: totals.sent
+            ? Math.max(0, Math.round((100 - bounceRate * 2 - spamRate * 10) * 10) / 10)
+            : 0,
+        },
+        mailboxes: mailboxRows.map((m) => ({
+          id: m.id,
+          email: m.email,
+          provider: m.provider,
+          warmupStage: m.warmup_stage,
+          dailyLimit: m.daily_limit,
+          sentToday: m.sent_today,
+          healthScore: m.health_score,
+          status: m.status,
+        })),
+      })
     },
 
     setDomain: (domain) => set({ domain }),

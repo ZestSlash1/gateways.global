@@ -5,9 +5,11 @@ import { MoreVertical, ShieldCheck } from 'lucide-react'
 
 interface DeliverabilityCardProps {
   score?: number
+  spamRate?: number
+  bounceRate?: number
 }
 
-export function DeliverabilityCard({ score = 82 }: DeliverabilityCardProps) {
+export function DeliverabilityCard({ score = 0, spamRate = 0, bounceRate = 0 }: DeliverabilityCardProps) {
   return (
     <div className="dispatch-card p-5 flex flex-col justify-between">
       {/* Header */}
@@ -50,7 +52,9 @@ export function DeliverabilityCard({ score = 82 }: DeliverabilityCardProps) {
           </div>
           <div className="flex justify-between items-center text-[10px] text-slate-400 mt-1 font-medium">
             <span>Critical (0)</span>
-            <span className="text-[#3382F9] font-bold">Healthy Inbox (82)</span>
+            <span className="text-[#3382F9] font-bold">
+              {score >= 60 ? 'Healthy Inbox' : score > 0 ? 'At Risk' : 'No Data'} ({score})
+            </span>
             <span>Target (100)</span>
           </div>
         </div>
@@ -64,15 +68,15 @@ export function DeliverabilityCard({ score = 82 }: DeliverabilityCardProps) {
         <div className="flex items-center justify-between text-xs">
           <span className="text-slate-500">Spam complaints</span>
           <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#E11D48]" />
-            Low (&lt;0.01%)
+            <span className={`w-2 h-2 rounded-full ${spamRate < 0.1 ? 'bg-[#6DC786]' : 'bg-[#E11D48]'}`} />
+            {spamRate < 0.1 ? 'Low' : 'Elevated'} ({spamRate.toFixed(2)}%)
           </span>
         </div>
         <div className="flex items-center justify-between text-xs">
           <span className="text-slate-500">Bounce rate</span>
           <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#6DC786]" />
-            Stable (0.4%)
+            <span className={`w-2 h-2 rounded-full ${bounceRate < 2 ? 'bg-[#6DC786]' : 'bg-[#E11D48]'}`} />
+            {bounceRate < 2 ? 'Stable' : 'Elevated'} ({bounceRate.toFixed(1)}%)
           </span>
         </div>
         <div className="flex items-center justify-between text-xs">

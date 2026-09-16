@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   useLeadsStore,
   type Lead,
@@ -37,7 +37,11 @@ import {
 import { type ParseResult } from '@/lib/csv-importer'
 
 export default function LeadsPage() {
-  const { leads, addLeads, exportLeadsCsv } = useLeadsStore()
+  const { leads, addLeads, exportLeadsCsv, loadRealData } = useLeadsStore()
+
+  useEffect(() => {
+    loadRealData()
+  }, [loadRealData])
 
   // Modal controls
   const [csvModalOpen, setCsvModalOpen] = useState(false)
@@ -57,7 +61,7 @@ export default function LeadsPage() {
   })
 
   // Calculate Metrics for the Summary Row
-  const totalLeadsCount = 1240 + Math.max(0, leads.length - 28)
+  const totalLeadsCount = leads.length
 
   const callbackLeadsCount = leads.filter(
     (l) => l.status === 'callback-requested' || l.tags.some((t) => t.toLowerCase().includes('callback'))

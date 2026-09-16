@@ -1,4 +1,12 @@
 import { create } from 'zustand'
+import {
+  fetchLeads,
+  insertLeadRows,
+  updateLeadRow,
+  deleteLeadRows,
+  isSupabaseConfigured,
+  type LeadRow,
+} from './supabase'
 
 export type LeadStatus = 'active' | 'unsubscribed' | 'bounced' | 'callback-requested'
 
@@ -46,6 +54,42 @@ export interface LeadsState {
   setSearchQuery: (query: string) => void
   addSegment: (segment: Segment) => void
   exportLeadsCsv: () => void
+  loadRealData: () => Promise<void>
+}
+
+// Leads aren't yet multi-tenant in the UI, so scope to the single deployed domain.
+const LEADS_DOMAIN = 'gateways.global'
+
+function leadToRow(lead: Lead): Omit<LeadRow, 'updated_at'> {
+  return {
+    id: lead.id,
+    domain: LEADS_DOMAIN,
+    email: lead.email,
+    first_name: lead.firstName,
+    last_name: lead.lastName,
+    company: lead.company,
+    phone: lead.phone,
+    status: lead.status,
+    tags: lead.tags,
+    score: lead.score,
+    custom_fields: lead.customFields,
+  }
+}
+
+function rowToLead(row: LeadRow): Lead {
+  return {
+    id: row.id,
+    email: row.email,
+    firstName: row.first_name,
+    lastName: row.last_name,
+    company: row.company,
+    phone: row.phone,
+    status: row.status,
+    tags: row.tags || [],
+    score: row.score,
+    lastActivity: row.updated_at || '',
+    customFields: row.custom_fields || {},
+  }
 }
 
 export const initialSegments: Segment[] = [
@@ -515,6 +559,9 @@ export const useLeadsStore = create<LeadsState>((set, get) => ({
       // Deduplicate by email
       const existingEmails = new Set(state.leads.map((l) => l.email.toLowerCase()))
       const freshLeads = newLeads.filter((l) => !existingEmails.has(l.email.toLowerCase()))
+      if (isSupabaseConfigured && freshLeads.length > 0) {
+        void insertLeadRows(freshLeads.map(leadToRow))
+      }
       return {
         leads: [...freshLeads, ...state.leads],
       }
@@ -527,6 +574,21 @@ export const useLeadsStore = create<LeadsState>((set, get) => ({
         lead.id === id ? { ...lead, ...partial } : lead
       ),
     }))
+    if (isSupabaseConfigured) {
+      const dbPartial: Record<string, unknown> = {}
+      if (partial.email !== undefined) dbPartial.email = partial.email
+      if (partial.firstName !== undefined) dbPartial.first_name = partial.firstName
+      if (partial.lastName !== undefined) dbPartial.last_name = partial.lastName
+      if (partial.company !== undefined) dbPartial.company = partial.company
+      if (partial.phone !== undefined) dbPartial.phone = partial.phone
+      if (partial.status !== undefined) dbPartial.status = partial.status
+      if (partial.tags !== undefined) dbPartial.tags = partial.tags
+      if (partial.score !== undefined) dbPartial.score = partial.score
+      if (partial.customFields !== undefined) dbPartial.custom_fields = partial.customFields
+      if (Object.keys(dbPartial).length > 0) {
+        void updateLeadRow(id, dbPartial)
+      }
+    }
   },
 
   deleteLead: (id) => {
@@ -534,11 +596,17 @@ export const useLeadsStore = create<LeadsState>((set, get) => ({
       leads: state.leads.filter((lead) => lead.id !== id),
       selectedLeadIds: state.selectedLeadIds.filter((selId) => selId !== id),
     }))
+    if (isSupabaseConfigured) {
+      void deleteLeadRows([id])
+    }
   },
 
   deleteSelectedLeads: (ids) => {
     set((state) => {
       const targets = new Set(ids || state.selectedLeadIds)
+      if (isSupabaseConfigured && targets.size > 0) {
+        void deleteLeadRows([...targets])
+      }
       return {
         leads: state.leads.filter((lead) => !targets.has(lead.id)),
         selectedLeadIds: state.selectedLeadIds.filter((id) => !targets.has(id)),
@@ -592,6 +660,16 @@ export const useLeadsStore = create<LeadsState>((set, get) => ({
     const filtered = filterLeads(leads, activeSegment, searchQuery, segments)
     const timestamp = new Date().toISOString().slice(0, 10)
     exportLeadsToCsv(filtered, `dispatch-leads-${activeSegment}-${timestamp}.csv`)
+  },
+
+  loadRealData: async () => {
+    // Without a configured Supabase instance, keep the demo/mock leads so
+    // local dev still looks populated.
+    if (!isSupabaseConfigured) return
+
+    const rows = await fetchLeads(LEADS_DOMAIN)
+    // Sync even when empty — a real "no leads yet" beats stale mock leads.
+    set({ leads: rows.map(rowToLead) })
   },
 }))
 

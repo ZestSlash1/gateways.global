@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react'
 import { useCampaignStore } from '@/lib/campaign-store'
+import { useLeadsStore } from '@/lib/leads-store'
 import { QuickActions } from '@/components/dashboard/QuickActions'
 import { ActiveAutomationsCard } from '@/components/dashboard/ActiveAutomationsCard'
 import { ReputationGauge } from '@/components/dashboard/ReputationGauge'
@@ -14,11 +15,14 @@ import { CsvUploadModal } from '@/components/leads/CsvUploadModal'
 
 export default function OverviewPage() {
   const { stats, loadRealData } = useCampaignStore()
+  const leadsCount = useLeadsStore((state) => state.leads.length)
+  const loadRealLeads = useLeadsStore((state) => state.loadRealData)
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false)
 
   useEffect(() => {
     loadRealData()
-  }, [loadRealData])
+    loadRealLeads()
+  }, [loadRealData, loadRealLeads])
 
   return (
     <div className="space-y-6 pb-12">
@@ -28,16 +32,16 @@ export default function OverviewPage() {
         <aside className="w-full lg:w-[320px] shrink-0 space-y-5">
           <QuickActions onImportClick={() => setIsCsvModalOpen(true)} />
           <ActiveAutomationsCard />
-          <ReputationGauge score={85.2} />
+          <ReputationGauge score={stats.reputationScore} />
         </aside>
 
         {/* Center & Right Area: Top 3 Stat Cards, Main Performance Curve, Deliverability & Schedule */}
         <div className="flex-1 w-full space-y-5 min-w-0">
           {/* Top 3 KPI Stat Cards */}
           <BehanceStatCards
-            totalSent={stats.totalSent > 0 ? stats.totalSent : 12430}
-            openRate={stats.openRate > 0 ? stats.openRate : 38.2}
-            newSubscribers={1248}
+            totalSent={stats.totalSent}
+            openRate={stats.openRate}
+            newSubscribers={leadsCount}
           />
 
           {/* Main Campaign Performance Multi-Line Chart */}
@@ -45,7 +49,11 @@ export default function OverviewPage() {
 
           {/* Bottom Grid: Deliverability Score + Schedule Campaign Timeline */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <DeliverabilityCard score={82} />
+            <DeliverabilityCard
+              score={stats.deliverabilityScore}
+              spamRate={stats.spamRate}
+              bounceRate={stats.bounceRate}
+            />
             <ScheduleTimeline />
           </div>
         </div>

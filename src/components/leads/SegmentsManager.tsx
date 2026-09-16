@@ -42,16 +42,25 @@ export function SegmentsManager() {
   const getSegmentCount = (segmentId: string) => {
     switch (segmentId) {
       case 'all':
-        // Base seed scale 1,240 + real store delta
-        return 1240 + Math.max(0, leads.length - 28)
+        return leads.length
       case 'callback-priority':
-        return 340 + leads.filter((l) => l.status === 'callback-requested').length - 8
+        return leads.filter(
+          (l) =>
+            l.status === 'callback-requested' ||
+            l.tags.some((t) => t.toLowerCase().includes('callback'))
+        ).length
       case 'high-intent':
-        return 210 + leads.filter((l) => l.score >= 80).length - 14
+        return leads.filter(
+          (l) =>
+            l.score >= 80 ||
+            l.tags.some(
+              (t) => t.toLowerCase().includes('intent') || t.toLowerCase().includes('enterprise')
+            )
+        ).length
       case 'warm-leads':
-        return 510 + leads.filter((l) => l.score >= 50 && l.score < 80).length - 11
+        return leads.filter((l) => l.score >= 50 && l.score < 80).length
       case 'bounced-risk':
-        return 18 + leads.filter((l) => l.status === 'bounced' || l.status === 'unsubscribed').length - 3
+        return leads.filter((l) => l.status === 'bounced' || l.status === 'unsubscribed').length
       default: {
         const seg = segments.find((s) => s.id === segmentId)
         if (!seg) return 0

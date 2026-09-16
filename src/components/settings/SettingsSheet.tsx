@@ -36,6 +36,7 @@ export function SettingsSheet() {
     setFirstRunPreviewMode,
     setTotalSent,
     setTestEmailSent,
+    stats,
   } = useCampaignStore()
   const [domainInput, setDomainInput] = useState(domain)
   const [saved, setSaved] = useState(false)
@@ -171,7 +172,7 @@ export function SettingsSheet() {
                     <span className="font-medium text-slate-700">Warmup Reputation Score</span>
                   </div>
                   <span className="text-[10px] font-mono font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
-                    99.2% Healthy
+                    {stats.reputationScore.toFixed(1)}% {stats.reputationScore >= 70 ? 'Healthy' : stats.reputationScore >= 40 ? 'Fair' : 'Needs Attention'}
                   </span>
                 </div>
               </div>

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   ResponsiveContainer,
   LineChart,
@@ -11,29 +11,29 @@ import {
   CartesianGrid,
 } from 'recharts'
 import { Maximize2, ChevronDown } from 'lucide-react'
-
-const performanceData7Days = [
-  { date: 'Feb 7', revenue: 6200, clickRate: 8.5, unsubscribes: 0.4 },
-  { date: 'Feb 8', revenue: 14500, clickRate: 11.2, unsubscribes: 0.35 },
-  { date: 'Feb 9', revenue: 21000, clickRate: 14.8, unsubscribes: 0.28 },
-  { date: 'Feb 10', revenue: 17800, clickRate: 13.0, unsubscribes: 0.3 },
-  { date: 'Feb 11', revenue: 35400, clickRate: 22.4, unsubscribes: 0.22 },
-  { date: 'Feb 12', revenue: 28900, clickRate: 19.1, unsubscribes: 0.25 },
-  { date: 'Feb 13', revenue: 38200, clickRate: 27.5, unsubscribes: 0.18 },
-]
-
-const performanceData30Days = [
-  { date: 'Week 1', revenue: 18200, clickRate: 12.1, unsubscribes: 0.38 },
-  { date: 'Week 2', revenue: 26400, clickRate: 16.5, unsubscribes: 0.31 },
-  { date: 'Week 3', revenue: 34100, clickRate: 21.8, unsubscribes: 0.24 },
-  { date: 'Week 4', revenue: 42800, clickRate: 28.2, unsubscribes: 0.19 },
-]
+import { useCampaignStore } from '@/lib/campaign-store'
 
 export function CampaignPerformanceChart() {
   const [timeRange, setTimeRange] = useState<'7' | '30'>('7')
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
+  const sendStatsRows = useCampaignStore((state) => state.sendStatsRows)
 
-  const data = timeRange === '7' ? performanceData7Days : performanceData30Days
+  const data = useMemo(() => {
+    const windowSize = timeRange === '7' ? 7 : 30
+    return sendStatsRows.slice(-windowSize).map((row) => ({
+      date: new Date(row.created_at).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+      }),
+      sent: row.sent_count,
+      clickRate: row.delivered_count
+        ? Math.round((row.clicked_count / row.delivered_count) * 1000) / 10
+        : 0,
+      bounceRate: row.sent_count
+        ? Math.round((row.bounced_count / row.sent_count) * 1000) / 10
+        : 0,
+    }))
+  }, [sendStatsRows, timeRange])
 
   return (
     <div className="dispatch-card p-5">
@@ -54,7 +54,7 @@ export function CampaignPerformanceChart() {
           <div className="flex items-center gap-3 text-xs font-medium text-slate-600">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#3382F9]" />
-              <span>Revenue</span>
+              <span>Sent</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#F79009]" />
@@ -62,7 +62,7 @@ export function CampaignPerformanceChart() {
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#0A041A]" />
-              <span>Unsubscribes</span>
+              <span>Bounce Rate</span>
             </div>
           </div>
 
@@ -146,10 +146,10 @@ export function CampaignPerformanceChart() {
                       </div>
                       <div className="flex items-center justify-between gap-4 text-slate-300">
                         <span className="flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-[#3382F9]" /> Revenue:
+                          <span className="w-2 h-2 rounded-full bg-[#3382F9]" /> Sent:
                         </span>
                         <span className="font-bold text-white">
-                          ${payload[0]?.value?.toLocaleString()}
+                          {payload[0]?.value?.toLocaleString()}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-4 text-slate-300">
@@ -162,7 +162,7 @@ export function CampaignPerformanceChart() {
                       </div>
                       <div className="flex items-center justify-between gap-4 text-slate-300">
                         <span className="flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-[#BE123C]" /> Unsubscribes:
+                          <span className="w-2 h-2 rounded-full bg-[#BE123C]" /> Bounce Rate:
                         </span>
                         <span className="font-bold text-[#FB7185]">
                           {payload[2]?.value}%
@@ -174,10 +174,10 @@ export function CampaignPerformanceChart() {
                 return null
               }}
             />
-            {/* Revenue Line */}
+            {/* Sent Volume Line */}
             <Line
               type="monotone"
-              dataKey="revenue"
+              dataKey="sent"
               stroke="#3382F9"
               strokeWidth={2.5}
               dot={{ r: 3, fill: '#3382F9', strokeWidth: 2, stroke: '#FFFFFF' }}
@@ -191,10 +191,10 @@ export function CampaignPerformanceChart() {
               strokeWidth={2}
               dot={{ r: 2.5, fill: '#F79009', strokeWidth: 1.5, stroke: '#FFFFFF' }}
             />
-            {/* Unsubscribe Indicator Line */}
+            {/* Bounce Rate Indicator Line */}
             <Line
               type="monotone"
-              dataKey="unsubscribes"
+              dataKey="bounceRate"
               stroke="#0A041A"
               strokeWidth={1.5}
               strokeDasharray="4 4"
