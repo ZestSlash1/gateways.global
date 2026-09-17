@@ -21,6 +21,12 @@ export interface FilterSuppressedResult {
 
 const memorySuppression = new Map<string, string>()
 
+// How many isBlocklisted lookups run concurrently. Checking one email at a
+// time (a full network round trip each) makes large lead lists (thousands of
+// rows) take minutes; a bounded batch of parallel lookups keeps this fast
+// without hammering Listmonk with thousands of simultaneous requests.
+const SUPPRESSION_CHECK_CONCURRENCY = 20
+
 /**
  * Filters emails using Listmonk's blocklist and in-memory registry.
  */
@@ -36,24 +42,32 @@ export async function filterSuppressed(
   const sendable: string[] = []
   const suppressed: SuppressedRecipient[] = []
 
-  for (const email of emails) {
-    const clean = (email || '').trim()
+  // Anything already known locally is resolved without a network call, and
+  // only the remainder needs an isBlocklisted lookup.
+  const toCheck: string[] = []
+  for (const rawEmail of emails) {
+    const clean = (rawEmail || '').trim()
     if (!clean) continue
 
     const localReason = memorySuppression.get(`${normalizedDomain}:${clean.toLowerCase()}`)
     if (localReason) {
       suppressed.push({ email: clean, reason: localReason })
-      continue
-    }
-
-    const blocked = await isBlocklisted(clean)
-    if (blocked) {
-      suppressed.push({
-        email: clean,
-        reason: 'blocklisted',
-      })
     } else {
-      sendable.push(clean)
+      toCheck.push(clean)
+    }
+  }
+
+  for (let i = 0; i < toCheck.length; i += SUPPRESSION_CHECK_CONCURRENCY) {
+    const batch = toCheck.slice(i, i + SUPPRESSION_CHECK_CONCURRENCY)
+    const results = await Promise.all(
+      batch.map(async (clean) => ({ clean, blocked: await isBlocklisted(clean) }))
+    )
+    for (const { clean, blocked } of results) {
+      if (blocked) {
+        suppressed.push({ email: clean, reason: 'blocklisted' })
+      } else {
+        sendable.push(clean)
+      }
     }
   }
 

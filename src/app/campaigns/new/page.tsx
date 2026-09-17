@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useCampaignStore } from '@/lib/campaign-store'
@@ -97,6 +97,18 @@ export default function NewCampaignPage() {
     'dave.p@hypergrowth.org',
   ])
   const [suppressedRecipients, setSuppressedRecipients] = useState<SuppressedRecipient[]>([])
+
+  // Stable identity: Step2AudienceSetup's suppression-check effect depends on
+  // this callback, and an inline arrow function here would get a new identity
+  // on every render (e.g. right after setParsedData fires), re-triggering and
+  // cancelling that effect before it can finish processing a large lead list.
+  const setSuppressionResults = useCallback(
+    (sendable: string[], suppressed: SuppressedRecipient[]) => {
+      setSendableEmails(sendable)
+      setSuppressedRecipients(suppressed)
+    },
+    []
+  )
 
   // Step 3 State: Email Content Studio
   const [subject, setSubject] = useState('{Quick call regarding|Direct question on} {{company}} deliverability')
@@ -435,10 +447,7 @@ export default function NewCampaignPage() {
             setParsedData={setParsedData}
             sendableEmails={sendableEmails}
             suppressedRecipients={suppressedRecipients}
-            setSuppressionResults={(sendable, suppressed) => {
-              setSendableEmails(sendable)
-              setSuppressedRecipients(suppressed)
-            }}
+            setSuppressionResults={setSuppressionResults}
             domain={activeDomain}
             validationError={stepError || undefined}
           />
