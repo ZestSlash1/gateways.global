@@ -135,7 +135,7 @@ export interface CampaignStore {
   sendTestEmail: (
     toEmail: string,
     content?: { subject?: string; bodyTemplate?: string; from?: string }
-  ) => Promise<{ success: boolean; messageId: string }>
+  ) => Promise<{ success: boolean; messageId: string; error?: string; status?: number }>
 
   loadRealData: () => Promise<void>
   setDomain: (domain: string) => void
@@ -375,13 +375,25 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         const body = await res.json().catch(() => ({}))
 
         if (!res.ok || !body.success) {
-          return { success: false, messageId: '' }
+          return {
+            success: false,
+            messageId: '',
+            status: res.status,
+            error:
+              res.status === 401
+                ? 'Your session has expired — log in again and retry.'
+                : body?.error || body?.message || `Request failed (HTTP ${res.status})`,
+          }
         }
 
         set({ testEmailSent: true })
         return { success: true, messageId: body.messageId as string }
-      } catch {
-        return { success: false, messageId: '' }
+      } catch (err) {
+        return {
+          success: false,
+          messageId: '',
+          error: err instanceof Error ? err.message : 'Network error contacting the server.',
+        }
       }
     },
 

@@ -41,7 +41,9 @@ export interface Step4ReviewScheduleProps {
   setScheduledTime: (time: string) => void
   mailboxes: MailboxStatus[]
   callbackPhoneSettings: CallbackPhoneSettings
-  onSendTestEmail: (email: string) => Promise<{ success: boolean; messageId: string }>
+  onSendTestEmail: (
+    email: string
+  ) => Promise<{ success: boolean; messageId: string; error?: string; status?: number }>
   onLaunch: () => void
   isLaunching: boolean
   domain?: string
@@ -114,7 +116,7 @@ export function Step4ReviewSchedule({
       if (res.success) {
         setTestResult(`Test email dispatched successfully! Ref: ${res.messageId}`)
       } else {
-        setTestError('Failed to send test email.')
+        setTestError(res.error || 'Failed to send test email.')
       }
     } catch {
       setTestError('Error contacting dispatch worker.')
