@@ -501,7 +501,16 @@ export default function NewCampaignPage() {
             mailboxes={mailboxes}
             callbackPhoneSettings={callbackPhoneSettings}
             onSendTestEmail={(email) =>
-              sendTestEmail(email, { subject, bodyTemplate: composeBodyTemplate() })
+              sendTestEmail(email, {
+                subject,
+                bodyTemplate: composeBodyTemplate(),
+                // Match the real launch (fireBlast passes the same first
+                // selected mailbox as from_email) so the test preview
+                // actually reflects which mailbox will send the campaign,
+                // instead of silently falling back to the server's default
+                // SMTP_USER identity.
+                from: throttling.selectedMailboxes[0],
+              })
             }
             onLaunch={handleLaunchCampaign}
             isLaunching={isLaunching}
