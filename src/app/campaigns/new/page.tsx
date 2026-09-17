@@ -219,6 +219,25 @@ export default function NewCampaignPage() {
     setCurrentStep(targetStep)
   }
 
+  // Compose the final email body: raw HTML (Raw Code & Upload tab) takes
+  // priority when present, since that's what the live preview renders too.
+  // Otherwise fall back to the plain-text synthesis from the visual blocks.
+  const composeBodyTemplate = () => {
+    if (rawHtml.trim().length > 0) {
+      return rawHtml
+    }
+
+    return blocks
+      .filter((b) => b.enabled)
+      .map((b) => {
+        if (b.type === 'callback-phone') {
+          return `\n---\n📞 Direct Callback Hotline: ${callbackPhoneSettings.displayFormattedNumber}\n🟢 ${callbackPhoneSettings.hoursText}\nClick to call: tel:${callbackPhoneSettings.phoneNumber}\n---`
+        }
+        return b.content
+      })
+      .join('\n\n')
+  }
+
   // Final Launch Action
   const handleLaunchCampaign = async () => {
     const val = validateCurrentStep(4)
@@ -231,16 +250,8 @@ export default function NewCampaignPage() {
     setStepError(null)
 
     try {
-      // 1. Synthesize plain text body for store from visual blocks
-      const bodyTemplate = blocks
-        .filter((b) => b.enabled)
-        .map((b) => {
-          if (b.type === 'callback-phone') {
-            return `\n---\n📞 Direct Callback Hotline: ${callbackPhoneSettings.displayFormattedNumber}\n🟢 ${callbackPhoneSettings.hoursText}\nClick to call: tel:${callbackPhoneSettings.phoneNumber}\n---`
-          }
-          return b.content
-        })
-        .join('\n\n')
+      // 1. Synthesize the email body, preferring raw HTML when supplied
+      const bodyTemplate = composeBodyTemplate()
 
       const eligibleCount =
         sendableEmails.length > 0 ? sendableEmails.length : parsedData.leads.length
@@ -469,7 +480,9 @@ export default function NewCampaignPage() {
             setScheduledTime={setScheduledTime}
             mailboxes={mailboxes}
             callbackPhoneSettings={callbackPhoneSettings}
-            onSendTestEmail={sendTestEmail}
+            onSendTestEmail={(email) =>
+              sendTestEmail(email, { subject, bodyTemplate: composeBodyTemplate() })
+            }
             onLaunch={handleLaunchCampaign}
             isLaunching={isLaunching}
             domain={activeDomain}

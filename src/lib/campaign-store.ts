@@ -126,7 +126,10 @@ export interface CampaignStore {
   setTestEmailSent: (sent: boolean) => void
   setFirstRunPreviewMode: (enabled: boolean) => void
   setTotalSent: (count: number) => void
-  sendTestEmail: (toEmail: string) => Promise<{ success: boolean; messageId: string }>
+  sendTestEmail: (
+    toEmail: string,
+    content?: { subject?: string; bodyTemplate?: string; from?: string }
+  ) => Promise<{ success: boolean; messageId: string }>
 
   loadRealData: () => Promise<void>
   setDomain: (domain: string) => void
@@ -347,12 +350,21 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           totalSent: Math.max(0, count),
         },
       })),
-    sendTestEmail: async (toEmail: string) => {
+    sendTestEmail: async (
+      toEmail: string,
+      content?: { subject?: string; bodyTemplate?: string; from?: string }
+    ) => {
       try {
         const res = await fetch('/api/campaigns/send-test', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ to: toEmail, domain: get().domain }),
+          body: JSON.stringify({
+            to: toEmail,
+            domain: get().domain,
+            subject: content?.subject,
+            bodyTemplate: content?.bodyTemplate,
+            from: content?.from,
+          }),
         })
         const body = await res.json().catch(() => ({}))
 
