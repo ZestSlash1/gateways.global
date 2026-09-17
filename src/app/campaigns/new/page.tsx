@@ -152,19 +152,32 @@ export default function NewCampaignPage() {
   const [scheduledDate, setScheduledDate] = useState('')
   const [scheduledTime, setScheduledTime] = useState('09:00')
 
-  // Keep mailboxes synchronized if store updates. Default to any mailbox
-  // that isn't explicitly paused -- restricting this to 'active' meant a
-  // freshly-connected mailbox (status 'warming', like a brand new sender)
-  // never got auto-selected, so sends/tests silently fell back to the
-  // server's default identity instead of an actually-selected mailbox.
+  // Keep mailboxes synchronized if store updates. The store starts out
+  // holding mock mailboxes and swaps in real ones once loadRealData()
+  // resolves (see the effect above) -- so a guard that only auto-selects
+  // when nothing is selected yet would lock in the mock set forever, since
+  // it fires on the mock data first and never re-runs once real data
+  // arrives. Instead, drop any selected email that no longer exists in the
+  // current mailbox list, and only fall back to "select everything
+  // non-paused" once nothing valid remains selected (first load, or the
+  // whole previous set just got replaced).
   useEffect(() => {
-    if (mailboxes.length > 0 && throttling.selectedMailboxes.length === 0) {
-      setThrottling((prev) => ({
+    if (mailboxes.length === 0) return
+    setThrottling((prev) => {
+      const validEmails = new Set(mailboxes.map((m) => m.email))
+      const stillValid = prev.selectedMailboxes.filter((email) => validEmails.has(email))
+
+      if (stillValid.length > 0) {
+        if (stillValid.length === prev.selectedMailboxes.length) return prev
+        return { ...prev, selectedMailboxes: stillValid }
+      }
+
+      return {
         ...prev,
         selectedMailboxes: mailboxes.filter((m) => m.status !== 'paused').map((m) => m.email),
-      }))
-    }
-  }, [mailboxes, throttling.selectedMailboxes.length])
+      }
+    })
+  }, [mailboxes])
 
   // Step Validation
   const validateCurrentStep = (step: number): { isValid: boolean; error?: string } => {
