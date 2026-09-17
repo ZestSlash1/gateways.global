@@ -17,7 +17,8 @@ import {
 } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { parseCsvLeads, type ParsedLeadsResult } from '@/lib/blast-utils'
-import { filterSuppressed, type SuppressedRecipient } from '@/lib/suppression'
+import { filterSuppressed } from '@/lib/suppression-client'
+import type { SuppressedRecipient } from '@/lib/suppression'
 
 export interface Step2AudienceSetupProps {
   targetSegment: string

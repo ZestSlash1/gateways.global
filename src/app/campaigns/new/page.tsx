@@ -152,12 +152,16 @@ export default function NewCampaignPage() {
   const [scheduledDate, setScheduledDate] = useState('')
   const [scheduledTime, setScheduledTime] = useState('09:00')
 
-  // Keep mailboxes synchronized if store updates
+  // Keep mailboxes synchronized if store updates. Default to any mailbox
+  // that isn't explicitly paused -- restricting this to 'active' meant a
+  // freshly-connected mailbox (status 'warming', like a brand new sender)
+  // never got auto-selected, so sends/tests silently fell back to the
+  // server's default identity instead of an actually-selected mailbox.
   useEffect(() => {
     if (mailboxes.length > 0 && throttling.selectedMailboxes.length === 0) {
       setThrottling((prev) => ({
         ...prev,
-        selectedMailboxes: mailboxes.filter((m) => m.status === 'active').map((m) => m.email),
+        selectedMailboxes: mailboxes.filter((m) => m.status !== 'paused').map((m) => m.email),
       }))
     }
   }, [mailboxes, throttling.selectedMailboxes.length])

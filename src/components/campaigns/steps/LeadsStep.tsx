@@ -2,7 +2,8 @@
 
 import React, { useState, useRef, useCallback, useEffect } from 'react'
 import { parseCsvLeads, type ParsedLeadsResult } from '@/lib/blast-utils'
-import { filterSuppressed, type SuppressedRecipient } from '@/lib/suppression'
+import { filterSuppressed } from '@/lib/suppression-client'
+import type { SuppressedRecipient } from '@/lib/suppression'
 import { useCampaignStore } from '@/lib/campaign-store'
 import {
   UploadCloud,
