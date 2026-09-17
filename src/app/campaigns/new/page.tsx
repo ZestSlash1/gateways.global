@@ -52,12 +52,60 @@ const STEP_DEFINITIONS = [
   { step: 4, title: 'Review & Schedule', icon: Rocket, desc: 'Jitter Throttling & Launch' },
 ] as const
 
+// The wizard previously lived only in React state, with no persistence at
+// all -- a reload for any reason (an expired session, an accidental
+// refresh, a tab crash) silently reset every field back to its hardcoded
+// sample default, including a fully-composed email whose real content had
+// already been uploaded. This mirrors it to localStorage so that can't
+// happen quietly: whatever's on screen is what gets sent.
+const WIZARD_DRAFT_STORAGE_KEY = 'conduit_campaign_wizard_draft_v1'
+
+interface WizardDraft {
+  campaignType?: CampaignType
+  campaignName?: string
+  campaignGoal?: string
+  targetSegment?: string
+  rawCsv?: string
+  subject?: string
+  blocks?: EmailBlock[]
+  rawHtml?: string
+  rawMarkdown?: string
+  callbackPhoneSettings?: CallbackPhoneSettings
+  throttling?: CampaignThrottlingSettings
+  scheduleType?: 'now' | 'scheduled'
+  scheduledDate?: string
+  scheduledTime?: string
+}
+
+function loadWizardDraft(): WizardDraft {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(WIZARD_DRAFT_STORAGE_KEY)
+    return raw ? (JSON.parse(raw) as WizardDraft) : {}
+  } catch {
+    return {}
+  }
+}
+
+function clearWizardDraft() {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(WIZARD_DRAFT_STORAGE_KEY)
+  } catch {
+    // Ignore storage failures (private browsing, quota, etc.)
+  }
+}
+
 export default function NewCampaignPage() {
   const router = useRouter()
   const { domain, createCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
     useCampaignStore()
   const activeDomain = domain || 'gateways.global'
   const draftStore = useBlastDraftStore()
+
+  // Read once on mount (lazy useState initializer) so every field below can
+  // fall back to its persisted value instead of the hardcoded sample.
+  const [draft] = useState<WizardDraft>(loadWizardDraft)
 
   // Wizard Navigation State
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1)
@@ -72,19 +120,22 @@ export default function NewCampaignPage() {
   }, [loadRealData])
 
   // Step 1 State: Campaign Type & Objective
-  const [campaignType, setCampaignType] = useState<CampaignType>('inbound-callback')
-  const [campaignName, setCampaignName] = useState('Q3 Inbound Callback Outreach')
-  const [campaignGoal, setCampaignGoal] = useState('Drive 50+ live phone consultations with tech leaders')
+  const [campaignType, setCampaignType] = useState<CampaignType>(draft.campaignType ?? 'inbound-callback')
+  const [campaignName, setCampaignName] = useState(draft.campaignName ?? 'Q3 Inbound Callback Outreach')
+  const [campaignGoal, setCampaignGoal] = useState(
+    draft.campaignGoal ?? 'Drive 50+ live phone consultations with tech leaders'
+  )
 
   // Step 2 State: Audience Setup
-  const [targetSegment, setTargetSegment] = useState('FinTech CTOs & VP Eng')
+  const [targetSegment, setTargetSegment] = useState(draft.targetSegment ?? 'FinTech CTOs & VP Eng')
   const [rawCsv, setRawCsv] = useState(
-    `email,firstName,lastName,company,title,phone\n` +
-      `alex.m@stripe-demo.io,Alex,Morgan,Stripe Ecosystem,Head of Growth,+14155550111\n` +
-      `sarah.k@vanguardtech.co,Sarah,Kim,Vanguard Tech,VP Engineering,+14155550122\n` +
-      `marcus.b@linear-dev.app,Marcus,Bell,Linear Labs,CTO,+14155550133\n` +
-      `elena.r@acmecorp.net,Elena,Rostova,Acme Corp,Director of Ops,+14155550144\n` +
-      `dave.p@hypergrowth.org,Dave,Parker,HyperGrowth,Founder & CEO,+14155550155`
+    draft.rawCsv ??
+      (`email,firstName,lastName,company,title,phone\n` +
+        `alex.m@stripe-demo.io,Alex,Morgan,Stripe Ecosystem,Head of Growth,+14155550111\n` +
+        `sarah.k@vanguardtech.co,Sarah,Kim,Vanguard Tech,VP Engineering,+14155550122\n` +
+        `marcus.b@linear-dev.app,Marcus,Bell,Linear Labs,CTO,+14155550133\n` +
+        `elena.r@acmecorp.net,Elena,Rostova,Acme Corp,Director of Ops,+14155550144\n` +
+        `dave.p@hypergrowth.org,Dave,Parker,HyperGrowth,Founder & CEO,+14155550155`)
   )
   const [parsedData, setParsedData] = useState<ParsedLeadsResult>({
     headers: ['email', 'firstName', 'lastName', 'company', 'title', 'phone'],
@@ -119,38 +170,43 @@ export default function NewCampaignPage() {
   )
 
   // Step 3 State: Email Content Studio
-  const [subject, setSubject] = useState('{Quick call regarding|Direct question on} {{company}} deliverability')
-  const [blocks, setBlocks] = useState<EmailBlock[]>(INITIAL_EMAIL_BLOCKS)
-  const [rawHtml, setRawHtml] = useState(
-    `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a;max-width:600px;margin:auto;">\n` +
-      `  <h2>Scaling Outbound Infrastructure for {{company}}</h2>\n` +
-      `  <p>Hi {{firstName}}, noticed {{company}} is ramping email operations. We route through dedicated gateways to ensure 99.2% inbox placement.</p>\n` +
-      `  <div style="background:#0A041A;color:#fff;padding:20px;border-radius:16px;text-align:center;margin:20px 0;">\n` +
-      `    <p style="margin:0 0 8px 0;font-size:12px;color:#6DC786;">🟢 Live Dispatchers Available (9 AM - 6 PM EST)</p>\n` +
-      `    <a href="tel:+18005550199" style="font-size:24px;font-weight:bold;color:#fff;text-decoration:none;">+1 (800) 555-0199</a>\n` +
-      `    <div style="margin-top:12px;"><a href="tel:+18005550199" style="background:#3382F9;color:#fff;padding:10px 24px;border-radius:12px;text-decoration:none;font-weight:bold;display:inline-block;">Call Live Dispatcher</a></div>\n` +
-      `  </div>\n` +
-      `  <p>Best regards,<br/>Alex Vance<br/>Dispatch Infrastructure</p>\n` +
-      `</div>`
+  const [subject, setSubject] = useState(
+    draft.subject ?? '{Quick call regarding|Direct question on} {{company}} deliverability'
   )
-  const [rawMarkdown, setRawMarkdown] = useState('')
+  const [blocks, setBlocks] = useState<EmailBlock[]>(draft.blocks ?? INITIAL_EMAIL_BLOCKS)
+  const [rawHtml, setRawHtml] = useState(
+    draft.rawHtml ??
+      (`<div style="font-family:sans-serif;line-height:1.6;color:#0f172a;max-width:600px;margin:auto;">\n` +
+        `  <h2>Scaling Outbound Infrastructure for {{company}}</h2>\n` +
+        `  <p>Hi {{firstName}}, noticed {{company}} is ramping email operations. We route through dedicated gateways to ensure 99.2% inbox placement.</p>\n` +
+        `  <div style="background:#0A041A;color:#fff;padding:20px;border-radius:16px;text-align:center;margin:20px 0;">\n` +
+        `    <p style="margin:0 0 8px 0;font-size:12px;color:#6DC786;">🟢 Live Dispatchers Available (9 AM - 6 PM EST)</p>\n` +
+        `    <a href="tel:+18005550199" style="font-size:24px;font-weight:bold;color:#fff;text-decoration:none;">+1 (800) 555-0199</a>\n` +
+        `    <div style="margin-top:12px;"><a href="tel:+18005550199" style="background:#3382F9;color:#fff;padding:10px 24px;border-radius:12px;text-decoration:none;font-weight:bold;display:inline-block;">Call Live Dispatcher</a></div>\n` +
+        `  </div>\n` +
+        `  <p>Best regards,<br/>Alex Vance<br/>Dispatch Infrastructure</p>\n` +
+        `</div>`)
+  )
+  const [rawMarkdown, setRawMarkdown] = useState(draft.rawMarkdown ?? '')
   const [callbackPhoneSettings, setCallbackPhoneSettings] = useState<CallbackPhoneSettings>(
-    DEFAULT_CALLBACK_SETTINGS
+    draft.callbackPhoneSettings ?? DEFAULT_CALLBACK_SETTINGS
   )
 
   // Step 4 State: Throttling & Schedule
-  const [throttling, setThrottling] = useState<CampaignThrottlingSettings>({
-    minDelaySeconds: 20,
-    maxDelaySeconds: 45,
-    maxPerHour: 180,
-    // Left empty on purpose: populated from real mailboxes once loadRealData
-    // resolves (see the sync effect below), instead of pre-selecting demo
-    // addresses that may not correspond to any actual sending mailbox.
-    selectedMailboxes: [],
-  })
-  const [scheduleType, setScheduleType] = useState<'now' | 'scheduled'>('now')
-  const [scheduledDate, setScheduledDate] = useState('')
-  const [scheduledTime, setScheduledTime] = useState('09:00')
+  const [throttling, setThrottling] = useState<CampaignThrottlingSettings>(
+    draft.throttling ?? {
+      minDelaySeconds: 20,
+      maxDelaySeconds: 45,
+      maxPerHour: 180,
+      // Left empty on purpose: populated from real mailboxes once loadRealData
+      // resolves (see the sync effect below), instead of pre-selecting demo
+      // addresses that may not correspond to any actual sending mailbox.
+      selectedMailboxes: [],
+    }
+  )
+  const [scheduleType, setScheduleType] = useState<'now' | 'scheduled'>(draft.scheduleType ?? 'now')
+  const [scheduledDate, setScheduledDate] = useState(draft.scheduledDate ?? '')
+  const [scheduledTime, setScheduledTime] = useState(draft.scheduledTime ?? '09:00')
 
   // Keep mailboxes synchronized if store updates. The store starts out
   // holding mock mailboxes and swaps in real ones once loadRealData()
@@ -178,6 +234,56 @@ export default function NewCampaignPage() {
       }
     })
   }, [mailboxes])
+
+  // Mirror the draft to localStorage on every relevant change, so a reload
+  // (expired session, accidental refresh, crash) restores real work instead
+  // of quietly reverting to the hardcoded sample content. Debounced since
+  // rawCsv alone can be several thousand rows -- writing the whole draft on
+  // every keystroke elsewhere (e.g. typing the subject line) would mean
+  // re-serializing that large string synchronously each time.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const timeout = setTimeout(() => {
+      const toSave: WizardDraft = {
+        campaignType,
+        campaignName,
+        campaignGoal,
+        targetSegment,
+        rawCsv,
+        subject,
+        blocks,
+        rawHtml,
+        rawMarkdown,
+        callbackPhoneSettings,
+        throttling,
+        scheduleType,
+        scheduledDate,
+        scheduledTime,
+      }
+      try {
+        window.localStorage.setItem(WIZARD_DRAFT_STORAGE_KEY, JSON.stringify(toSave))
+      } catch {
+        // Ignore storage failures (private browsing, quota, etc.) -- the
+        // wizard still works, it just won't survive a reload in that case.
+      }
+    }, 400)
+    return () => clearTimeout(timeout)
+  }, [
+    campaignType,
+    campaignName,
+    campaignGoal,
+    targetSegment,
+    rawCsv,
+    subject,
+    blocks,
+    rawHtml,
+    rawMarkdown,
+    callbackPhoneSettings,
+    throttling,
+    scheduleType,
+    scheduledDate,
+    scheduledTime,
+  ])
 
   // Step Validation
   const validateCurrentStep = (step: number): { isValid: boolean; error?: string } => {
@@ -337,6 +443,7 @@ export default function NewCampaignPage() {
 
       // 5. Clear draft and redirect to /campaigns
       draftStore.resetDraft()
+      clearWizardDraft()
       router.push('/campaigns')
     } catch (err: any) {
       setStepError(err.message || 'Failed to dispatch campaign. Please verify fleet and try again.')
@@ -384,8 +491,10 @@ export default function NewCampaignPage() {
                 setCampaignName('Q3 Inbound Callback Outreach')
                 setSubject('{Quick call regarding|Direct question on} {{company}} deliverability')
                 setBlocks(INITIAL_EMAIL_BLOCKS)
+                setRawHtml('')
                 setCallbackPhoneSettings(DEFAULT_CALLBACK_SETTINGS)
                 setCurrentStep(1)
+                clearWizardDraft()
               }
             }}
             className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 hover:text-rose-600 border border-slate-200/80 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
