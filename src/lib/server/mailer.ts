@@ -7,29 +7,52 @@ export { isSmtpConfigured }
 
 const transporterCache = new Map<string, { transporter: Transporter; from: string }>()
 
-function getTransporterFor(fromAddress?: string): { transporter: Transporter; from: string } {
+async function getTransporterFor(fromAddress?: string): Promise<{ transporter: Transporter; from: string }> {
   const config = getSmtpConfig()
   const accounts = getSmtpAccounts()
 
-  // Resolve which mailbox to authenticate and send as: an explicit override
-  // (if it's a known account) beats the default SMTP_USER identity.
-  const account =
-    fromAddress && accounts[fromAddress]
-      ? { user: fromAddress, password: accounts[fromAddress] }
-      : { user: config.user, password: config.password }
+  const normalizedFrom = fromAddress?.toLowerCase().trim()
+  const cacheKey = normalizedFrom || config.user
 
-  const cacheKey = account.user
   const cached = transporterCache.get(cacheKey)
   if (cached) return cached
+
+  let user = config.user
+  let password = config.password
+
+  if (normalizedFrom) {
+    if (accounts[normalizedFrom]) {
+      user = normalizedFrom
+      password = accounts[normalizedFrom]
+    } else {
+      // Dynamic fallback: look up mailbox's password from Supabase
+      try {
+        const { supabase } = await import('@/lib/supabase')
+        if (supabase) {
+          const { data } = await supabase
+            .from('mailboxes')
+            .select('smtp_password')
+            .eq('email', normalizedFrom)
+            .single()
+          if (data?.smtp_password) {
+            user = normalizedFrom
+            password = data.smtp_password
+          }
+        }
+      } catch (err) {
+        console.warn(`[mailer] Could not load dynamic credentials for ${normalizedFrom}:`, err)
+      }
+    }
+  }
 
   const transporter = nodemailer.createTransport({
     host: config.host,
     port: config.port,
     secure: config.secure,
-    auth: { user: account.user, pass: account.password },
+    auth: { user, pass: password },
   })
 
-  const entry = { transporter, from: account.user }
+  const entry = { transporter, from: user }
   transporterCache.set(cacheKey, entry)
   return entry
 }
@@ -66,7 +89,7 @@ export interface SendMailResult {
  * not configured or the send fails — callers decide how to record failure.
  */
 export async function sendMail(input: SendMailInput): Promise<SendMailResult> {
-  const { transporter, from } = getTransporterFor(input.from)
+  const { transporter, from } = await getTransporterFor(input.from)
 
   const info = await transporter.sendMail({
     from,
@@ -90,6 +113,6 @@ export async function sendMail(input: SendMailInput): Promise<SendMailResult> {
  * default one) without sending mail.
  */
 export async function verifyMailer(fromAddress?: string): Promise<boolean> {
-  const { transporter } = getTransporterFor(fromAddress)
+  const { transporter } = await getTransporterFor(fromAddress)
   return transporter.verify()
 }

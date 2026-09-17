@@ -141,6 +141,10 @@ export interface CampaignStore {
     status?: 'active' | 'warming' | 'paused'
     healthScore?: number
   }) => Promise<void>
+  createGatewayMailbox: (
+    prefix: string,
+    displayName?: string
+  ) => Promise<{ success: boolean; mailbox?: MailboxStatus; error?: string }>
   updateMailboxStatus: (id: string, status: 'active' | 'warming' | 'paused') => void
   updateMailboxDailyLimit: (id: string, dailyLimit: number) => void
   removeMailbox: (id: string) => void
@@ -737,6 +741,45 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       set((state) => ({
         mailboxes: [mailbox, ...state.mailboxes],
       }))
+    },
+
+    createGatewayMailbox: async (prefix: string, displayName?: string) => {
+      try {
+        const domain = get().domain || 'gateways.global'
+        const res = await fetch('/api/mailboxes/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prefix, displayName, domain }),
+        })
+
+        const data = await res.json()
+        if (!res.ok || !data.ok) {
+          return { success: false, error: data.error || 'Failed to create mailbox' }
+        }
+
+        const mb = data.mailbox
+        const newMailbox: MailboxStatus = {
+          id: mb.id,
+          email: mb.email,
+          provider: mb.provider || 'Custom SMTP',
+          warmupStage: mb.warmup_stage || 'Day 2',
+          dailyLimit: mb.daily_limit || 250,
+          sentToday: mb.sent_today || 0,
+          healthScore: mb.health_score || 100,
+          status: mb.status || 'warming',
+        }
+
+        set((state) => ({
+          mailboxes: [newMailbox, ...state.mailboxes.filter((m) => m.email !== newMailbox.email)],
+        }))
+
+        // Reload warmup metrics in background
+        get().loadRealData().catch((err) => console.warn('[store] loadRealData failed:', err))
+
+        return { success: true, mailbox: newMailbox }
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : 'Network error' }
+      }
     },
 
     updateMailboxStatus: (id: string, status: 'active' | 'warming' | 'paused') => {

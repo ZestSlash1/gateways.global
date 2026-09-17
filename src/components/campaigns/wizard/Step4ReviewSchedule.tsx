@@ -537,7 +537,18 @@ export function Step4ReviewSchedule({
         </div>
       </div>
 
-      <ConnectMailboxModal open={isAddMailboxOpen} onOpenChange={setIsAddMailboxOpen} />
+      <ConnectMailboxModal
+        open={isAddMailboxOpen}
+        onOpenChange={setIsAddMailboxOpen}
+        onMailboxCreated={(newEmail) => {
+          if (!throttling.selectedMailboxes.includes(newEmail)) {
+            setThrottling({
+              ...throttling,
+              selectedMailboxes: [...throttling.selectedMailboxes, newEmail],
+            })
+          }
+        }}
+      />
     </div>
   )
 }
