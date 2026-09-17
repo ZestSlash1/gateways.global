@@ -81,6 +81,53 @@ export async function fetchMailboxes(domain: string): Promise<MailboxRow[]> {
   return data as MailboxRow[]
 }
 
+export interface NewMailboxInput {
+  domain: string
+  email: string
+  provider: 'Google Workspace' | 'Microsoft 365' | 'Custom SMTP'
+  warmup_stage: string
+  daily_limit: number
+  status: 'active' | 'warming' | 'paused'
+  health_score: number
+}
+
+export async function insertMailboxRow(
+  mailbox: NewMailboxInput
+): Promise<{ data: MailboxRow | null; error: any }> {
+  if (!supabase) {
+    return {
+      data: {
+        id: `mb-${Date.now()}`,
+        email: mailbox.email,
+        provider: mailbox.provider,
+        warmup_stage: mailbox.warmup_stage,
+        daily_limit: mailbox.daily_limit,
+        sent_today: 0,
+        health_score: mailbox.health_score,
+        status: mailbox.status,
+      },
+      error: null,
+    }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('mailboxes')
+      .insert(mailbox)
+      .select()
+      .single()
+
+    if (error) {
+      console.error('Error inserting Supabase mailbox:', error)
+    }
+
+    return { data, error }
+  } catch (err) {
+    console.error('Exception inserting Supabase mailbox:', err)
+    return { data: null, error: err }
+  }
+}
+
 export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
   if (!supabase) {
     return [

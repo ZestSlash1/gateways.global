@@ -132,18 +132,26 @@ export function ConnectMailboxModal({ open, onOpenChange }: ConnectMailboxModalP
     setVerifyStep('Verifying SMTP AUTH credentials & DKIM key signature...')
     await new Promise((r) => setTimeout(r, 400))
 
+    try {
+      await addMailbox({
+        email: cleanEmail,
+        provider,
+        dailyLimit: Number(dailyLimit) || 250,
+        warmupStage,
+        status: 'warming',
+        healthScore: 100,
+      })
+    } catch (err) {
+      setIsVerifying(false)
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to save this mailbox. Please try again.'
+      )
+      return
+    }
+
     // Success!
     setVerifyStep('Mailbox authenticated & added to fleet pool!')
     setSuccessMessage(`Successfully connected ${cleanEmail}`)
-
-    addMailbox({
-      email: cleanEmail,
-      provider,
-      dailyLimit: Number(dailyLimit) || 250,
-      warmupStage,
-      status: 'warming',
-      healthScore: 100,
-    })
 
     await new Promise((r) => setTimeout(r, 600))
     setIsVerifying(false)

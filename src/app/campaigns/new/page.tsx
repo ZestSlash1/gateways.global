@@ -54,7 +54,8 @@ const STEP_DEFINITIONS = [
 
 export default function NewCampaignPage() {
   const router = useRouter()
-  const { domain, createCampaign, fireBlast, mailboxes, sendTestEmail } = useCampaignStore()
+  const { domain, createCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
+    useCampaignStore()
   const activeDomain = domain || 'gateways.global'
   const draftStore = useBlastDraftStore()
 
@@ -62,6 +63,13 @@ export default function NewCampaignPage() {
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1)
   const [stepError, setStepError] = useState<string | null>(null)
   const [isLaunching, setIsLaunching] = useState(false)
+
+  // Replace the store's mock mailbox/stats defaults with real data from
+  // Supabase, since this wizard is reachable directly without visiting the
+  // dashboard home page first (the only other place that calls this).
+  useEffect(() => {
+    loadRealData()
+  }, [loadRealData])
 
   // Step 1 State: Campaign Type & Objective
   const [campaignType, setCampaignType] = useState<CampaignType>('inbound-callback')
@@ -135,7 +143,10 @@ export default function NewCampaignPage() {
     minDelaySeconds: 20,
     maxDelaySeconds: 45,
     maxPerHour: 180,
-    selectedMailboxes: ['alex@gateways.global', 'enterprise@gateways.global'],
+    // Left empty on purpose: populated from real mailboxes once loadRealData
+    // resolves (see the sync effect below), instead of pre-selecting demo
+    // addresses that may not correspond to any actual sending mailbox.
+    selectedMailboxes: [],
   })
   const [scheduleType, setScheduleType] = useState<'now' | 'scheduled'>('now')
   const [scheduledDate, setScheduledDate] = useState('')

@@ -1,5 +1,11 @@
 import { create } from 'zustand'
-import { fetchSendStats, fetchMailboxes, isSupabaseConfigured, type SendStat } from './supabase'
+import {
+  fetchSendStats,
+  fetchMailboxes,
+  insertMailboxRow,
+  isSupabaseConfigured,
+  type SendStat,
+} from './supabase'
 import type { ListmonkCampaignStats } from './contracts'
 
 export interface LaunchStep {
@@ -115,7 +121,7 @@ export interface CampaignStore {
     warmupStage?: string
     status?: 'active' | 'warming' | 'paused'
     healthScore?: number
-  }) => void
+  }) => Promise<void>
   updateMailboxStatus: (id: string, status: 'active' | 'warming' | 'paused') => void
   updateMailboxDailyLimit: (id: string, dailyLimit: number) => void
   removeMailbox: (id: string) => void
@@ -655,17 +661,35 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
 
     setRecentEvents: (events: BlastEvent[]) => set({ recentEvents: events }),
 
-    addMailbox: (newMb) => {
-      const id = `mb-${Date.now()}`
-      const mailbox: MailboxStatus = {
-        id,
+    addMailbox: async (newMb) => {
+      const warmupStage = newMb.warmupStage || 'Stage 1 (Initial)'
+      const dailyLimit = newMb.dailyLimit ?? 250
+      const healthScore = newMb.healthScore ?? 100
+      const status = newMb.status || 'warming'
+
+      const { data, error } = await insertMailboxRow({
+        domain: get().domain,
         email: newMb.email,
         provider: newMb.provider,
-        warmupStage: newMb.warmupStage || 'Stage 1 (Initial)',
-        dailyLimit: newMb.dailyLimit ?? 250,
+        warmup_stage: warmupStage,
+        daily_limit: dailyLimit,
+        status,
+        health_score: healthScore,
+      })
+
+      if (error) {
+        throw error instanceof Error ? error : new Error('Failed to save mailbox')
+      }
+
+      const mailbox: MailboxStatus = {
+        id: data?.id || `mb-${Date.now()}`,
+        email: newMb.email,
+        provider: newMb.provider,
+        warmupStage,
+        dailyLimit,
         sentToday: 0,
-        healthScore: newMb.healthScore ?? 100,
-        status: newMb.status || 'warming',
+        healthScore,
+        status,
       }
       set((state) => ({
         mailboxes: [mailbox, ...state.mailboxes],

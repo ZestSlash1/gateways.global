@@ -16,11 +16,13 @@ import {
   Calendar,
   Sparkles,
   Info,
+  Plus,
 } from 'lucide-react'
 import {
   calculateDeliverabilityConfidence,
   type ConfidenceResult,
 } from '../wizard-helpers'
+import { ConnectMailboxModal } from '@/components/manage/ConnectMailboxModal'
 import type { MailboxStatus } from '@/lib/campaign-store'
 import type { CampaignThrottlingSettings, CallbackPhoneSettings } from '@/lib/types/campaign-types'
 
@@ -71,6 +73,7 @@ export function Step4ReviewSchedule({
   const [isSendingTest, setIsSendingTest] = useState(false)
   const [testResult, setTestResult] = useState<string | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
+  const [isAddMailboxOpen, setIsAddMailboxOpen] = useState(false)
 
   // Toggle mailbox selection
   const handleToggleMailbox = (email: string) => {
@@ -288,10 +291,27 @@ export function Step4ReviewSchedule({
               Select mailboxes for this campaign. All accounts have passed SPF/DKIM verification.
             </p>
           </div>
-          <span className="text-xs font-bold text-slate-700">
-            {throttling.selectedMailboxes.length} of {mailboxes.length} active
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-slate-700">
+              {throttling.selectedMailboxes.length} of {mailboxes.length} active
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsAddMailboxOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Mailbox</span>
+            </button>
+          </div>
         </div>
+
+        {mailboxes.length === 0 && (
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>No sender mailboxes connected yet. Add one to enable launch.</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {mailboxes.map((mb) => {
@@ -490,6 +510,8 @@ export function Step4ReviewSchedule({
           </button>
         </div>
       </div>
+
+      <ConnectMailboxModal open={isAddMailboxOpen} onOpenChange={setIsAddMailboxOpen} />
     </div>
   )
 }
