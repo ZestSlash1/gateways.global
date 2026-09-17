@@ -1,37 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { unsubscribeRequestSchema } from '@/lib/schemas'
 import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
-import { listmonkRequest } from '@/lib/listmonk'
+import { blocklistSubscriber } from '@/lib/listmonk'
+import { insertSuppressionItem } from '@/lib/supabase'
 
-export async function POST(req: NextRequest) {
-  // 1. Rate limiting by client IP (30 requests/min, public endpoint)
-  const rateLimit = await enforceRateLimit(req, 'unsubscribe')
-  if (rateLimit.errorResponse) return rateLimit.errorResponse
-
-  // 2. Validate request body via Zod
-  const rawBody = await req.json().catch(() => ({}))
-  const parsed = unsubscribeRequestSchema.safeParse(rawBody)
-  if (!parsed.success) {
+async function handleUnsubscribe(
+  email: string,
+  domain: string,
+  reason: string
+): Promise<NextResponse> {
+  // Listmonk's blocklist is what actually stops future sends (checked via
+  // isBlocklisted()/filterSuppressed() before every campaign blast), so a
+  // failure here must be reported as a failure - silently swallowing it and
+  // returning ok:true would tell the recipient they're unsubscribed while
+  // they're still on the send list.
+  try {
+    await blocklistSubscriber(email)
+  } catch (err) {
+    console.error('[Unsubscribe] Failed to blocklist in Listmonk:', err)
     return NextResponse.json(
-      { ok: false, error: 'Validation failed', issues: parsed.error.issues },
-      { status: 400 }
+      {
+        ok: false,
+        error: 'Failed to process unsubscribe request. Please try again or contact support.',
+      },
+      { status: 502 }
     )
   }
 
-  const { email, domain = 'gateways.global', reason = 'unsubscribe' } = parsed.data
-
-  // 3. Register on Listmonk blocklist (single source of truth)
+  // Best-effort durable audit trail in Supabase alongside the Listmonk
+  // blocklist entry that actually gates sends. Non-fatal if it fails.
   try {
-    await listmonkRequest('/api/blocklist', {
-      method: 'POST',
-      body: JSON.stringify({
-        email: [email],
-        type: 'unsubscribe',
-      }),
+    await insertSuppressionItem({
+      domain,
+      email,
+      reason: reason === 'link_click' || reason === 'unsubscribe' ? 'unsubscribe' : 'manual',
     })
   } catch (err) {
-    // Graceful fallback if Listmonk daemon is offline in dev/test
-    console.warn('[Unsubscribe] Listmonk blocklist registration warning:', err)
+    console.error('[Unsubscribe] Failed to record audit entry in Supabase:', err)
   }
 
   return NextResponse.json({
@@ -44,12 +49,27 @@ export async function POST(req: NextRequest) {
   })
 }
 
-export async function GET(req: NextRequest) {
-  // 1. Rate limiting by client IP (30 requests/min, public endpoint)
+export async function POST(req: NextRequest) {
   const rateLimit = await enforceRateLimit(req, 'unsubscribe')
   if (rateLimit.errorResponse) return rateLimit.errorResponse
 
-  // 2. Validate search params
+  const rawBody = await req.json().catch(() => ({}))
+  const parsed = unsubscribeRequestSchema.safeParse(rawBody)
+  if (!parsed.success) {
+    return NextResponse.json(
+      { ok: false, error: 'Validation failed', issues: parsed.error.issues },
+      { status: 400 }
+    )
+  }
+
+  const { email, domain = 'gateways.global', reason = 'unsubscribe' } = parsed.data
+  return handleUnsubscribe(email, domain, reason)
+}
+
+export async function GET(req: NextRequest) {
+  const rateLimit = await enforceRateLimit(req, 'unsubscribe')
+  if (rateLimit.errorResponse) return rateLimit.errorResponse
+
   const { searchParams } = new URL(req.url)
   const parsed = unsubscribeRequestSchema.safeParse({
     email: searchParams.get('email') || '',
@@ -66,26 +86,5 @@ export async function GET(req: NextRequest) {
   }
 
   const { email, domain = 'gateways.global', reason = 'link_click' } = parsed.data
-
-  // 3. Register on Listmonk blocklist
-  try {
-    await listmonkRequest('/api/blocklist', {
-      method: 'POST',
-      body: JSON.stringify({
-        email: [email],
-        type: 'unsubscribe',
-      }),
-    })
-  } catch (err) {
-    console.warn('[Unsubscribe GET] Listmonk blocklist registration warning:', err)
-  }
-
-  return NextResponse.json({
-    ok: true,
-    message: 'Recipient successfully unsubscribed and blocklisted',
-    email,
-    domain,
-    reason,
-    timestamp: new Date().toISOString(),
-  })
+  return handleUnsubscribe(email, domain, reason)
 }

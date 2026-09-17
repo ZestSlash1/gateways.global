@@ -350,46 +350,44 @@ export async function listSubscribers(query?: {
 }
 
 /**
- * Queries paginated entries on the global blocklist.
+ * Escapes a value for interpolation into a Listmonk `query` param, which is
+ * evaluated server-side as a raw SQL WHERE-clause fragment against the
+ * subscribers table. Only used for building `subscribers.email = '...'`
+ * fragments below - doubling embedded single quotes is sufficient for that.
+ */
+function sqlQuoteLiteral(value: string): string {
+  return value.replace(/'/g, "''")
+}
+
+/**
+ * Listmonk (v5+) has no standalone blocklist collection - suppression is a
+ * `status: 'blocklisted'` flag directly on the subscriber row, queried via
+ * the same /api/subscribers endpoint as everything else. This maps that
+ * subset of subscribers into the legacy ListmonkBlocklistEntry shape this
+ * module still exposes.
  */
 export async function getBlocklist(query?: {
   page?: number
   per_page?: number
 }): Promise<{ results: ListmonkBlocklistEntry[]; total: number }> {
-  const params = new URLSearchParams()
+  const params = new URLSearchParams({ query: `subscribers.status = 'blocklisted'` })
   if (query?.page) params.set('page', String(query.page))
   if (query?.per_page) params.set('per_page', String(query.per_page))
 
-  const queryString = params.toString() ? `?${params.toString()}` : ''
-  const response = await listmonkRequest<
-    | { data: { results: ListmonkBlocklistEntry[]; total: number } }
-    | { data: ListmonkBlocklistEntry[] }
-    | { results: ListmonkBlocklistEntry[]; total: number }
-  >(`/api/blocklist${queryString}`)
+  const response = await listmonkRequest<{
+    data: { results: ListmonkSubscriber[]; total: number }
+  }>(`/api/subscribers?${params.toString()}`)
 
-  if ('data' in response && response.data) {
-    if ('results' in response.data && Array.isArray(response.data.results)) {
-      return {
-        results: response.data.results,
-        total: response.data.total ?? response.data.results.length,
-      }
-    }
-    if (Array.isArray(response.data)) {
-      return {
-        results: response.data,
-        total: response.data.length,
-      }
-    }
+  const results = response?.data?.results ?? []
+  return {
+    results: results.map((s) => ({
+      id: s.id,
+      email: s.email,
+      type: 'manual',
+      created_at: s.created_at,
+    })),
+    total: response?.data?.total ?? results.length,
   }
-
-  if ('results' in response && Array.isArray(response.results)) {
-    return {
-      results: response.results,
-      total: response.total ?? response.results.length,
-    }
-  }
-
-  return { results: [], total: 0 }
 }
 
 /**
@@ -400,45 +398,68 @@ export async function isBlocklisted(email: string): Promise<boolean> {
   if (!normalized) return false
 
   try {
-    const params = new URLSearchParams({ query: normalized })
-    const res = await listmonkRequest<
-      | { data: { results: ListmonkBlocklistEntry[] } }
-      | { data: ListmonkBlocklistEntry[] }
-      | { results: ListmonkBlocklistEntry[] }
-    >(`/api/blocklist?${params.toString()}`)
+    const params = new URLSearchParams({
+      query: `subscribers.email = '${sqlQuoteLiteral(normalized)}'`,
+      per_page: '1',
+    })
+    const res = await listmonkRequest<{
+      data: { results: ListmonkSubscriber[] }
+    }>(`/api/subscribers?${params.toString()}`)
 
-    let entries: ListmonkBlocklistEntry[] = []
-    if ('data' in res && res.data) {
-      if ('results' in res.data && Array.isArray(res.data.results)) {
-        entries = res.data.results
-      } else if (Array.isArray(res.data)) {
-        entries = res.data
-      }
-    } else if ('results' in res && Array.isArray(res.results)) {
-      entries = res.results
-    }
-
-    const match = entries.some(
-      (entry) => entry.email && entry.email.trim().toLowerCase() === normalized
-    )
-    if (match) return true
-
-    // Also check subscribers search in case blocklist status is flagged on subscriber record
-    try {
-      const subRes = await listSubscribers({ per_page: 5, page: 1 })
-      const subMatch = subRes.results.find(
-        (s) => s.email && s.email.trim().toLowerCase() === normalized
-      )
-      if (subMatch && subMatch.status === 'blocklisted') {
-        return true
-      }
-    } catch {
-      // Non-fatal fallback error
-    }
-
-    return false
+    const match = res?.data?.results?.[0]
+    return match?.status === 'blocklisted'
   } catch (error) {
     console.error(`Error checking blocklist for ${email}:`, error)
     return false
   }
+}
+
+/**
+ * Registers an email as blocklisted (unsubscribed), creating the
+ * subscriber record if it doesn't exist yet, or flipping the status on the
+ * existing one. Idempotent - safe to call repeatedly for the same email.
+ */
+export async function blocklistSubscriber(email: string): Promise<void> {
+  const normalized = email.trim().toLowerCase()
+  if (!normalized) return
+
+  const createRes = await fetch(`${getListmonkConfig().baseUrl}/api/subscribers`, {
+    method: 'POST',
+    headers: getListmonkHeaders(),
+    body: JSON.stringify({
+      email: normalized,
+      name: normalized,
+      status: 'blocklisted',
+      lists: [],
+      preconfirm_subscriptions: true,
+    }),
+  })
+
+  if (createRes.ok) return
+  if (createRes.status !== 409) {
+    const errorText = await createRes.text().catch(() => '')
+    throw new Error(
+      `Listmonk API error [${createRes.status}] creating blocklisted subscriber: ${errorText}`
+    )
+  }
+
+  // Email already exists as a subscriber - look it up and flip its status.
+  const params = new URLSearchParams({
+    query: `subscribers.email = '${sqlQuoteLiteral(normalized)}'`,
+    per_page: '1',
+  })
+  const lookup = await listmonkRequest<{ data: { results: ListmonkSubscriber[] } }>(
+    `/api/subscribers?${params.toString()}`
+  )
+  const existing = lookup?.data?.results?.[0]
+  if (!existing) {
+    throw new Error(
+      `Listmonk reported ${normalized} already exists but it could not be found for blocklisting`
+    )
+  }
+
+  await listmonkRequest(`/api/subscribers/blocklist`, {
+    method: 'PUT',
+    body: JSON.stringify({ ids: [existing.id] }),
+  })
 }
