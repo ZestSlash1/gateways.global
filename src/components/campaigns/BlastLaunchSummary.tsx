@@ -48,7 +48,7 @@ export function BlastLaunchSummary({
   isLaunching,
   sampleLead,
 }: BlastLaunchSummaryProps) {
-  const { mailboxes, domain } = useCampaignStore()
+  const { mailboxes, domain, totalWarmupCap, warmupRemainingToday, rampDay } = useCampaignStore()
 
   // Deliverability confidence calculation
   const confidence = useMemo(() => {
@@ -239,8 +239,23 @@ export function BlastLaunchSummary({
 
       {/* Execution Trigger Area */}
       <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="text-xs text-slate-500 text-center sm:text-left">
-          Clicking <strong>Fire Campaign Blast</strong> initiates immediate queue dispatch and starts live telemetry streaming.
+        <div className="space-y-1 text-xs text-slate-500 text-center sm:text-left">
+          <div>
+            Clicking <strong>Fire Campaign Blast</strong> initiates immediate queue dispatch and starts live telemetry streaming.
+          </div>
+          <div className="flex items-center gap-1.5 text-slate-700 font-medium">
+            <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
+            <span>
+              <strong>Warmup Allowance:</strong>{' '}
+              <span className="font-mono text-indigo-600 font-bold">{warmupRemainingToday} sends allowed today</span>{' '}
+              (Day {rampDay} cap: {totalWarmupCap})
+              {validLeadsCount > warmupRemainingToday && (
+                <span className="text-amber-600 font-semibold block sm:inline sm:ml-1">
+                  — {validLeadsCount - warmupRemainingToday} queued in blast_queue for subsequent days
+                </span>
+              )}
+            </span>
+          </div>
         </div>
 
         <button

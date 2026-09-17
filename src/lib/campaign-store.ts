@@ -2,9 +2,11 @@ import { create } from 'zustand'
 import {
   fetchSendStats,
   fetchMailboxes,
+  fetchMailboxWarmup,
   insertMailboxRow,
   isSupabaseConfigured,
   type SendStat,
+  type MailboxWarmupRow,
 } from './supabase'
 import type { ListmonkCampaignStats } from './contracts'
 
@@ -90,6 +92,10 @@ export interface CampaignStore {
   mailboxes: MailboxStatus[]
   sendStatsRows: SendStat[]
   dataSource: 'mock' | 'supabase' | 'listmonk'
+  mailboxWarmup: MailboxWarmupRow[]
+  totalWarmupCap: number
+  warmupSentToday: number
+  warmupRemainingToday: number
 
   // Campaign & UI State
   campaigns: Campaign[]
@@ -343,6 +349,10 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     mailboxes: initialMailboxes,
     sendStatsRows: [],
     dataSource: 'mock',
+    mailboxWarmup: [],
+    totalWarmupCap: 40,
+    warmupSentToday: 0,
+    warmupRemainingToday: 40,
 
     // First-Run Onboarding Checklist & Preview State
     testEmailSent: false,
@@ -736,10 +746,25 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       if (!isSupabaseConfigured) return
 
       const domain = get().domain
-      const [rows, mailboxRows] = await Promise.all([
+      const [rows, mailboxRows, warmupRows] = await Promise.all([
         fetchSendStats(domain),
         fetchMailboxes(domain),
+        fetchMailboxWarmup(),
       ])
+
+      const activeRampDay = warmupRows.length > 0
+        ? Math.max(...warmupRows.map((w) => w.ramp_day))
+        : get().rampDay || 2
+
+      const totalWarmupCap = warmupRows.length > 0
+        ? warmupRows.reduce((sum, w) => sum + (w.daily_cap || 0), 0)
+        : 40
+
+      const warmupSentToday = warmupRows.length > 0
+        ? warmupRows.reduce((sum, w) => sum + (w.sent_today || 0), 0)
+        : 0
+
+      const warmupRemainingToday = Math.max(0, totalWarmupCap - warmupSentToday)
 
       // Always sync once Supabase is configured, even when rows/mailboxRows
       // come back empty (e.g. no mail sent yet) — that's real data too, and
@@ -762,6 +787,11 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       const spamRate = totals.sent ? Math.round((totals.bounced / totals.sent) * 10000) / 10000 : 0
 
       set({
+        rampDay: activeRampDay,
+        mailboxWarmup: warmupRows,
+        totalWarmupCap,
+        warmupSentToday,
+        warmupRemainingToday,
         sendStatsRows: rows,
         dataSource: 'supabase',
         stats: {

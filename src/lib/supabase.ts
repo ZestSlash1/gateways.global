@@ -81,6 +81,51 @@ export async function fetchMailboxes(domain: string): Promise<MailboxRow[]> {
   return data as MailboxRow[]
 }
 
+export interface MailboxWarmupRow {
+  mailbox: string
+  started_at: string
+  ramp_day: number
+  daily_cap: number
+  sent_today: number
+  last_sent_date: string | null
+  updated_at?: string
+}
+
+export async function fetchMailboxWarmup(): Promise<MailboxWarmupRow[]> {
+  if (!supabase) {
+    return [
+      {
+        mailbox: 'dispatch@gateways.global',
+        started_at: '2026-09-16T19:44:07.000Z',
+        ramp_day: 2,
+        daily_cap: 20,
+        sent_today: 0,
+        last_sent_date: '2026-09-17',
+      },
+      {
+        mailbox: 'payments@gateways.global',
+        started_at: '2026-09-16T19:44:07.000Z',
+        ramp_day: 2,
+        daily_cap: 20,
+        sent_today: 0,
+        last_sent_date: '2026-09-17',
+      },
+    ]
+  }
+
+  const { data, error } = await supabase
+    .from('mailbox_warmup')
+    .select('*')
+    .order('mailbox', { ascending: true })
+
+  if (error) {
+    console.error('Error fetching Supabase mailbox_warmup:', error)
+    return []
+  }
+
+  return (data || []) as MailboxWarmupRow[]
+}
+
 export interface NewMailboxInput {
   domain: string
   email: string

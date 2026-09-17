@@ -190,3 +190,50 @@ test('Blast API route: proxies successfully to Listmonk client and returns campa
     globalThis.fetch = originalFetch
   }
 })
+
+test('Blast API route: direct SMTP enforces warmup cap and returns queued remainder', async () => {
+  clearRateLimitMemoryStore()
+  const POST = await getPost()
+
+  const origHost = process.env.SMTP_HOST
+  const origUser = process.env.SMTP_USER
+  const origPass = process.env.SMTP_PASSWORD
+  const origListmonk = process.env.LISTMONK_API_URL
+
+  try {
+    process.env.SMTP_HOST = 'mx.gateways.global'
+    process.env.SMTP_USER = 'dispatch@gateways.global'
+    process.env.SMTP_PASSWORD = 'secret-password'
+    delete process.env.LISTMONK_API_URL
+
+    const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-test-role': 'operator',
+        'x-test-user-id': 'warmup-blast-tester',
+      },
+      body: JSON.stringify({
+        campaignId: 'camp-warmup-1',
+        action: 'start',
+        from_email: 'dispatch@gateways.global',
+        leadCount: 100,
+      }),
+    })
+
+    const res = await POST(req)
+    assert.equal(res.status, 200)
+    const json = await res.json()
+    assert.equal(json.ok, true)
+    assert.equal(json.status, 'running')
+    assert.ok(json.allowed > 0, 'Allowed count should be positive')
+    assert.ok(json.queuedRemainder >= 0, 'Queued remainder should be >= 0')
+    assert.ok(json.warmup, 'Warmup object should be returned')
+  } finally {
+    process.env.SMTP_HOST = origHost
+    process.env.SMTP_USER = origUser
+    process.env.SMTP_PASSWORD = origPass
+    process.env.LISTMONK_API_URL = origListmonk
+  }
+})
+

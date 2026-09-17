@@ -14,7 +14,15 @@ import { ExtendedAnalytics } from '@/components/dashboard/ExtendedAnalytics'
 import { CsvUploadModal } from '@/components/leads/CsvUploadModal'
 
 export default function OverviewPage() {
-  const { stats, loadRealData } = useCampaignStore()
+  const {
+    stats,
+    loadRealData,
+    rampDay,
+    totalRampDays,
+    totalWarmupCap,
+    warmupSentToday,
+    warmupRemainingToday,
+  } = useCampaignStore()
   const leadsCount = useLeadsStore((state) => state.leads.length)
   const loadRealLeads = useLeadsStore((state) => state.loadRealData)
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false)
@@ -53,6 +61,11 @@ export default function OverviewPage() {
               score={stats.deliverabilityScore}
               spamRate={stats.spamRate}
               bounceRate={stats.bounceRate}
+              rampDay={rampDay}
+              totalRampDays={totalRampDays}
+              dailyCap={totalWarmupCap}
+              sentToday={warmupSentToday}
+              remainingToday={warmupRemainingToday}
             />
             <ScheduleTimeline />
           </div>

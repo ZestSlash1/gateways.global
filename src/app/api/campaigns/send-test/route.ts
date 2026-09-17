@@ -4,6 +4,7 @@ import { sendTestEmailRequestSchema } from '@/lib/schemas'
 import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
 import { sendMail, isSmtpConfigured } from '@/lib/server/mailer'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
+import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
 
 export async function POST(request: NextRequest) {
   // 1. RBAC authentication guard (first statement)
@@ -32,6 +33,21 @@ export async function POST(request: NextRequest) {
   }
 
   const { to, domain, subject, bodyTemplate, from } = parsed.data
+  const sendingMailbox = from || process.env.SMTP_USER || `dispatch@${domain || 'gateways.global'}`
+
+  // Enforce warmup quota before sending
+  const warmupCheck = await checkWarmupAllowed(sendingMailbox, 1)
+  if (warmupCheck.allowed === 0) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: warmupCheck.reason || `Today's warmup cap for ${sendingMailbox} is completely exhausted.`,
+        warmup: warmupCheck,
+      },
+      { status: 429 }
+    )
+  }
+
   const sampleData = {
     firstName: 'Alex',
     lastName: 'Sample',
@@ -55,10 +71,22 @@ export async function POST(request: NextRequest) {
       html: resolvedBody.includes('<') ? resolvedBody : undefined,
       text: resolvedBody.includes('<') ? undefined : resolvedBody,
       headers: { 'X-Dispatch-Test': 'true' },
-      from,
+      from: sendingMailbox,
     })
 
-    return NextResponse.json({ success: true, messageId: result.messageId })
+    // Record warmup sent against sending mailbox quota
+    await recordWarmupSent(sendingMailbox, 1)
+
+    return NextResponse.json({
+      success: true,
+      messageId: result.messageId,
+      warmup: {
+        cap: warmupCheck.cap,
+        rampDay: warmupCheck.rampDay,
+        sentToday: warmupCheck.sentToday + 1,
+        remaining: Math.max(0, warmupCheck.cap - warmupCheck.sentToday - 1),
+      },
+    })
   } catch (err) {
     console.error('[send-test] SMTP send failed:', err)
     return NextResponse.json(

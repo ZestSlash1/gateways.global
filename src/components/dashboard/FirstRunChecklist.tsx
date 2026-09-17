@@ -42,6 +42,9 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
       setTestEmailSent,
       stats,
       setTotalSent,
+      totalWarmupCap,
+      warmupRemainingToday,
+      rampDay,
     } = useCampaignStore()
 
     const activeDomain = domain || 'gateways.global'
@@ -455,6 +458,23 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                   )}
                 </button>
               </form>
+
+              {/* Warmup Allowance Notice */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between text-[11px] text-slate-500 px-1 gap-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
+                  <span>
+                    Today&apos;s Warmup Allowance:{' '}
+                    <strong className="font-mono text-indigo-700 font-semibold">{warmupRemainingToday} sends remaining</strong>{' '}
+                    of {totalWarmupCap} daily cap (Day {rampDay} Warmup)
+                  </span>
+                </span>
+                {warmupRemainingToday === 0 && (
+                  <span className="text-amber-600 font-semibold">
+                    Daily cap reached — next window opens tomorrow
+                  </span>
+                )}
+              </div>
 
               {/* Status alerts */}
               {testSuccessMessage && (

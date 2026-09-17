@@ -3,6 +3,7 @@ import 'server-only'
 import { supabase, fetchLeads, insertBlastQueue, type LeadRow } from '@/lib/supabase'
 import { sendMail } from '@/lib/server/mailer'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
+import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
 
 export interface DirectBlastThrottling {
   minDelaySeconds: number
@@ -51,6 +52,7 @@ function leadToRecord(lead: LeadRow): Record<string, string> {
  */
 export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void> {
   const { campaignId, domain, subject, bodyTemplate, throttling } = input
+  const sendingMailbox = input.fromMailbox || process.env.SMTP_USER || `dispatch@${domain}`
 
   const leads = (await fetchLeads(domain)).filter((l) => l.status === 'active')
   const targetLeads = input.leadCount ? leads.slice(0, input.leadCount) : leads
@@ -60,19 +62,25 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
     return
   }
 
+  // Queue all intended recipients in blast_queue
   await insertBlastQueue(
     targetLeads.map((lead) => ({
       campaign_id: campaignId,
       recipient_email: lead.email,
       recipient_data: leadToRecord(lead),
       status: 'pending' as const,
+      assigned_mailbox: sendingMailbox,
     }))
   )
+
+  // Enforce warmup cap for today
+  const warmupCheck = await checkWarmupAllowed(sendingMailbox, targetLeads.length)
+  const leadsToSend = targetLeads.slice(0, warmupCheck.allowed)
 
   let sent = 0
   let bounced = 0
 
-  for (const lead of targetLeads) {
+  for (const lead of leadsToSend) {
     const mergeData = leadToRecord(lead)
     const resolvedSubject = interpolateVariables(resolveSpintax(subject), mergeData)
     const resolvedBody = interpolateVariables(resolveSpintax(bodyTemplate), mergeData)
@@ -83,10 +91,11 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
         subject: resolvedSubject,
         html: resolvedBody.includes('<') ? resolvedBody : undefined,
         text: resolvedBody.includes('<') ? undefined : resolvedBody,
-        from: input.fromMailbox,
+        from: sendingMailbox,
       })
       sent += 1
       await recordBlastResult(campaignId, lead.email, 'sent')
+      await recordWarmupSent(sendingMailbox, 1)
     } catch (err) {
       bounced += 1
       await recordBlastResult(campaignId, lead.email, 'failed', err instanceof Error ? err.message : String(err))
@@ -96,7 +105,13 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
     await new Promise((resolve) => setTimeout(resolve, jitterDelayMs(throttling)))
   }
 
-  await markCampaignStatus(campaignId, 'completed')
+  // If there are leads that were blocked by today's warmup cap, keep campaign
+  // in paused/queue state so they can drip out over subsequent days.
+  if (warmupCheck.blocked > 0) {
+    await markCampaignStatus(campaignId, 'paused')
+  } else {
+    await markCampaignStatus(campaignId, 'completed')
+  }
 }
 
 async function recordBlastResult(

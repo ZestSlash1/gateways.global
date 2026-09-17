@@ -13,7 +13,8 @@ import {
 } from '@/lib/listmonk'
 import { isSmtpConfigured } from '@/lib/server/mailer'
 import { dispatchBlastDirect } from '@/lib/server/blast-worker'
-import { updateCampaignStatus } from '@/lib/supabase'
+import { updateCampaignStatus, fetchLeads } from '@/lib/supabase'
+import { checkWarmupAllowed } from '@/lib/warmup-guard'
 
 export async function POST(req: NextRequest) {
   // 1. RBAC authentication guard (first statement)
@@ -59,6 +60,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, campaignId: id, status: action === 'pause' ? 'paused' : 'completed' })
     }
 
+    const sendingMailbox = from_email || process.env.SMTP_USER || `dispatch@${domain}`
+    const leads = (await fetchLeads(domain)).filter((l) => l.status === 'active')
+    const requestedCount = leadCount || leads.length || 1
+
+    // Check warmup quota for sending mailbox
+    const warmupCheck = await checkWarmupAllowed(sendingMailbox, requestedCount)
+    if (warmupCheck.remaining === 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: warmupCheck.reason || `Today's warmup cap for ${sendingMailbox} is completely exhausted.`,
+          allowed: 0,
+          blocked: requestedCount,
+          warmup: warmupCheck,
+        },
+        { status: 429 }
+      )
+    }
+
     await updateCampaignStatus(id, 'running')
 
     // Fire-and-forget: a real blast runs for minutes-to-hours under throttling,
@@ -75,12 +95,25 @@ export async function POST(req: NextRequest) {
         maxPerHour: 180,
       },
       leadCount,
-      fromMailbox: from_email,
+      fromMailbox: sendingMailbox,
     }).catch((err) => {
       console.error('[Blast Route] Direct SMTP dispatch failed:', err)
     })
 
-    return NextResponse.json({ ok: true, campaignId: id, status: 'running' })
+    return NextResponse.json({
+      ok: true,
+      campaignId: id,
+      status: 'running',
+      allowed: warmupCheck.allowed,
+      queuedRemainder: warmupCheck.blocked,
+      warning: warmupCheck.blocked > 0 ? warmupCheck.reason : undefined,
+      warmup: {
+        cap: warmupCheck.cap,
+        rampDay: warmupCheck.rampDay,
+        sentToday: warmupCheck.sentToday,
+        remainingToday: warmupCheck.allowed,
+      },
+    })
   }
 
   try {
