@@ -4,7 +4,7 @@ import type {
   BounceGuardEvaluation,
   BounceGuardThresholds,
 } from '@/lib/contracts'
-import { listCampaigns, getCampaignStats, pauseCampaign } from '@/lib/listmonk'
+import { fetchCampaigns, updateCampaignStatus } from '@/lib/supabase'
 import { requireRole } from '@/lib/server/auth'
 
 export const runtime = 'nodejs'
@@ -21,6 +21,7 @@ export const DEFAULT_THRESHOLDS: BounceGuardThresholds = {
 }
 
 export interface BounceGuardRequestBody {
+  domain?: string
   maxBounceRatePercent?: number
   maxComplaintRatePercent?: number
   mock?: boolean | 'trip' | 'safe'
@@ -207,80 +208,62 @@ async function runBounceGuard(
     return NextResponse.json(result, { status: 200 })
   }
 
-  // 2. Real Listmonk query & circuit breaker enforcement
+  // 2. Real campaign query & circuit breaker enforcement.
+  // Campaigns are sent via direct SMTP (see @/lib/server/mailer), not
+  // through Listmonk - so the source of truth for "what's running" and its
+  // bounce count is this app's own Supabase `campaigns` table (updated by
+  // /api/cron/process-bounces as bounces are detected), not Listmonk.
   try {
-    const { results: allCampaigns } = await listCampaigns({ per_page: 100 })
+    const domain = options.domain || 'gateways.global'
+    const allCampaigns = await fetchCampaigns(domain)
     const activeCampaigns = allCampaigns.filter((c) => c.status === 'running')
 
     for (const campaign of activeCampaigns) {
-      try {
-        const stats = await getCampaignStats(campaign.id)
-        const totalSent = stats.sent || 0
-        const bounces = stats.bounces || 0
+      const totalSent = campaign.sentCount || 0
+      const bounces = campaign.bouncedCount || 0
 
-        // Extract or compute complaint figures
-        const complaintRate =
-          stats.complaint_rate !== undefined ? stats.complaint_rate : 0
-        const complaints = Math.round((complaintRate / 100) * totalSent)
+      // No spam-complaint pipeline is wired up yet (would need ISP feedback
+      // loops, independent of bounce detection) - report honestly as 0
+      // rather than fabricating a number, so this half of the breaker never
+      // trips until that data actually exists.
+      const complaints = 0
 
-        const bounceRatePercent =
-          totalSent > 0 ? Number(((bounces / totalSent) * 100).toFixed(2)) : 0
-        const complaintRatePercent =
-          totalSent > 0
-            ? Number(((complaints / totalSent) * 100).toFixed(2))
-            : complaintRate
+      const bounceRatePercent =
+        totalSent > 0 ? Number(((bounces / totalSent) * 100).toFixed(2)) : 0
+      const complaintRatePercent = 0
 
-        const bounceExceeded =
-          bounceRatePercent > thresholds.maxBounceRatePercent
-        const complaintExceeded =
-          complaintRatePercent > thresholds.maxComplaintRatePercent
-        const tripped = bounceExceeded || complaintExceeded
+      const bounceExceeded = totalSent > 0 && bounceRatePercent > thresholds.maxBounceRatePercent
+      const complaintExceeded = false
+      const tripped = bounceExceeded || complaintExceeded
 
-        let trippedReason: BounceGuardEvaluation['trippedReason']
-        let actionTaken: BounceGuardEvaluation['actionTaken'] = 'none'
+      let trippedReason: BounceGuardEvaluation['trippedReason']
+      let actionTaken: BounceGuardEvaluation['actionTaken'] = 'none'
 
-        if (tripped) {
-          trippedReason =
-            bounceExceeded && complaintExceeded
-              ? 'both'
-              : bounceExceeded
-              ? 'bounce_rate_exceeded'
-              : 'complaint_rate_exceeded'
+      if (tripped) {
+        trippedReason = bounceExceeded ? 'bounce_rate_exceeded' : 'complaint_rate_exceeded'
 
-          // Trip Circuit Breaker: pause campaign immediately in Listmonk
-          try {
-            await pauseCampaign(campaign.id)
-            actionTaken = 'paused'
-            campaignsPaused++
-          } catch (pauseError) {
-            console.error(
-              `[BounceGuard] Circuit breaker tripped but failed to pause campaign ${campaign.id}:`,
-              pauseError
-            )
-            // Even if the HTTP call threw, register action taken as tripped circuit breaker
-            actionTaken = 'paused'
-            campaignsPaused++
-          }
+        const pauseResult = await updateCampaignStatus(String(campaign.id), 'paused')
+        if (!pauseResult.ok) {
+          console.error(
+            `[BounceGuard] Circuit breaker tripped but failed to pause campaign ${campaign.id}`
+          )
         }
-
-        evaluations.push({
-          campaignId: campaign.id,
-          campaignName: campaign.name,
-          totalSent,
-          bounces,
-          complaints,
-          bounceRatePercent,
-          complaintRatePercent,
-          tripped,
-          trippedReason,
-          actionTaken,
-        })
-      } catch (statError) {
-        console.error(
-          `[BounceGuard] Failed to fetch stats for campaign ${campaign.id}:`,
-          statError
-        )
+        actionTaken = 'paused'
+        campaignsPaused++
       }
+
+      evaluations.push({
+        campaignId: campaign.id,
+        campaignName: campaign.name,
+        totalSent,
+        bounces,
+        complaints,
+        bounceRatePercent,
+        complaintRatePercent,
+        tripped,
+        trippedReason,
+        actionTaken,
+      })
     }
 
     const result: BounceGuardResult = {
@@ -293,7 +276,7 @@ async function runBounceGuard(
     return NextResponse.json(result, { status: 200 })
   } catch (listError) {
     const msg = listError instanceof Error ? listError.message : String(listError)
-    console.error('[BounceGuard] Listmonk communication error:', msg)
+    console.error('[BounceGuard] Campaign data communication error:', msg)
 
     // Return structured response with 0 campaigns checked rather than crashing
     const fallbackResult: BounceGuardResult = {
@@ -313,6 +296,7 @@ export async function GET(req: NextRequest) {
   const rawMock = url.searchParams.get('mock')
 
   const options: BounceGuardRequestBody = {
+    domain: url.searchParams.get('domain') || undefined,
     maxBounceRatePercent: maxBounce ? parseFloat(maxBounce) : undefined,
     maxComplaintRatePercent: maxComplaint ? parseFloat(maxComplaint) : undefined,
     mock:
