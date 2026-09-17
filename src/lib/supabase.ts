@@ -86,7 +86,14 @@ export interface MailboxWarmupRow {
   started_at: string
   ramp_day: number
   daily_cap: number
+  target_cap: number
   sent_today: number
+  bounces_today?: number
+  complaints_today?: number
+  bounces_yesterday?: number
+  complaints_yesterday?: number
+  sent_yesterday?: number
+  consecutive_clean_days?: number
   last_sent_date: string | null
   updated_at?: string
 }
@@ -98,16 +105,30 @@ export async function fetchMailboxWarmup(): Promise<MailboxWarmupRow[]> {
         mailbox: 'dispatch@gateways.global',
         started_at: '2026-09-16T19:44:07.000Z',
         ramp_day: 2,
-        daily_cap: 20,
+        daily_cap: 250,
+        target_cap: 25000,
         sent_today: 0,
+        bounces_today: 0,
+        complaints_today: 0,
+        bounces_yesterday: 0,
+        complaints_yesterday: 0,
+        sent_yesterday: 0,
+        consecutive_clean_days: 0,
         last_sent_date: '2026-09-17',
       },
       {
         mailbox: 'payments@gateways.global',
         started_at: '2026-09-16T19:44:07.000Z',
         ramp_day: 2,
-        daily_cap: 20,
+        daily_cap: 250,
+        target_cap: 25000,
         sent_today: 0,
+        bounces_today: 0,
+        complaints_today: 0,
+        bounces_yesterday: 0,
+        complaints_yesterday: 0,
+        sent_yesterday: 0,
+        consecutive_clean_days: 0,
         last_sent_date: '2026-09-17',
       },
     ]

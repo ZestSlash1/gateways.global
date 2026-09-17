@@ -5,6 +5,7 @@ import { simpleParser } from 'mailparser'
 import { getSmtpConfig, getSmtpAccounts } from './secrets'
 import { blocklistSubscriber } from '@/lib/listmonk'
 import { insertSuppressionItem, supabase } from '@/lib/supabase'
+import { recordBounceOrComplaint } from '@/lib/warmup-guard'
 
 export interface BounceHit {
   mailbox: string
@@ -240,6 +241,14 @@ export async function scanForBounces(domain: string): Promise<BounceScanResult> 
       await recordCampaignBounce(recipient)
     } catch (err) {
       console.error('[bounce-scanner] Failed to correlate bounce to a campaign:', err)
+    }
+  }
+
+  for (const hit of result.hardBounces) {
+    try {
+      await recordBounceOrComplaint(hit.mailbox, 'bounce')
+    } catch (err) {
+      console.error('[bounce-scanner] Failed to record bounce in warmup counter:', err)
     }
   }
 

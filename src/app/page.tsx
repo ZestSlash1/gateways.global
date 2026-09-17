@@ -22,6 +22,12 @@ export default function OverviewPage() {
     totalWarmupCap,
     warmupSentToday,
     warmupRemainingToday,
+    bounceRateYesterday,
+    complaintRateYesterday,
+    sentYesterday,
+    bouncesYesterday,
+    complaintsYesterday,
+    recentWarmupRollback,
   } = useCampaignStore()
   const leadsCount = useLeadsStore((state) => state.leads.length)
   const loadRealLeads = useLeadsStore((state) => state.loadRealData)
@@ -66,6 +72,12 @@ export default function OverviewPage() {
               dailyCap={totalWarmupCap}
               sentToday={warmupSentToday}
               remainingToday={warmupRemainingToday}
+              bounceRateYesterday={bounceRateYesterday}
+              complaintRateYesterday={complaintRateYesterday}
+              sentYesterday={sentYesterday}
+              bouncesYesterday={bouncesYesterday}
+              complaintsYesterday={complaintsYesterday}
+              recentRollback={recentWarmupRollback}
             />
             <ScheduleTimeline />
           </div>

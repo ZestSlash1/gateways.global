@@ -3,6 +3,7 @@ import {
   fetchSendStats,
   fetchMailboxes,
   fetchMailboxWarmup,
+  fetchAuditLog,
   insertMailboxRow,
   isSupabaseConfigured,
   type SendStat,
@@ -96,6 +97,18 @@ export interface CampaignStore {
   totalWarmupCap: number
   warmupSentToday: number
   warmupRemainingToday: number
+  bouncesYesterday: number
+  complaintsYesterday: number
+  sentYesterday: number
+  bounceRateYesterday: number
+  complaintRateYesterday: number
+  recentWarmupRollback?: {
+    occurred: boolean
+    date?: string
+    reason?: string
+    oldCap?: number
+    newCap?: number
+  }
 
   // Campaign & UI State
   campaigns: Campaign[]
@@ -350,9 +363,17 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     sendStatsRows: [],
     dataSource: 'mock',
     mailboxWarmup: [],
-    totalWarmupCap: 40,
+    totalWarmupCap: 500,
     warmupSentToday: 0,
-    warmupRemainingToday: 40,
+    warmupRemainingToday: 500,
+    bouncesYesterday: 0,
+    complaintsYesterday: 0,
+    sentYesterday: 0,
+    bounceRateYesterday: 0,
+    complaintRateYesterday: 0,
+    recentWarmupRollback: {
+      occurred: false,
+    },
 
     // First-Run Onboarding Checklist & Preview State
     testEmailSent: false,
@@ -746,10 +767,11 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       if (!isSupabaseConfigured) return
 
       const domain = get().domain
-      const [rows, mailboxRows, warmupRows] = await Promise.all([
+      const [rows, mailboxRows, warmupRows, auditLogs] = await Promise.all([
         fetchSendStats(domain),
         fetchMailboxes(domain),
         fetchMailboxWarmup(),
+        fetchAuditLog({ limit: 20 }),
       ])
 
       const activeRampDay = warmupRows.length > 0
@@ -758,13 +780,31 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
 
       const totalWarmupCap = warmupRows.length > 0
         ? warmupRows.reduce((sum, w) => sum + (w.daily_cap || 0), 0)
-        : 40
+        : 500
 
       const warmupSentToday = warmupRows.length > 0
         ? warmupRows.reduce((sum, w) => sum + (w.sent_today || 0), 0)
         : 0
 
       const warmupRemainingToday = Math.max(0, totalWarmupCap - warmupSentToday)
+
+      const bouncesYesterday = warmupRows.reduce((sum, w) => sum + (w.bounces_yesterday || 0), 0)
+      const complaintsYesterday = warmupRows.reduce((sum, w) => sum + (w.complaints_yesterday || 0), 0)
+      const sentYesterday = warmupRows.reduce((sum, w) => sum + (w.sent_yesterday || 0), 0)
+      const bounceRateYesterday = sentYesterday > 0 ? (bouncesYesterday / sentYesterday) * 100 : 0
+      const complaintRateYesterday = sentYesterday > 0 ? (complaintsYesterday / sentYesterday) * 100 : 0
+
+      // Identify if a warmup rollback happened recently
+      const rollbackLog = auditLogs.find((l) => l.action === 'warmup_rollback')
+      const recentWarmupRollback = rollbackLog
+        ? {
+            occurred: true,
+            date: rollbackLog.created_at,
+            reason: (rollbackLog.detail as Record<string, unknown>)?.reason as string || 'Threshold breach',
+            oldCap: (rollbackLog.detail as Record<string, unknown>)?.old_cap as number,
+            newCap: (rollbackLog.detail as Record<string, unknown>)?.new_cap as number,
+          }
+        : { occurred: false }
 
       // Always sync once Supabase is configured, even when rows/mailboxRows
       // come back empty (e.g. no mail sent yet) — that's real data too, and
@@ -792,6 +832,12 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         totalWarmupCap,
         warmupSentToday,
         warmupRemainingToday,
+        bouncesYesterday,
+        complaintsYesterday,
+        sentYesterday,
+        bounceRateYesterday,
+        complaintRateYesterday,
+        recentWarmupRollback,
         sendStatsRows: rows,
         dataSource: 'supabase',
         stats: {

@@ -1,0 +1,125 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { advanceDailyWarmup } from '@/lib/warmup-guard'
+import { requireRole } from '@/lib/server/auth'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+
+/**
+ * Validates request authorization:
+ * - Bearer CRON_SECRET or CRON_API_KEY in Authorization header
+ * - x-cron-secret header
+ * - Query param ?secret=... or ?cron_secret=...
+ * - Authenticated session with 'operator' or 'admin' role
+ * - In development mode without CRON_SECRET configured, allows dev execution
+ */
+async function verifyCronAuth(req: NextRequest): Promise<{ authorized: boolean; response?: NextResponse }> {
+  const cronSecret =
+    process.env.CRON_SECRET?.trim() ||
+    process.env.CRON_API_KEY?.trim() ||
+    process.env.WARMUP_ADVANCE_SECRET?.trim()
+
+  const authHeader = req.headers.get('authorization')?.trim()
+  const customHeader = req.headers.get('x-cron-secret')?.trim()
+  const url = new URL(req.url)
+  const querySecret =
+    url.searchParams.get('secret')?.trim() ||
+    url.searchParams.get('cron_secret')?.trim()
+
+  // 1. Check Bearer token or secret headers/params
+  if (cronSecret) {
+    if (
+      authHeader === `Bearer ${cronSecret}` ||
+      customHeader === cronSecret ||
+      querySecret === cronSecret
+    ) {
+      return { authorized: true }
+    }
+  }
+
+  // 2. Check session RBAC (allow operators / admins calling manual trigger)
+  try {
+    const auth = await requireRole(req, 'operator')
+    if (!auth.errorResponse) {
+      return { authorized: true }
+    }
+  } catch {
+    // Non-fatal if session extraction fails
+  }
+
+  // 3. Fallback for local development if secret is not set in env
+  if (!cronSecret && process.env.NODE_ENV === 'development') {
+    return { authorized: true }
+  }
+
+  return {
+    authorized: false,
+    response: NextResponse.json(
+      {
+        error: 'Unauthorized: Invalid or missing cron secret authorization',
+        code: 'UNAUTHORIZED',
+      },
+      { status: 401 }
+    ),
+  }
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await verifyCronAuth(req)
+  if (!auth.authorized && auth.response) {
+    return auth.response
+  }
+
+  const rawBody = await req.json().catch(() => ({}))
+  const mailbox = rawBody?.mailbox ? String(rawBody.mailbox).trim() : undefined
+  const overrideDate = rawBody?.overrideDate ? String(rawBody.overrideDate).trim() : undefined
+
+  try {
+    const results = await advanceDailyWarmup(mailbox, overrideDate)
+    return NextResponse.json({
+      ok: true,
+      timestamp: new Date().toISOString(),
+      mailboxesProcessed: results.length,
+      results,
+    })
+  } catch (err) {
+    console.error('[warmup-advance] Error during daily warmup advance:', err)
+    return NextResponse.json(
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      },
+      { status: 500 }
+    )
+  }
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await verifyCronAuth(req)
+  if (!auth.authorized && auth.response) {
+    return auth.response
+  }
+
+  const url = new URL(req.url)
+  const mailbox = url.searchParams.get('mailbox') || undefined
+  const overrideDate = url.searchParams.get('overrideDate') || undefined
+
+  try {
+    const results = await advanceDailyWarmup(mailbox, overrideDate)
+    return NextResponse.json({
+      ok: true,
+      timestamp: new Date().toISOString(),
+      mailboxesProcessed: results.length,
+      results,
+    })
+  } catch (err) {
+    console.error('[warmup-advance] Error during daily warmup advance:', err)
+    return NextResponse.json(
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      },
+      { status: 500 }
+    )
+  }
+}

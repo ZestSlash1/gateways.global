@@ -49,10 +49,10 @@ export async function POST(req: NextRequest) {
     leadCount,
   } = parsed.data
 
-  // Direct-SMTP path: used whenever Listmonk isn't configured on this
-  // deployment (mailcow is dialed directly instead). campaignId here is the
-  // Supabase `campaigns` row id, not a Listmonk numeric id.
-  if (!process.env.LISTMONK_API_URL && isSmtpConfigured()) {
+  // Direct-SMTP path: mailcow is dialed directly for sending campaigns.
+  // Listmonk is strictly a suppression/blocklist store, not a sending engine.
+  // campaignId here is the Supabase `campaigns` row id.
+  if (isSmtpConfigured()) {
     const id = String(campaignId)
 
     if (action === 'pause' || action === 'cancel') {

@@ -23,7 +23,7 @@ import {
   type ConfidenceResult,
 } from '../wizard-helpers'
 import { ConnectMailboxModal } from '@/components/manage/ConnectMailboxModal'
-import type { MailboxStatus } from '@/lib/campaign-store'
+import { useCampaignStore, type MailboxStatus } from '@/lib/campaign-store'
 import type { CampaignThrottlingSettings, CallbackPhoneSettings } from '@/lib/types/campaign-types'
 
 export interface Step4ReviewScheduleProps {
@@ -71,6 +71,7 @@ export function Step4ReviewSchedule({
   domain = 'gateways.global',
   validationError,
 }: Step4ReviewScheduleProps) {
+  const { totalWarmupCap, warmupRemainingToday, rampDay } = useCampaignStore()
   const [testEmail, setTestEmail] = useState('')
   const [isSendingTest, setIsSendingTest] = useState(false)
   const [testResult, setTestResult] = useState<string | null>(null)
@@ -361,9 +362,17 @@ export function Step4ReviewSchedule({
 
       {/* 4. Test Email Preview Dispatcher */}
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs space-y-3">
-        <div className="flex items-center gap-2">
-          <Mail className="w-4 h-4 text-[#F79009]" />
-          <h3 className="text-sm font-bold text-slate-900">Send Live Test Preview</h3>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Mail className="w-4 h-4 text-[#F79009]" />
+            <h3 className="text-sm font-bold text-slate-900">Send Live Test Preview</h3>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500">Today&apos;s Warmup Allowance:</span>
+            <span className="font-mono font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
+              {warmupRemainingToday} / {totalWarmupCap} remaining (Day {rampDay})
+            </span>
+          </div>
         </div>
         <p className="text-xs text-slate-500">
           Send a real verification email with your callback banner to verify formatting on mobile & desktop before blasting.
@@ -488,16 +497,31 @@ export function Step4ReviewSchedule({
 
         {/* Final Launch Button Strip */}
         <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="text-xs text-slate-500">
-            Ready to dispatch <strong className="text-slate-800">{validLeadsCount}</strong> contacts for{' '}
-            <strong className="text-slate-800">{campaignName}</strong>.
+          <div className="text-xs text-slate-500 space-y-1">
+            <div>
+              Ready to dispatch <strong className="text-slate-800">{validLeadsCount}</strong> contacts for{' '}
+              <strong className="text-slate-800">{campaignName}</strong>.
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
+              <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
+              <span>
+                <strong>Today&apos;s Warmup Allowance:</strong>{' '}
+                <span className="font-mono font-bold text-indigo-600">{warmupRemainingToday} sends allowed today</span>{' '}
+                (Day {rampDay} cap: {totalWarmupCap}).
+                {validLeadsCount > warmupRemainingToday && (
+                  <span className="text-amber-600 font-semibold block sm:inline sm:ml-1">
+                    — Remainder of {validLeadsCount - warmupRemainingToday} queued in blast_queue for tomorrow.
+                  </span>
+                )}
+              </span>
+            </div>
           </div>
 
           <button
             type="button"
             onClick={onLaunch}
             disabled={isLaunching || throttling.selectedMailboxes.length === 0}
-            className="inline-flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#0A041A] via-[#1E1238] to-[#3382F9] hover:brightness-110 text-white font-extrabold text-sm shadow-xl shadow-indigo-950/25 transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#0A041A] via-[#1E1238] to-[#3382F9] hover:brightness-110 text-white font-extrabold text-sm shadow-xl shadow-indigo-950/25 transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
           >
             {isLaunching ? (
               <span>Dispatching Engine...</span>

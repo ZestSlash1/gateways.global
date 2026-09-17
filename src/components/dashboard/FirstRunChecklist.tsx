@@ -425,6 +425,16 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
               </div>
 
               {/* Inline Quick Send Form */}
+              <div className="flex items-center justify-between text-xs px-1">
+                <span className="text-slate-500 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
+                  <span>Today&apos;s Warmup Send Allowance:</span>
+                </span>
+                <span className="font-mono font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
+                  {warmupRemainingToday} / {totalWarmupCap} remaining (Day {rampDay})
+                </span>
+              </div>
+
               <form
                 onSubmit={handleSendTestEmail}
                 className="bg-white/70 p-4 rounded-xl border border-slate-200/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
