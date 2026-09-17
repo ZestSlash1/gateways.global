@@ -1,4 +1,4 @@
-﻿import { test, beforeEach } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   getTodaysWarmupCap,
@@ -24,8 +24,12 @@ test('warmup-guard: schedule caps match deliverability ramp specification', () =
   assert.equal(getCapForRampDay(8), 200)
   assert.equal(getCapForRampDay(10), 200)
   assert.equal(getCapForRampDay(11), 500)
-  assert.equal(getCapForRampDay(14), 500)
-  assert.equal(getCapForRampDay(15), 1000)
+  assert.equal(getCapForRampDay(14), 1000)
+  assert.equal(getCapForRampDay(15), 1500)
+  assert.equal(getCapForRampDay(20), 8000)
+  assert.equal(getCapForRampDay(23), 20000)
+  assert.equal(getCapForRampDay(25), 30000)
+  assert.equal(getCapForRampDay(30), 30000)
 })
 
 test('warmup-guard: requesting valid amount under the day cap succeeds', async () => {

@@ -26,7 +26,7 @@ export interface MailboxWarmupRecord {
   updated_at?: string
 }
 
-// Standard cold mailbox warmup schedule
+// High-volume cold mailbox warmup schedule scaling up to 30,000 emails/day
 export const WARMUP_RAMP_SCHEDULE: Record<number, number> = {
   1: 20,
   2: 20,
@@ -40,14 +40,28 @@ export const WARMUP_RAMP_SCHEDULE: Record<number, number> = {
   10: 200,
   11: 500,
   12: 500,
-  13: 500,
-  14: 500,
+  13: 750,
+  14: 1000,
+  15: 1500,
+  16: 2000,
+  17: 3000,
+  18: 4500,
+  19: 6000,
+  20: 8000,
+  21: 11000,
+  22: 15000,
+  23: 20000,
+  24: 25000,
+  25: 30000,
 }
 
 export function getCapForRampDay(rampDay: number): number {
   if (rampDay <= 0) return 20
   if (rampDay in WARMUP_RAMP_SCHEDULE) {
     return WARMUP_RAMP_SCHEDULE[rampDay]
+  }
+  if (rampDay > 25) {
+    return 30000
   }
   return 1000
 }
