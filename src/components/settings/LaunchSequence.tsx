@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { usePathname } from 'next/navigation'
 import gsap from 'gsap'
 import {
   Dialog,
@@ -13,6 +14,7 @@ import { useCampaignStore } from '@/lib/campaign-store'
 import { Check, Loader2, Sparkles, Rocket, CheckCircle2 } from 'lucide-react'
 
 export function LaunchSequence() {
+  const pathname = usePathname()
   const {
     launchModalOpen,
     setLaunchModalOpen,
@@ -22,6 +24,10 @@ export function LaunchSequence() {
   } = useCampaignStore()
 
   const celebrationRef = useRef<HTMLDivElement>(null)
+
+  if (pathname.startsWith('/visitor')) {
+    return null
+  }
 
   useEffect(() => {
     if (isLive && celebrationRef.current) {

@@ -95,6 +95,10 @@ export function AppNavbar() {
     return pathname.startsWith(href)
   }
 
+  if (pathname.startsWith('/visitor') || currentUser?.role === 'viewer') {
+    return null
+  }
+
   return (
     <header className="sticky top-3 z-50 w-full px-3 sm:px-6 max-w-7xl mx-auto">
       <nav className="bg-white/95 backdrop-blur-md rounded-full border border-slate-200/80 shadow-[0_4px_20px_-2px_rgba(10,4,26,0.06)] px-4 sm:px-5 py-2 flex items-center justify-between transition-all duration-200">
@@ -127,10 +131,11 @@ export function AppNavbar() {
         <div className="flex items-center gap-2 sm:gap-2.5">
           {/* Quick Search */}
           <div className="hidden sm:flex items-center relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 pointer-events-none" />
             <input
               type="text"
               placeholder="Search..."
+              aria-label="Search"
               className="w-28 md:w-36 lg:w-44 pl-8 pr-2.5 py-1.5 bg-slate-100/80 hover:bg-slate-100 focus:bg-white border border-slate-200/60 focus:border-[#3382F9] rounded-full text-xs text-slate-800 placeholder-slate-400 focus:outline-none transition-all duration-150"
             />
           </div>
@@ -139,7 +144,7 @@ export function AppNavbar() {
           <div className="hidden md:flex items-center gap-1 px-2.5 py-1.5 bg-slate-100/80 hover:bg-slate-100 rounded-full text-xs font-medium text-slate-700 cursor-pointer border border-slate-200/50 transition-colors">
             <Globe className="w-3.5 h-3.5 text-slate-500" />
             <span>ENG</span>
-            <span className="text-[10px] text-slate-400">▾</span>
+            <span className="text-[10px] text-slate-500">▾</span>
           </div>
 
           {/* Notification Bell */}
@@ -174,6 +179,7 @@ export function AppNavbar() {
             ) : (
               <Link
                 href="/login"
+                aria-label="Log in to your Dispatch account"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0A041A] text-white text-xs font-semibold rounded-full hover:bg-slate-800 transition-colors shadow-xs"
               >
                 <LogIn className="w-3.5 h-3.5" />
@@ -278,6 +284,7 @@ export function AppNavbar() {
             ) : (
               <Link
                 href="/login"
+                aria-label="Log in to your Dispatch account"
                 className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[#0A041A] text-white text-xs font-semibold transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5" />

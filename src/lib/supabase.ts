@@ -67,9 +67,11 @@ export async function fetchMailboxes(domain: string): Promise<MailboxRow[]> {
     return []
   }
 
+  // Explicit column list — this runs from the browser (anon key), so never select
+  // smtp_password here. That column is only ever read server-side in mailer.ts.
   const { data, error } = await supabase
     .from('mailboxes')
-    .select('*')
+    .select('id, domain, email, provider, warmup_stage, daily_limit, sent_today, health_score, status, created_at')
     .eq('domain', domain)
     .order('created_at', { ascending: true })
 

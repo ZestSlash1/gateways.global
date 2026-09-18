@@ -1,9 +1,10 @@
 'use client'
 
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
+import { useAnimatedNumber } from '@/lib/hooks/useAnimatedNumber'
 import { Card } from '@/components/ui/card'
 import {
   Rocket,
@@ -16,7 +17,18 @@ import {
   Clock,
   Radio,
   CheckCircle2,
+  Inbox,
   Sparkles,
+  Gauge,
+  FastForward,
+  Loader2,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Database,
+  WifiOff,
+  Mail,
+  Users,
 } from 'lucide-react'
 
 interface ActiveBlastBannerProps {
@@ -33,10 +45,43 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
       resumeCampaign,
       setBlastModalOpen,
       mailboxes,
+      rampDay,
+      totalRampDays,
+      totalWarmupCap,
+      warmupSentToday,
+      warmupRemainingToday,
+      dataSource,
+      loadRealData,
     } = useCampaignStore()
 
     const [emergencyHalted, setEmergencyHalted] = useState(false)
     const [confirmHalt, setConfirmHalt] = useState(false)
+
+    // Manual ramp override (skips waiting for the nightly cron to unlock the next day's cap)
+    const [rampAdvancing, setRampAdvancing] = useState(false)
+    const [rampAdvanceMessage, setRampAdvanceMessage] = useState<string | null>(null)
+
+    // Inline rate control panel
+    const [showRateControls, setShowRateControls] = useState(false)
+    const [applyingRate, setApplyingRate] = useState(false)
+    const [rateApplied, setRateApplied] = useState(false)
+    const [minDelay, setMinDelay] = useState(15)
+    const [maxDelay, setMaxDelay] = useState(45)
+    const [hourlyCap, setHourlyCap] = useState(180)
+    // Tracks which campaign id the sliders currently reflect, so they re-sync when the
+    // placeholder/mock campaign is replaced by the real one once loadRealData() resolves
+    // (rather than getting permanently stuck on whatever loaded first).
+    const [seededForCampaignId, setSeededForCampaignId] = useState<string | null>(null)
+
+    // Mailbox pool picker — add more sending mailboxes and divide the remaining queue across them
+    const [showMailboxPool, setShowMailboxPool] = useState(false)
+    const [selectedMailboxPool, setSelectedMailboxPool] = useState<string[]>([])
+    const [applyingMailboxPool, setApplyingMailboxPool] = useState(false)
+    const [mailboxPoolMessage, setMailboxPoolMessage] = useState<string | null>(null)
+    const [placementMetrics, setPlacementMetrics] = useState<{
+      displayString: string
+      overallPercentage: number | null
+    } | null>(null)
 
     // Resolve active running or paused campaign
     const activeCampaign = useMemo<Campaign | null>(() => {
@@ -82,18 +127,161 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
       resumeCampaign(activeCampaign.id)
     }
 
+    // Re-seed the rate sliders whenever the resolved campaign changes identity — this fires
+    // again when the initial mock placeholder is swapped for the real Supabase row (different id),
+    // so the sliders never get stuck showing a campaign that isn't actually on screen.
+    useEffect(() => {
+      if (activeCampaign && activeCampaign.id !== seededForCampaignId) {
+        setMinDelay(activeCampaign.throttling.minDelaySeconds)
+        setMaxDelay(activeCampaign.throttling.maxDelaySeconds)
+        setHourlyCap(activeCampaign.throttling.maxPerHour)
+        setSelectedMailboxPool(activeCampaign.throttling.selectedMailboxes || [])
+        setSeededForCampaignId(activeCampaign.id)
+      }
+    }, [activeCampaign, seededForCampaignId])
+
+    const handleAdvanceRamp = async () => {
+      setRampAdvancing(true)
+      setRampAdvanceMessage(null)
+      try {
+        const res = await fetch('/api/cron/warmup-advance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (res.ok && data.ok) {
+          setRampAdvanceMessage(
+            `Advanced ${data.mailboxesProcessed ?? 0} mailbox${data.mailboxesProcessed === 1 ? '' : 'es'} to the next ramp stage — no need to wait for the nightly cron.`
+          )
+          await loadRealData()
+        } else {
+          setRampAdvanceMessage(data.error || 'Ramp advance failed — check server logs.')
+        }
+      } catch {
+        setRampAdvanceMessage('Network error — could not reach the warmup engine.')
+      } finally {
+        setRampAdvancing(false)
+      }
+    }
+
+    const handleApplyRateSettings = async () => {
+      if (!activeCampaign) return
+      setApplyingRate(true)
+      setRateApplied(false)
+      try {
+        const res = await fetch('/api/campaigns/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'modify',
+            campaignId: activeCampaign.id,
+            domain: activeCampaign.domain,
+            throttling: {
+              minDelaySeconds: minDelay,
+              maxDelaySeconds: maxDelay,
+              maxPerHour: hourlyCap,
+            },
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (res.ok && data.ok) {
+          setRateApplied(true)
+          await loadRealData()
+          setTimeout(() => setRateApplied(false), 2500)
+        }
+      } finally {
+        setApplyingRate(false)
+      }
+    }
+
+    const toggleMailboxInPool = (email: string) => {
+      setSelectedMailboxPool((prev) =>
+        prev.includes(email) ? prev.filter((m) => m !== email) : [...prev, email]
+      )
+    }
+
+    const handleApplyMailboxPool = async () => {
+      if (!activeCampaign || selectedMailboxPool.length === 0) return
+      setApplyingMailboxPool(true)
+      setMailboxPoolMessage(null)
+      try {
+        const res = await fetch('/api/campaigns/mailbox-pool', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            campaignId: activeCampaign.id,
+            mailboxes: selectedMailboxPool,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (res.ok && data.ok) {
+          const breakdown = Object.entries(data.perMailbox || {})
+            .map(([mailbox, count]) => `${mailbox.split('@')[0]}: ${count}`)
+            .join(', ')
+          setMailboxPoolMessage(
+            data.reassigned > 0
+              ? `Divided ${data.reassigned.toLocaleString()} unsent recipients across ${selectedMailboxPool.length} mailboxes (${breakdown}). They'll send in parallel from here on.`
+              : `Pool updated — nothing left unsent to redistribute right now.`
+          )
+          await loadRealData()
+        } else {
+          setMailboxPoolMessage(data.error || 'Failed to update the mailbox pool.')
+        }
+      } catch {
+        setMailboxPoolMessage('Network error — could not reach the server.')
+      } finally {
+        setApplyingMailboxPool(false)
+      }
+    }
+
+    // Smoothly tween the send/delivered counters instead of jumping on every poll.
+    // Hooks must run unconditionally, so these use 0 as a harmless fallback in the
+    // standby branch below (where they're never rendered).
+    const animatedSentCount = useAnimatedNumber(activeCampaign?.sentCount ?? 0)
+    const animatedDeliveredCount = useAnimatedNumber(activeCampaign?.deliveredCount ?? 0)
+
+    // Poll faster than the page-level 15s refresh while a blast is actively running,
+    // so "Dispatched" visibly ticks up in near-real-time instead of updating in big jumps.
+    useEffect(() => {
+      if (activeCampaign?.status !== 'running') return
+      const interval = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          loadRealData()
+        }
+      }, 4000)
+      return () => clearInterval(interval)
+    }, [activeCampaign?.status, loadRealData])
+
+    // Fetch real inbox placement testing metrics (seed accounts probe results)
+    useEffect(() => {
+      if (!activeCampaign?.id) {
+        setPlacementMetrics(null)
+        return
+      }
+      fetch(`/api/campaigns/placement?campaign_id=${encodeURIComponent(activeCampaign.id)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.metrics) {
+            setPlacementMetrics(data.metrics)
+          }
+        })
+        .catch(() => {})
+    }, [activeCampaign?.id])
+
     // --- Standby State (No active or paused blast) ---
     if (!activeCampaign) {
-      const activeMailboxesCount = mailboxes.filter((m) => m.status === 'active').length || 12
+      const readyMailboxesCount = mailboxes.filter((m) => m.status === 'active').length
+      const connectedMailboxesCount = mailboxes.filter((m) => m.status !== 'paused').length
       return (
         <Card
           ref={ref}
-          className={`card-opaque relative overflow-hidden rounded-2xl p-5 border border-indigo-100 shadow-sm transition-all duration-300 ${className}`}
+          className={`card-opaque relative overflow-hidden rounded-2xl p-5 border border-[#3382F9]/15 shadow-sm transition-all duration-300 ${className}`}
         >
-          <div className="absolute top-0 right-0 w-80 h-full bg-gradient-to-l from-indigo-50/60 to-transparent pointer-events-none" />
+          <div className="absolute top-0 right-0 w-80 h-full bg-gradient-to-l from-[#3382F9]/[0.04] to-transparent pointer-events-none" />
           <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex items-start sm:items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-50 to-violet-100 border border-indigo-200/80 flex items-center justify-center shrink-0 text-indigo-600 shadow-xs">
+              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#0A041A] to-[#3382F9] border border-[#3382F9]/20 flex items-center justify-center shrink-0 text-white shadow-xs">
                 <Sparkles className="w-5 h-5" />
               </div>
               <div className="space-y-1">
@@ -107,7 +295,10 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">
-                  {activeMailboxesCount} mailboxes warmed & validated • SPF/DKIM/DMARC authenticated • Queue idle
+                  {connectedMailboxesCount} mailbox{connectedMailboxesCount === 1 ? '' : 'es'} connected
+                  {readyMailboxesCount < connectedMailboxesCount &&
+                    ` (${readyMailboxesCount} fully warmed)`}{' '}
+                  • Queue idle
                 </p>
               </div>
             </div>
@@ -115,7 +306,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
             <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto">
               <Link
                 href="/campaigns"
-                className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-indigo-600 px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors"
+                className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#3382F9] px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors"
               >
                 <span>View Campaigns</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
@@ -123,7 +314,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
               <button
                 type="button"
                 onClick={handleLaunchBlast}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-bold shadow-md shadow-indigo-500/25 hover:shadow-indigo-500/40 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-indigo-400/30"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#0A041A] to-[#3382F9] hover:from-[#1A1230] hover:to-[#2570e0] text-white text-xs font-bold shadow-md shadow-[#3382F9]/25 hover:shadow-[#3382F9]/40 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-[#3382F9]/30"
               >
                 <Rocket className="w-4 h-4 animate-pulse" />
                 <span>Launch Blast</span>
@@ -139,10 +330,20 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     const isHalted = emergencyHalted && !isRunning
     const totalLeads = Math.max(1, activeCampaign.totalLeads)
     const sentCount = activeCampaign.sentCount
-    const progressPercent = Math.min(100, Math.round((sentCount / totalLeads) * 1000) / 10)
+    // Progress bar/percent track the animated (tweening) count so they move in lockstep
+    // with the number as it counts up, instead of the bar snapping ahead of the digits.
+    const progressPercent = Math.min(100, Math.round((animatedSentCount / totalLeads) * 1000) / 10)
 
-    // Calculate approximate speed and ETA
-    const speedMsgsMin = 120
+    // Calculate approximate speed and ETA from the campaign's actual throttling config
+    // (jitter delay sets the per-mailbox pace; hourlyCap is a hard ceiling on top of it)
+    // Warming mailboxes still dispatch (just under a lower daily cap elsewhere) — only exclude ones paused outright
+    const activeMailboxCount = Math.max(1, mailboxes.filter((m) => m.status !== 'paused').length)
+    const avgDelaySeconds = Math.max(
+      1,
+      (activeCampaign.throttling.minDelaySeconds + activeCampaign.throttling.maxDelaySeconds) / 2
+    )
+    const perMailboxPerHour = Math.min(3600 / avgDelaySeconds, activeCampaign.throttling.maxPerHour)
+    const speedMsgsMin = Math.max(1, Math.round((perMailboxPerHour * activeMailboxCount) / 60))
     const remainingLeads = Math.max(0, activeCampaign.totalLeads - sentCount)
     const minutesLeft = Math.ceil(remainingLeads / speedMsgsMin)
     const etaString = !isRunning
@@ -177,7 +378,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
             isHalted
               ? 'bg-gradient-to-r from-rose-500 via-red-500 to-rose-600 animate-pulse'
               : isRunning
-              ? 'bg-gradient-to-r from-emerald-500 via-teal-400 to-indigo-500'
+              ? 'bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500'
               : 'bg-gradient-to-r from-amber-400 via-amber-500 to-orange-400'
           }`}
         />
@@ -228,6 +429,25 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-amber-50 text-amber-700 border border-amber-300 shadow-xs">
                       <Pause className="w-3 h-3 text-amber-600" />
                       PAUSED
+                    </span>
+                  )}
+
+                  {/* Data Source Indicator — tells the operator whether these numbers are real or demo data */}
+                  {dataSource === 'supabase' ? (
+                    <span
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-slate-100 text-slate-600 border border-slate-200"
+                      title="Metrics below are fetched live from Supabase"
+                    >
+                      <Database className="w-2.5 h-2.5" />
+                      LIVE DATA
+                    </span>
+                  ) : (
+                    <span
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-orange-50 text-orange-700 border border-orange-200"
+                      title="Supabase isn't connected — showing demo/placeholder data, not real telemetry"
+                    >
+                      <WifiOff className="w-2.5 h-2.5" />
+                      DEMO DATA
                     </span>
                   )}
                 </div>
@@ -300,7 +520,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
 
               <Link
                 href="/campaigns"
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-indigo-600 transition-colors px-2.5 py-1.5 rounded-xl hover:bg-slate-100 border border-transparent hover:border-slate-200"
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#3382F9] transition-colors px-2.5 py-1.5 rounded-xl hover:bg-slate-100 border border-transparent hover:border-slate-200"
               >
                 <span>Campaign Hub</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
@@ -332,8 +552,8 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-700">
                 Dispatched{' '}
-                <span className="font-mono font-bold text-slate-900">
-                  {sentCount.toLocaleString()}
+                <span className="font-mono font-bold text-slate-900 inline-block transition-transform duration-300 ease-out">
+                  {animatedSentCount.toLocaleString()}
                 </span>{' '}
                 of{' '}
                 <span className="font-mono font-bold text-slate-900">
@@ -352,7 +572,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                   isHalted
                     ? 'bg-rose-500'
                     : isRunning
-                    ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 shadow-sm shadow-emerald-500/30'
+                    ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 shadow-sm shadow-emerald-500/30'
                     : 'bg-gradient-to-r from-amber-400 to-orange-500'
                 }`}
                 style={{ width: `${Math.max(1, progressPercent)}%` }}
@@ -361,10 +581,10 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
           </div>
 
           {/* Bottom Telemetry Metrics Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-1 text-xs">
             {/* Speed */}
             <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
-              <Zap className="w-4 h-4 text-indigo-600 shrink-0" />
+              <Zap className="w-4 h-4 text-[#3382F9] shrink-0" />
               <div>
                 <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
                   Speed
@@ -388,19 +608,38 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
               </div>
             </div>
 
-            {/* Delivery Rate */}
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
+            {/* Delivered (accepted by recipient's mail server without a hard bounce) */}
+            <div
+              className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60"
+              title="Sent and accepted by recipient mail servers without an immediate hard bounce"
+            >
               <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
               <div>
                 <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
                   Delivered
                 </span>
-                <span className="font-mono font-bold text-slate-800">
-                  {activeCampaign.deliveredCount.toLocaleString()} (
+                <span className="font-mono font-bold text-slate-800 inline-block">
+                  {animatedDeliveredCount.toLocaleString()} (
                   {sentCount > 0
                     ? Math.round((activeCampaign.deliveredCount / sentCount) * 1000) / 10
                     : 100}
                   %)
+                </span>
+              </div>
+            </div>
+
+            {/* Inbox Placement (seed test) */}
+            <div
+              className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60"
+              title="Real inbox folder placement verified across active seed accounts (Gmail, Outlook, Yahoo)"
+            >
+              <Inbox className="w-4 h-4 text-indigo-600 shrink-0" />
+              <div>
+                <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
+                  Inbox Placement (seed test)
+                </span>
+                <span className="font-mono font-bold text-slate-800 inline-block truncate max-w-[140px]" title={placementMetrics?.displayString || 'Pending'}>
+                  {placementMetrics?.displayString || 'Pending'}
                 </span>
               </div>
             </div>
@@ -417,6 +656,235 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                 </span>
               </div>
             </div>
+          </div>
+
+          {/* Ramp & Rate Override */}
+          <div className="rounded-xl border border-slate-200/70 bg-slate-50/60 p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 flex-wrap text-xs">
+                <Gauge className="w-4 h-4 text-[#3382F9] shrink-0" />
+                <span className="font-semibold text-slate-700">
+                  Ramp Day{' '}
+                  <span className="font-mono font-bold text-slate-900">{rampDay}</span> of{' '}
+                  <span className="font-mono font-bold text-slate-900">{totalRampDays}</span>
+                </span>
+                <span className="text-slate-300">•</span>
+                <span className="font-mono text-slate-500">
+                  {warmupSentToday.toLocaleString()} / {totalWarmupCap.toLocaleString()} today&apos;s cap used
+                  {' '}({warmupRemainingToday.toLocaleString()} left)
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleAdvanceRamp}
+                  disabled={rampAdvancing}
+                  title="Skip waiting for the nightly cron — immediately recalculate and unlock the next ramp stage's sending cap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {rampAdvancing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FastForward className="w-3.5 h-3.5 text-[#3382F9]" />
+                  )}
+                  <span>{rampAdvancing ? 'Advancing…' : 'Skip Hold — Advance Ramp Now'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowRateControls((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <span>Adjust Rate</span>
+                  {showRateControls ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowMailboxPool((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Mailboxes</span>
+                  {showMailboxPool ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {rampAdvanceMessage && (
+              <p className="text-[11px] text-slate-500 leading-snug">{rampAdvanceMessage}</p>
+            )}
+
+            {showRateControls && (
+              <div className="pt-2 border-t border-slate-200/70 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Delay Jitter */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 font-semibold">
+                      <span>Delay Between Sends</span>
+                      <span className="font-mono text-[#3382F9]">
+                        {minDelay}s – {maxDelay}s
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={5}
+                        max={120}
+                        step={1}
+                        value={minDelay}
+                        onChange={(e) => {
+                          const val = Number(e.target.value)
+                          setMinDelay(val)
+                          setMaxDelay((prev) => Math.max(val + 5, prev))
+                        }}
+                        className="w-full accent-[#3382F9] cursor-pointer"
+                      />
+                      <input
+                        type="range"
+                        min={10}
+                        max={180}
+                        step={1}
+                        value={maxDelay}
+                        onChange={(e) => {
+                          const val = Number(e.target.value)
+                          setMaxDelay(val)
+                          setMinDelay((prev) => Math.min(val - 5, prev))
+                        }}
+                        className="w-full accent-[#3382F9] cursor-pointer"
+                      />
+                    </div>
+                    <div className="flex justify-between text-[10px] text-slate-400">
+                      <span>Faster (spikier)</span>
+                      <span>Slower (safer)</span>
+                    </div>
+                  </div>
+
+                  {/* Hourly Cap */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 font-semibold">
+                      <span>Hourly Cap (per mailbox)</span>
+                      <span className="font-mono text-[#F79009]">{hourlyCap}/hr</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={20}
+                      max={350}
+                      step={10}
+                      value={hourlyCap}
+                      onChange={(e) => setHourlyCap(Number(e.target.value))}
+                      className="w-full accent-[#F79009] cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[10px] text-slate-400">
+                      <span>20/hr (Safe)</span>
+                      <span>350/hr (Aggressive)</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[11px] text-slate-400">
+                    Applies to this campaign&apos;s live dispatch queue immediately — not just the next launch.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleApplyRateSettings}
+                    disabled={applyingRate}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-60 shrink-0"
+                  >
+                    {applyingRate ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : rateApplied ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-[#3382F9]" />
+                    )}
+                    <span>
+                      {applyingRate ? 'Applying…' : rateApplied ? 'Applied to Live Blast' : 'Apply to Live Blast'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showMailboxPool && (
+              <div className="pt-2 border-t border-slate-200/70 space-y-3">
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Tick any mailboxes to add to this campaign&apos;s sending pool. Every recipient still
+                  waiting to be sent gets divided evenly across whichever mailboxes are checked below,
+                  and each one sends in parallel with its own warmup cap — more mailboxes means the
+                  remaining queue drains faster without overloading any single inbox.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {mailboxes.map((mb) => {
+                    const checked = selectedMailboxPool.includes(mb.email)
+                    const isPaused = mb.status === 'paused'
+                    return (
+                      <label
+                        key={mb.id}
+                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-xs transition-colors ${
+                          isPaused
+                            ? 'border-slate-200 bg-slate-100/50 text-slate-400 cursor-not-allowed'
+                            : checked
+                            ? 'border-[#3382F9]/40 bg-[#3382F9]/5 cursor-pointer'
+                            : 'border-slate-200 bg-white hover:border-slate-300 cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isPaused}
+                          onChange={() => toggleMailboxInPool(mb.email)}
+                          className="accent-[#3382F9] cursor-pointer disabled:cursor-not-allowed"
+                        />
+                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-slate-800 truncate">{mb.email}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {mb.status} • {mb.dailyLimit.toLocaleString()}/day cap
+                          </div>
+                        </div>
+                      </label>
+                    )
+                  })}
+                </div>
+
+                {mailboxPoolMessage && (
+                  <p className="text-[11px] text-slate-500 leading-snug">{mailboxPoolMessage}</p>
+                )}
+
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[11px] text-slate-400">
+                    {selectedMailboxPool.length === 0
+                      ? 'Select at least one mailbox.'
+                      : `${selectedMailboxPool.length} mailbox${selectedMailboxPool.length === 1 ? '' : 'es'} selected.`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleApplyMailboxPool}
+                    disabled={applyingMailboxPool || selectedMailboxPool.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-60 shrink-0"
+                  >
+                    {applyingMailboxPool ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Users className="w-3.5 h-3.5 text-[#3382F9]" />
+                    )}
+                    <span>{applyingMailboxPool ? 'Dividing…' : 'Divide Queue Across These Mailboxes'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </Card>

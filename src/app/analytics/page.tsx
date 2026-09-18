@@ -725,7 +725,7 @@ export default function AnalyticsPage() {
                   <div className="text-right">
                     <span className="font-mono font-bold text-slate-900">{item.share}% share</span>
                     <span className="text-[10px] font-mono text-emerald-600 font-semibold block">
-                      {item.deliverability} inboxed
+                      {item.deliverability} delivered
                     </span>
                   </div>
                 </div>

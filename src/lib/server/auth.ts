@@ -5,12 +5,23 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import { Role, SessionUser } from '@/lib/contracts'
 import { getSupabaseConfig, SupabaseServerConfig } from '@/lib/server/secrets'
 
-// ============================================================================
-// 1. Cookie Configuration & Constants
-// ============================================================================
+import {
+  AUTH_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  parseRole,
+  decodeJwtPayload,
+  extractTokenFromRequest,
+  extractRoleFromRequest,
+} from '@/lib/auth-token'
 
-export const AUTH_COOKIE_NAME = 'sb-access-token'
-export const REFRESH_COOKIE_NAME = 'sb-refresh-token'
+export {
+  AUTH_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  parseRole,
+  decodeJwtPayload,
+  extractTokenFromRequest,
+  extractRoleFromRequest,
+}
 
 export interface CookieOptions {
   httpOnly: boolean
@@ -59,19 +70,6 @@ export function hasRolePermission(userRole: Role, requiredRole: Role): boolean {
   return userRank >= requiredRank
 }
 
-/**
- * Normalizes an arbitrary role string to a valid Role type ('admin' | 'operator' | 'viewer').
- * Defaults to 'viewer' if unrecognized.
- */
-export function parseRole(roleVal: unknown): Role {
-  if (typeof roleVal === 'string') {
-    const normalized = roleVal.toLowerCase().trim()
-    if (normalized === 'admin') return 'admin'
-    if (normalized === 'operator') return 'operator'
-    if (normalized === 'viewer') return 'viewer'
-  }
-  return 'viewer'
-}
 
 // ============================================================================
 // 3. Supabase Client & Config Helpers
@@ -177,83 +175,6 @@ export function clearAuthCookies(res: NextResponse): void {
   })
 }
 
-/**
- * Helper to parse a cookie header string into key-value pairs.
- */
-function parseCookieHeader(cookieHeader: string | null): Record<string, string> {
-  if (!cookieHeader) return {}
-  const cookies: Record<string, string> = {}
-  const items = cookieHeader.split(';')
-  for (const item of items) {
-    const idx = item.indexOf('=')
-    if (idx !== -1) {
-      const key = item.slice(0, idx).trim()
-      const val = item.slice(idx + 1).trim()
-      cookies[key] = decodeURIComponent(val)
-    }
-  }
-  return cookies
-}
-
-/**
- * Extracts the raw JWT access token from request cookies or Authorization header.
- */
-export function extractTokenFromRequest(req: Request | NextRequest): string | null {
-  // 1. Check Authorization header: Bearer <token>
-  const authHeader = req.headers.get('authorization')
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    const token = authHeader.slice(7).trim()
-    if (token) return token
-  }
-
-  // 2. Check NextRequest cookies object if available
-  if ('cookies' in req && typeof (req as NextRequest).cookies?.get === 'function') {
-    const nextCookie = (req as NextRequest).cookies.get(AUTH_COOKIE_NAME)?.value
-    if (nextCookie) return nextCookie
-
-    // Also check standard Supabase auth cookie or chunked cookies
-    const allCookies = (req as NextRequest).cookies.getAll()
-    for (const cookie of allCookies) {
-      if (cookie.name === 'supabase-auth-token' && cookie.value) {
-        return cookie.value
-      }
-      if (cookie.name.startsWith('sb-') && cookie.name.includes('-auth-token') && cookie.value) {
-        try {
-          const parsed = JSON.parse(cookie.value)
-          if (Array.isArray(parsed) && parsed[0]) return parsed[0]
-          if (parsed.access_token) return parsed.access_token
-        } catch {
-          return cookie.value
-        }
-      }
-    }
-  }
-
-  // 3. Fall back to parsing the raw Cookie header
-  const rawCookieHeader = req.headers.get('cookie')
-  if (rawCookieHeader) {
-    const parsed = parseCookieHeader(rawCookieHeader)
-    if (parsed[AUTH_COOKIE_NAME]) {
-      return parsed[AUTH_COOKIE_NAME]
-    }
-    if (parsed['supabase-auth-token']) {
-      return parsed['supabase-auth-token']
-    }
-    for (const [name, val] of Object.entries(parsed)) {
-      if (name.startsWith('sb-') && name.includes('-auth-token') && val) {
-        try {
-          const jsonVal = JSON.parse(val)
-          if (Array.isArray(jsonVal) && jsonVal[0]) return jsonVal[0]
-          if (jsonVal.access_token) return jsonVal.access_token
-        } catch {
-          return val
-        }
-      }
-    }
-  }
-
-  return null
-}
 
 // ============================================================================
 // 5. Session User & RBAC Guard

@@ -273,3 +273,39 @@ export function getSmtpAccounts(): Record<string, string> {
   }
   return {}
 }
+
+// ============================================================================
+// 6. Seed Account Credentials for Inbox Placement Testing
+// ============================================================================
+
+/**
+ * Retrieves configured seed mailbox IMAP credentials from SEED_CREDENTIALS
+ * (JSON object mapping credential_ref or email to password).
+ */
+export function getSeedCredentials(): Record<string, string> {
+  const raw = process.env.SEED_CREDENTIALS?.trim()
+  if (!raw) return {}
+
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>
+    }
+  } catch (err) {
+    console.error('[secrets] Failed to parse SEED_CREDENTIALS as JSON:', err)
+  }
+  return {}
+}
+
+/**
+ * Resolves password for a specific seed account credential_ref:
+ * 1. Checks SEED_CREDENTIALS JSON map
+ * 2. Checks process.env[credential_ref] directly
+ */
+export function getSeedCredential(credentialRef: string): string | null {
+  if (!credentialRef) return null
+  const map = getSeedCredentials()
+  if (map[credentialRef]) return map[credentialRef]
+  if (process.env[credentialRef]) return process.env[credentialRef]!.trim()
+  return null
+}

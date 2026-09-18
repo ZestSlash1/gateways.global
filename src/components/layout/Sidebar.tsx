@@ -108,6 +108,10 @@ export function SidebarContent({ onNavigate }: SidebarContentProps = {}) {
     },
   ]
 
+  if (currentUser?.role === 'viewer' || pathname.startsWith('/visitor')) {
+    return null
+  }
+
   return (
     <div className="flex flex-col justify-between h-full">
       <div className="flex flex-col gap-5">
@@ -279,6 +283,7 @@ export function SidebarContent({ onNavigate }: SidebarContentProps = {}) {
           <Link
             href="/login"
             onClick={() => onNavigate?.()}
+            aria-label="Log in to your Dispatch account"
             className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl bg-[#0A041A] text-white text-xs font-semibold hover:bg-slate-800 transition-colors"
           >
             <LogIn className="w-3.5 h-3.5" />
@@ -329,6 +334,11 @@ export function MobileDrawer({
 }
 
 export function Sidebar() {
+  const pathname = usePathname()
+  if (pathname.startsWith('/visitor')) {
+    return null
+  }
+
   return (
     <aside className="hidden lg:block fixed left-0 top-0 bottom-0 z-30 w-[240px]">
       <LiquidGlassWrapper

@@ -114,15 +114,15 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
     return (
       <div ref={ref} className={`space-y-6 ${className}`} data-testid="first-run-checklist">
         {/* Onboarding Hero Banner */}
-        <Card className="card-opaque glass relative overflow-hidden rounded-3xl p-6 sm:p-8 border border-indigo-200/80 shadow-sm bg-gradient-to-br from-indigo-50/70 via-white to-violet-50/50">
+        <Card className="card-opaque glass relative overflow-hidden rounded-3xl p-6 sm:p-8 border border-[#3382F9]/20 shadow-sm bg-gradient-to-br from-[#3382F9]/[0.06] via-white to-white">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
               <div className="flex items-center gap-2 flex-wrap">
                 <Badge
                   variant="outline"
-                  className="bg-indigo-100/90 text-indigo-800 border-indigo-300 font-semibold px-2.5 py-0.5 text-xs flex items-center gap-1.5"
+                  className="bg-[#3382F9]/10 text-[#0A041A] border-[#3382F9]/30 font-semibold px-2.5 py-0.5 text-xs flex items-center gap-1.5"
                 >
-                  <Sparkles className="w-3 h-3 text-indigo-600" />
+                  <Sparkles className="w-3 h-3 text-[#3382F9]" />
                   First-Run Onboarding
                 </Badge>
                 {firstRunPreviewMode && (
@@ -136,7 +136,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
               </div>
 
               <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-                Set up sending for <span className="text-indigo-600 font-mono">{activeDomain}</span>
+                Set up sending for <span className="text-[#3382F9] font-mono">{activeDomain}</span>
               </h2>
 
               <p className="text-sm text-slate-600 leading-relaxed">
@@ -146,7 +146,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
             </div>
 
             {/* Progress Radial / Bar Card */}
-            <div className="flex flex-col items-start md:items-end justify-center bg-white/80 p-4 sm:p-5 rounded-2xl border border-indigo-100 shadow-2xs shrink-0 min-w-[200px]">
+            <div className="flex flex-col items-start md:items-end justify-center bg-white/80 p-4 sm:p-5 rounded-2xl border border-[#3382F9]/15 shadow-2xs shrink-0 min-w-[200px]">
               <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                 Setup Progress
               </div>
@@ -159,7 +159,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
 
               <div className="w-full bg-slate-100 h-2.5 rounded-full mt-3 overflow-hidden border border-slate-200/60">
                 <div
-                  className="bg-gradient-to-r from-indigo-500 to-violet-600 h-full rounded-full transition-all duration-500"
+                  className="bg-gradient-to-r from-[#0A041A] to-[#3382F9] h-full rounded-full transition-all duration-500"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>

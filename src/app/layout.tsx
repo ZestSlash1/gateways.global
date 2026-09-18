@@ -1,18 +1,33 @@
-import type { Metadata } from 'next'
-import { Inter } from 'next/font/google'
+import type { Metadata, Viewport } from 'next'
+import { Geist, Geist_Mono } from 'next/font/google'
 import './globals.css'
 import { BgBlobs } from '@/components/layout/BgBlobs'
 import { AppNavbar } from '@/components/layout/AppNavbar'
 import { LaunchSequence } from '@/components/settings/LaunchSequence'
 
-const inter = Inter({
+const geistSans = Geist({
   subsets: ['latin'],
   variable: '--font-sans',
+})
+
+const geistMono = Geist_Mono({
+  subsets: ['latin'],
+  variable: '--font-geist-mono',
 })
 
 export const metadata: Metadata = {
   title: 'Dispatch — Enterprise Bulk Email Marketing & High Deliverability SaaS',
   description: 'AI-powered bulk email sending, inbound callback direct-response telemetry, and deliverability orchestration.',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    title: 'Dispatch',
+    statusBarStyle: 'black-translucent',
+  },
+}
+
+export const viewport: Viewport = {
+  themeColor: '#0A041A',
 }
 
 export default function RootLayout({
@@ -21,7 +36,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${inter.variable} font-sans antialiased h-full`}>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased h-full`}>
       <body className="min-h-full bg-[#F6F8FC] text-slate-900 relative flex flex-col">
         {/* GSAP-animated drifting atmospheric gradient blobs */}
         <BgBlobs />

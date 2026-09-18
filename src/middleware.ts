@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { extractRoleFromRequest } from '@/lib/auth-token'
 
 /**
  * Next.js Edge / Perimeter Authentication & Routing Middleware.
@@ -6,6 +7,22 @@ import { NextRequest, NextResponse } from 'next/server'
  * Enforces explicit access control allowlists and guards protected dashboard pages
  * and private API endpoints before route rendering or handler execution.
  */
+
+// Routes a 'viewer' role may access. Everything else redirects to /visitor.
+const VIEWER_ALLOWED_PATHS = new Set(['/visitor'])
+const VIEWER_ALLOWED_PREFIXES = ['/visitor/', '/api/visitor/']
+
+function isViewerAllowed(pathname: string): boolean {
+  if (VIEWER_ALLOWED_PATHS.has(pathname)) {
+    return true
+  }
+  for (const prefix of VIEWER_ALLOWED_PREFIXES) {
+    if (pathname.startsWith(prefix)) {
+      return true
+    }
+  }
+  return false
+}
 
 // Explicit allowlist paths and prefixes
 const ALLOWED_EXACT_PATHS = new Set([
@@ -17,6 +34,9 @@ const ALLOWED_EXACT_PATHS = new Set([
   '/api/track/open',
   '/api/track/click',
   '/favicon.ico',
+  '/manifest.webmanifest',
+  '/icon.png',
+  '/apple-icon.png',
 ])
 
 const ALLOWED_PREFIXES = [
@@ -134,6 +154,26 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl)
   }
 
+  // 3. Enforce role-based route gating
+  const role = extractRoleFromRequest(request)
+
+  if (role === 'viewer') {
+    if (!isViewerAllowed(pathname)) {
+      if (pathname.startsWith('/api/')) {
+        return NextResponse.json(
+          {
+            error: 'Forbidden: Insufficient role permissions',
+            code: 'FORBIDDEN',
+            requiredRole: 'operator',
+          },
+          { status: 403 }
+        )
+      }
+      return NextResponse.redirect(new URL('/visitor', request.url))
+    }
+  }
+
+  // admin and operator are unaffected — full access as today
   return NextResponse.next()
 }
 

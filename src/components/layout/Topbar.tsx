@@ -43,7 +43,7 @@ export function Topbar() {
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl glass-pill shrink-0">
               <Globe className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
               <span className="text-xs font-semibold text-slate-800 truncate">{domain}</span>
-              <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">US-EAST</span>
+              <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">US-EAST</span>
             </div>
 
             {/* Ramp Stage */}

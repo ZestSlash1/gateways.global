@@ -241,14 +241,26 @@ describe('Agent D: Auth & RBAC Architecture', () => {
       }
     })
 
-    it('allows authenticated requests through when cookie is provided', () => {
+    function createMockJwt(role: string): string {
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
+      const payload = Buffer.from(
+        JSON.stringify({
+          sub: 'test-user-id',
+          email: `${role}@gateways.global`,
+          app_metadata: { role },
+        })
+      ).toString('base64url')
+      return `${header}.${payload}.mock-sig`
+    }
+
+    it('allows authenticated admin requests through when cookie is provided', () => {
       const prevEnv = process.env.NODE_ENV
       try {
         ;(process.env as any).NODE_ENV = 'production'
 
         const req = new NextRequest('http://localhost:3000/campaigns', {
           headers: {
-            cookie: 'sb-access-token=valid-jwt-token',
+            cookie: `sb-access-token=${createMockJwt('admin')}`,
           },
         })
         const res = middleware(req)
@@ -258,14 +270,14 @@ describe('Agent D: Auth & RBAC Architecture', () => {
       }
     })
 
-    it('allows authenticated requests through when Authorization Bearer header is provided', () => {
+    it('allows authenticated operator requests through when Authorization Bearer header is provided', () => {
       const prevEnv = process.env.NODE_ENV
       try {
         ;(process.env as any).NODE_ENV = 'production'
 
         const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
           headers: {
-            authorization: 'Bearer valid-jwt-token',
+            authorization: `Bearer ${createMockJwt('operator')}`,
           },
         })
         const res = middleware(req)
@@ -274,5 +286,69 @@ describe('Agent D: Auth & RBAC Architecture', () => {
         ;(process.env as any).NODE_ENV = prevEnv
       }
     })
+
+    it('redirects viewer role hitting protected page to /visitor', () => {
+      const prevEnv = process.env.NODE_ENV
+      try {
+        ;(process.env as any).NODE_ENV = 'production'
+
+        const req = new NextRequest('http://localhost:3000/campaigns', {
+          headers: {
+            cookie: `sb-access-token=${createMockJwt('viewer')}`,
+          },
+        })
+        const res = middleware(req)
+        assert.strictEqual(res.status, 307)
+        const location = res.headers.get('location')
+        assert.ok(location)
+        assert.ok(location.endsWith('/visitor'))
+      } finally {
+        ;(process.env as any).NODE_ENV = prevEnv
+      }
+    })
+
+    it('returns 403 Forbidden for viewer role hitting protected API routes', async () => {
+      const prevEnv = process.env.NODE_ENV
+      try {
+        ;(process.env as any).NODE_ENV = 'production'
+
+        const req = new NextRequest('http://localhost:3000/api/campaigns/blast', {
+          headers: {
+            authorization: `Bearer ${createMockJwt('viewer')}`,
+          },
+        })
+        const res = middleware(req)
+        assert.strictEqual(res.status, 403)
+        const body = await res.json()
+        assert.strictEqual(body.code, 'FORBIDDEN')
+        assert.strictEqual(body.requiredRole, 'operator')
+      } finally {
+        ;(process.env as any).NODE_ENV = prevEnv
+      }
+    })
+
+    it('allows viewer role to access /visitor and /api/visitor/ routes', () => {
+      const prevEnv = process.env.NODE_ENV
+      try {
+        ;(process.env as any).NODE_ENV = 'production'
+
+        const reqPage = new NextRequest('http://localhost:3000/visitor', {
+          headers: {
+            cookie: `sb-access-token=${createMockJwt('viewer')}`,
+          },
+        })
+        assert.strictEqual(middleware(reqPage).status, 200)
+
+        const reqApi = new NextRequest('http://localhost:3000/api/visitor/campaigns', {
+          headers: {
+            authorization: `Bearer ${createMockJwt('viewer')}`,
+          },
+        })
+        assert.strictEqual(middleware(reqApi).status, 200)
+      } finally {
+        ;(process.env as any).NODE_ENV = prevEnv
+      }
+    })
   })
 })
+
