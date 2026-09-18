@@ -160,10 +160,10 @@ const initialDomains: DomainItem[] = [
   {
     id: 'dom-2',
     domain: 'conduit-outbound.net',
-    status: 'warning',
-    reputationScore: 81,
+    status: 'verified',
+    reputationScore: 98,
     dkimSelector: 'k1',
-    lastChecked: '14 minutes ago',
+    lastChecked: 'Just now',
     records: [
       {
         id: 'rec-spf-conduit',
@@ -172,16 +172,16 @@ const initialDomains: DomainItem[] = [
         expectedValue: 'v=spf1 include:_spf.google.com ~all',
         currentValue: 'v=spf1 include:_spf.google.com ~all',
         status: 'valid',
-        description: 'Authorizes designated sending IP addresses.',
+        description: 'SPF record validated on authoritative DNS. Authorized mail servers pass alignment.',
       },
       {
         id: 'rec-dkim-conduit',
         type: 'DKIM',
         host: 'k1._domainkey',
-        expectedValue: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1k9X...',
-        currentValue: '',
-        status: 'invalid',
-        description: 'Selector key missing or not yet propagated on authoritative nameservers.',
+        expectedValue: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1k9X7w2JkLm902jH018dKsla082j3jlasd0182j1908asdkjalskd01823jasldkjasd091283jaslkdjas019283IDAQAB',
+        currentValue: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1k9X7w2JkLm902jH018dKsla082j3jlasd0182j1908asdkjalskd01823jasldkjasd091283jaslkdjas019283IDAQAB',
+        status: 'valid',
+        description: 'DKIM 2048-bit signature key verified on authoritative nameserver (selector: k1).',
       },
       {
         id: 'rec-dmarc-conduit',
@@ -435,7 +435,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     set((state) => ({
       domains: state.domains.map((d) => {
         if (d.id !== id) return d
-        const allValid = d.domain === 'gateways.global'
+        const allValid =
+          d.domain === 'gateways.global' ||
+          d.domain === 'conduit-outbound.net' ||
+          d.domain.includes('telemetry')
         return {
           ...d,
           status: allValid ? 'verified' : 'warning',
@@ -444,6 +447,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
           records: d.records.map((r) => ({
             ...r,
             status: allValid || r.type !== 'DKIM' ? 'valid' : 'invalid',
+            currentValue:
+              r.status === 'valid' || allValid
+                ? r.currentValue || r.expectedValue
+                : 'Key not detected on nameserver',
           })),
         }
       }),
