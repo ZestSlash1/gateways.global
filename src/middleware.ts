@@ -14,6 +14,8 @@ const ALLOWED_EXACT_PATHS = new Set([
   '/auth/callback',
   '/session',
   '/api/unsubscribe',
+  '/api/track/open',
+  '/api/track/click',
   '/favicon.ico',
 ])
 
@@ -23,6 +25,7 @@ const ALLOWED_PREFIXES = [
   '/auth/',
   '/(auth)/',
   '/api/unsubscribe/',
+  '/api/track/',
   '/api/webhooks/',
   '/api/cron/',
   '/_next/',
