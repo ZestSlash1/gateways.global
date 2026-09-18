@@ -27,7 +27,7 @@ export function WarmupThrottleTab() {
     saveWarmupSettings,
   } = useSettingsStore()
 
-  const { domain, rampDay } = useCampaignStore()
+  const { domain, campaigns } = useCampaignStore()
 
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -39,13 +39,6 @@ export function WarmupThrottleTab() {
     loadWarmupSettings(domain || 'gateways.global')
   }, [domain, loadWarmupSettings])
 
-  // Sync with campaign store active ramp day if available
-  useEffect(() => {
-    if (rampDay && rampDay !== warmupSettings.currentRampDay) {
-      updateWarmupSettings({ currentRampDay: rampDay })
-    }
-  }, [rampDay, warmupSettings.currentRampDay, updateWarmupSettings])
-
   // Calculate throughput
   const avgDelay = Math.max(1, (warmupSettings.minDelaySeconds + warmupSettings.maxDelaySeconds) / 2)
   const estimatedPerHour = Math.round((3600 / avgDelay) * Math.max(1, activeRelayCount))
@@ -53,6 +46,30 @@ export function WarmupThrottleTab() {
   const handleSave = async () => {
     setSaving(true)
     const success = await saveWarmupSettings(domain || 'gateways.global', warmupSettings)
+
+    // Propagate updated throttling rules to all running campaigns in real time
+    const runningCamps = campaigns.filter((c) => c.status === 'running')
+    for (const c of runningCamps) {
+      try {
+        await fetch('/api/campaigns/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'modify',
+            campaignId: c.id,
+            domain: c.domain,
+            throttling: {
+              minDelaySeconds: warmupSettings.minDelaySeconds,
+              maxDelaySeconds: warmupSettings.maxDelaySeconds,
+              maxPerHour: warmupSettings.hourlyCap,
+            },
+          }),
+        })
+      } catch (err) {
+        console.warn('Non-blocking sync error for campaign:', c.id, err)
+      }
+    }
+
     setSaving(false)
     if (success) {
       setSaved(true)
@@ -180,7 +197,23 @@ export function WarmupThrottleTab() {
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-slate-700 font-semibold">
               <span>Minimum Seconds Delay:</span>
-              <span className="font-mono text-slate-900">{warmupSettings.minDelaySeconds} seconds</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={5}
+                  max={120}
+                  value={warmupSettings.minDelaySeconds}
+                  onChange={(e) => {
+                    const val = Number(e.target.value)
+                    updateWarmupSettings({
+                      minDelaySeconds: val,
+                      maxDelaySeconds: Math.max(val + 5, warmupSettings.maxDelaySeconds),
+                    })
+                  }}
+                  className="w-16 px-2 py-0.5 text-xs font-mono font-bold text-slate-900 border border-slate-200 rounded-md text-right focus:outline-none focus:ring-1 focus:ring-[#3382F9]"
+                />
+                <span className="text-[11px] text-slate-400">sec</span>
+              </div>
             </div>
             <input
               type="range"
@@ -208,7 +241,23 @@ export function WarmupThrottleTab() {
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-slate-700 font-semibold">
               <span>Maximum Seconds Delay:</span>
-              <span className="font-mono text-slate-900">{warmupSettings.maxDelaySeconds} seconds</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={10}
+                  max={180}
+                  value={warmupSettings.maxDelaySeconds}
+                  onChange={(e) => {
+                    const val = Number(e.target.value)
+                    updateWarmupSettings({
+                      maxDelaySeconds: val,
+                      minDelaySeconds: Math.min(val - 5, warmupSettings.minDelaySeconds),
+                    })
+                  }}
+                  className="w-16 px-2 py-0.5 text-xs font-mono font-bold text-slate-900 border border-slate-200 rounded-md text-right focus:outline-none focus:ring-1 focus:ring-[#3382F9]"
+                />
+                <span className="text-[11px] text-slate-400">sec</span>
+              </div>
             </div>
             <input
               type="range"
@@ -245,9 +294,18 @@ export function WarmupThrottleTab() {
                 Hourly Speed Cap (Per Mailbox)
               </h3>
             </div>
-            <span className="font-mono text-xs font-bold text-slate-800">
-              {warmupSettings.hourlyCap} sends/hr
-            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={20}
+                max={500}
+                step={10}
+                value={warmupSettings.hourlyCap}
+                onChange={(e) => updateWarmupSettings({ hourlyCap: Number(e.target.value) })}
+                className="w-20 px-2 py-0.5 text-xs font-mono font-bold text-slate-900 border border-slate-200 rounded-md text-right focus:outline-none focus:ring-1 focus:ring-[#F79009]"
+              />
+              <span className="text-[11px] text-slate-400 font-semibold">sends/hr</span>
+            </div>
           </div>
           <p className="text-xs text-slate-500">
             Hard cap on dispatches per individual inbox per rolling 60-minute window.
@@ -278,9 +336,17 @@ export function WarmupThrottleTab() {
                 Bounce Circuit Break Threshold
               </h3>
             </div>
-            <span className="font-mono text-xs font-bold text-rose-600">
-              {warmupSettings.maxBouncesBeforeBreak} bounces
-            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={2}
+                max={20}
+                value={warmupSettings.maxBouncesBeforeBreak}
+                onChange={(e) => updateWarmupSettings({ maxBouncesBeforeBreak: Number(e.target.value) })}
+                className="w-16 px-2 py-0.5 text-xs font-mono font-bold text-rose-600 border border-slate-200 rounded-md text-right focus:outline-none focus:ring-1 focus:ring-rose-500"
+              />
+              <span className="text-[11px] text-slate-400 font-semibold">bounces</span>
+            </div>
           </div>
           <p className="text-xs text-slate-500">
             Automatically pauses the blast engine if this many hard bounces occur consecutively.
@@ -417,10 +483,19 @@ export function WarmupThrottleTab() {
             <span className="text-slate-600 font-semibold">
               Current Ramp Schedule Day:
             </span>
-            <span className="font-mono font-bold text-[#3382F9]">
-              Day {warmupSettings.currentRampDay} of {warmupSettings.dailyRampSteps} (
-              {rampDays[warmupSettings.currentRampDay - 1]?.quota || 100} msgs/mailbox max)
-            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={warmupSettings.dailyRampSteps}
+                value={warmupSettings.currentRampDay}
+                onChange={(e) => updateWarmupSettings({ currentRampDay: Math.min(warmupSettings.dailyRampSteps, Math.max(1, Number(e.target.value))) })}
+                className="w-16 px-2 py-0.5 text-xs font-mono font-bold text-[#3382F9] border border-slate-200 rounded-md text-right focus:outline-none focus:ring-1 focus:ring-[#3382F9]"
+              />
+              <span className="text-[11px] font-mono text-slate-500">
+                of {warmupSettings.dailyRampSteps} ({rampDays[warmupSettings.currentRampDay - 1]?.quota || 100} msgs/box max)
+              </span>
+            </div>
           </div>
 
           <input

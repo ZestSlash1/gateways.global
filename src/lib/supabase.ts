@@ -450,6 +450,166 @@ export async function updateCampaignStatus(
   }
 }
 
+export interface BlastQueueRow {
+  id: string
+  campaign_id: string | null
+  recipient_email: string
+  recipient_data: Record<string, any>
+  status: string
+  assigned_mailbox?: string
+  created_at: string
+  sent_at?: string | null
+  error_message?: string | null
+}
+
+export async function fetchBlastQueueRows(options?: {
+  campaignId?: string
+  status?: string
+  search?: string
+  limit?: number
+}): Promise<BlastQueueRow[]> {
+  const limit = options?.limit || 100
+  if (!supabase) return []
+  try {
+    let query = supabase
+      .from('blast_queue')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limit)
+
+    if (options?.campaignId && isValidUuid(options.campaignId)) {
+      query = query.eq('campaign_id', options.campaignId)
+    }
+    if (options?.status && options.status !== 'all') {
+      query = query.eq('status', options.status)
+    }
+    if (options?.search) {
+      query = query.ilike('recipient_email', `%${options.search.trim()}%`)
+    }
+
+    const { data, error } = await query
+    if (error) {
+      console.error('Error fetching blast_queue rows:', error)
+      return []
+    }
+    return (data || []) as BlastQueueRow[]
+  } catch (err) {
+    console.error('Exception fetching blast_queue rows:', err)
+    return []
+  }
+}
+
+export async function recordOpenTracking(campaignId?: string, recipientEmail?: string): Promise<boolean> {
+  if (!supabase) return true
+  try {
+    if (recipientEmail) {
+      const email = recipientEmail.trim().toLowerCase()
+      let q = supabase
+        .from('blast_queue')
+        .update({ status: 'opened' })
+        .eq('recipient_email', email)
+      if (campaignId && isValidUuid(campaignId)) {
+        q = q.eq('campaign_id', campaignId)
+      }
+      await q
+    }
+
+    if (campaignId && isValidUuid(campaignId)) {
+      const { data: camp } = await supabase
+        .from('campaigns')
+        .select('opened_count, domain')
+        .eq('id', campaignId)
+        .single()
+      if (camp) {
+        await supabase
+          .from('campaigns')
+          .update({
+            opened_count: (camp.opened_count || 0) + 1,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', campaignId)
+
+        if (camp.domain) {
+          const today = new Date().toISOString().slice(0, 10)
+          const { data: existingStat } = await supabase
+            .from('send_stats')
+            .select('*')
+            .eq('domain', camp.domain)
+            .gte('created_at', `${today}T00:00:00`)
+            .maybeSingle()
+          if (existingStat) {
+            await supabase
+              .from('send_stats')
+              .update({ opened_count: (existingStat.opened_count || 0) + 1 })
+              .eq('id', existingStat.id)
+          }
+        }
+      }
+    }
+    return true
+  } catch (err) {
+    console.error('[tracking] Exception in recordOpenTracking:', err)
+    return false
+  }
+}
+
+export async function recordClickTracking(campaignId?: string, recipientEmail?: string): Promise<boolean> {
+  if (!supabase) return true
+  try {
+    if (recipientEmail) {
+      const email = recipientEmail.trim().toLowerCase()
+      let q = supabase
+        .from('blast_queue')
+        .update({ status: 'clicked' })
+        .eq('recipient_email', email)
+      if (campaignId && isValidUuid(campaignId)) {
+        q = q.eq('campaign_id', campaignId)
+      }
+      await q
+    }
+
+    if (campaignId && isValidUuid(campaignId)) {
+      const { data: camp } = await supabase
+        .from('campaigns')
+        .select('replied_count, domain')
+        .eq('id', campaignId)
+        .single()
+      if (camp) {
+        await supabase
+          .from('campaigns')
+          .update({
+            replied_count: (camp.replied_count || 0) + 1,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', campaignId)
+
+        if (camp.domain) {
+          const today = new Date().toISOString().slice(0, 10)
+          const { data: existingStat } = await supabase
+            .from('send_stats')
+            .select('*')
+            .eq('domain', camp.domain)
+            .gte('created_at', `${today}T00:00:00`)
+            .maybeSingle()
+          if (existingStat) {
+            await supabase
+              .from('send_stats')
+              .update({
+                clicked_count: (existingStat.clicked_count || 0) + 1,
+                replied_count: (existingStat.replied_count || 0) + 1,
+              })
+              .eq('id', existingStat.id)
+          }
+        }
+      }
+    }
+    return true
+  } catch (err) {
+    console.error('[tracking] Exception in recordClickTracking:', err)
+    return false
+  }
+}
+
 export async function updateCampaignRecord(
   campaignId: string,
   updates: Record<string, any>

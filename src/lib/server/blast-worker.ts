@@ -127,12 +127,35 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
     const resolvedSubject = interpolateVariables(resolveSpintax(subject), mergeData)
     const resolvedBody = interpolateVariables(resolveSpintax(bodyTemplate), mergeData)
 
+    const trackingDomain = domain || 'gateways.global'
+    const openPixelUrl = `https://${trackingDomain}/api/track/open?c=${encodeURIComponent(campaignId)}&r=${encodeURIComponent(lead.email)}`
+
+    // Format body as HTML and wrap outbound links with click tracking
+    let formattedHtml = resolvedBody.includes('<')
+      ? resolvedBody
+      : resolvedBody
+          .split('\n')
+          .map((p) => (p.trim() ? `<p style="margin: 0 0 12px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.5; color: #1e293b;">${p}</p>` : '<br/>'))
+          .join('')
+
+    formattedHtml = formattedHtml.replace(
+      /href="(https?:\/\/[^"]+)"/gi,
+      (match, destUrl) => {
+        if (destUrl.includes('/api/track/')) return match
+        const clickUrl = `https://${trackingDomain}/api/track/click?c=${encodeURIComponent(campaignId)}&r=${encodeURIComponent(lead.email)}&u=${encodeURIComponent(destUrl)}`
+        return `href="${clickUrl}"`
+      }
+    )
+
+    // Inject invisible 1x1 tracking pixel
+    formattedHtml += `<img src="${openPixelUrl}" width="1" height="1" alt="" style="display:none !important; width:1px !important; height:1px !important;" />`
+
     try {
       await sendMail({
         to: lead.email,
         subject: resolvedSubject,
-        html: resolvedBody.includes('<') ? resolvedBody : undefined,
-        text: resolvedBody.includes('<') ? undefined : resolvedBody,
+        html: formattedHtml,
+        text: resolvedBody,
         from: sendingMailbox,
       })
       sent += 1
@@ -187,9 +210,32 @@ async function recordBlastResult(
 async function updateCampaignCounts(campaignId: string, sentCount: number, bouncedCount: number): Promise<void> {
   if (!supabase || !isValidUuid(campaignId)) return
   try {
+    const { count: totalSent } = await supabase
+      .from('blast_queue')
+      .select('*', { count: 'exact', head: true })
+      .eq('campaign_id', campaignId)
+      .in('status', ['sent', 'opened', 'clicked'])
+
+    const { count: totalFailed } = await supabase
+      .from('blast_queue')
+      .select('*', { count: 'exact', head: true })
+      .eq('campaign_id', campaignId)
+      .eq('status', 'failed')
+
+    const { count: totalOpened } = await supabase
+      .from('blast_queue')
+      .select('*', { count: 'exact', head: true })
+      .eq('campaign_id', campaignId)
+      .in('status', ['opened', 'clicked'])
+
     await supabase
       .from('campaigns')
-      .update({ sent_count: sentCount, bounced_count: bouncedCount, updated_at: new Date().toISOString() })
+      .update({
+        sent_count: totalSent ?? sentCount,
+        bounced_count: totalFailed ?? bouncedCount,
+        opened_count: totalOpened ?? 0,
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', campaignId)
   } catch (err) {
     console.error('[blast-worker] Failed to update campaign counts:', err)

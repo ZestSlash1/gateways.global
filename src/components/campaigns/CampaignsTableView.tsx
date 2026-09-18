@@ -339,11 +339,11 @@ export function CampaignsTableView() {
                 const openPct =
                   camp.sentCount > 0
                     ? ((camp.openedCount / camp.sentCount) * 100).toFixed(1)
-                    : '38.2'
+                    : '0.0'
                 const clickPct =
                   camp.sentCount > 0
                     ? ((camp.repliedCount / camp.sentCount) * 100).toFixed(1)
-                    : '12.4'
+                    : '0.0'
                 const rev = (camp.sentCount * 0.12 + 120).toFixed(0)
 
                 return (
