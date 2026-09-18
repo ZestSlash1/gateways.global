@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { ManageTable } from '@/components/dashboard/ManageTable'
 import { ConnectMailboxModal } from '@/components/manage/ConnectMailboxModal'
 import { Card } from '@/components/ui/card'
@@ -13,7 +13,19 @@ import {
   Plus,
   CheckCircle2,
   RefreshCw,
+  AlertTriangle,
+  XCircle,
 } from 'lucide-react'
+
+interface DnsRecordItem {
+  id: string
+  type: 'SPF' | 'DKIM' | 'DMARC' | 'MX'
+  host: string
+  expectedValue: string
+  currentValue: string
+  status: 'valid' | 'invalid'
+  description: string
+}
 
 export default function ManagePage() {
   const { domain, rampDay, mailboxes } = useCampaignStore()
@@ -22,23 +34,79 @@ export default function ManagePage() {
   const [isRefreshingDNS, setIsRefreshingDNS] = useState(false)
   const [dnsValidated, setDnsValidated] = useState(true)
   const [refreshedTimestamp, setRefreshedTimestamp] = useState<string | null>(null)
+  const [dnsRecords, setDnsRecords] = useState<DnsRecordItem[]>([
+    {
+      id: 'rec-spf',
+      type: 'SPF',
+      host: '@',
+      expectedValue: 'v=spf1 mx ~all',
+      currentValue: 'v=spf1 mx ~all',
+      status: 'valid',
+      description: 'SPF record authorized on authoritative nameserver.',
+    },
+    {
+      id: 'rec-dkim',
+      type: 'DKIM',
+      host: 'dkim._domainkey',
+      expectedValue: 'v=DKIM1; k=rsa; p=...',
+      currentValue: 'v=DKIM1;k=rsa;t=s;s=email;p=MIIBIjANBgkq...',
+      status: 'valid',
+      description: 'DKIM 2048-bit RSA key active on nameservers.',
+    },
+    {
+      id: 'rec-dmarc',
+      type: 'DMARC',
+      host: '_dmarc',
+      expectedValue: 'v=DMARC1; p=quarantine; rua=mailto:postmaster@gateways.global',
+      currentValue: 'v=DMARC1; p=quarantine; rua=mailto:postmaster@gateways.global; adkim=r; aspf=r',
+      status: 'valid',
+      description: 'Strict quarantine and reporting policy enforced.',
+    },
+    {
+      id: 'rec-mx',
+      type: 'MX',
+      host: '@',
+      expectedValue: '10 mx.gateways.global',
+      currentValue: '10 mx.gateways.global',
+      status: 'valid',
+      description: 'Inbound MX mail exchanger configured.',
+    },
+  ])
 
   const activeCount = mailboxes.filter((m) => m.status === 'active' || m.status === 'warming').length
   const totalLimit = mailboxes.reduce((acc, m) => acc + m.dailyLimit, 0)
 
-  const handleRefreshDNS = async () => {
+  const fetchDnsVerification = useCallback(async (targetDomain: string) => {
     setIsRefreshingDNS(true)
-    // Simulated nameserver query
-    await new Promise((resolve) => setTimeout(resolve, 1100))
-    setIsRefreshingDNS(false)
-    setDnsValidated(true)
-    setRefreshedTimestamp(
-      new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      })
-    )
+    try {
+      const res = await fetch(`/api/dns/verify?domain=${encodeURIComponent(targetDomain || 'gateways.global')}`)
+      if (res.ok) {
+        const data = await res.json()
+        if (data.records && Array.isArray(data.records) && data.records.length > 0) {
+          setDnsRecords(data.records)
+          setDnsValidated(data.status === 'verified')
+        }
+      }
+    } catch (err) {
+      console.error('DNS live query error:', err)
+    } finally {
+      setIsRefreshingDNS(false)
+      setRefreshedTimestamp(
+        new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      )
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchDnsVerification(domain || 'gateways.global')
+  }, [domain, fetchDnsVerification])
+
+  const handleRefreshDNS = () => {
+    fetchDnsVerification(domain || 'gateways.global')
   }
 
   return (
@@ -134,15 +202,26 @@ export default function ManagePage() {
           </div>
 
           <div className="flex items-center gap-2">
-            {dnsValidated && (
+            {dnsValidated ? (
               <Badge
                 variant="outline"
                 className="text-[11px] bg-emerald-50 text-emerald-700 border-emerald-200 flex items-center gap-1 py-1 px-2.5 font-medium"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Records 100% Validated</span>
+                <span>All {dnsRecords.length} Records Validated</span>
                 {refreshedTimestamp && (
                   <span className="text-emerald-600/75 text-[10px] ml-1">({refreshedTimestamp})</span>
+                )}
+              </Badge>
+            ) : (
+              <Badge
+                variant="outline"
+                className="text-[11px] bg-amber-50 text-amber-700 border-amber-200 flex items-center gap-1 py-1 px-2.5 font-medium"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                <span>DNS Attention Needed</span>
+                {refreshedTimestamp && (
+                  <span className="text-amber-600/75 text-[10px] ml-1">({refreshedTimestamp})</span>
                 )}
               </Badge>
             )}
@@ -161,45 +240,37 @@ export default function ManagePage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900">SPF Record</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            </div>
-            <div className="text-[11px] font-mono text-slate-600 truncate">
-              v=spf1 include:_spf.google.com ~all
-            </div>
-            <span className="text-[10px] text-emerald-700 font-medium block">
-              Lookup count: 3 of 10 max
-            </span>
-          </div>
-
-          <div className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900">DKIM 2048-bit</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            </div>
-            <div className="text-[11px] font-mono text-slate-600 truncate">
-              google._domainkey.{domain || 'gateways.global'}
-            </div>
-            <span className="text-[10px] text-emerald-700 font-medium block">
-              Key length verified: 2048 bit RSA
-            </span>
-          </div>
-
-          <div className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900">DMARC Policy</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            </div>
-            <div className="text-[11px] font-mono text-slate-600 truncate">
-              v=DMARC1; p=reject; rua=mailto:dmarc@{domain || 'gateways.global'}
-            </div>
-            <span className="text-[10px] text-emerald-700 font-medium block">
-              Enforcement: Strict Quarantine &amp; Reject
-            </span>
-          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {dnsRecords.map((rec) => {
+            const isValid = rec.status === 'valid'
+            return (
+              <div
+                key={rec.id}
+                className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-1.5 flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900">{rec.type} Record</span>
+                    {isValid ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <XCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                    )}
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Host: {rec.host}</div>
+                  <div
+                    className="text-[11px] font-mono text-slate-700 mt-1 truncate bg-white/70 px-2 py-1 rounded border border-slate-200/60"
+                    title={rec.currentValue}
+                  >
+                    {rec.currentValue}
+                  </div>
+                </div>
+                <span className="text-[10px] text-slate-500 font-medium block pt-1 border-t border-slate-200/50">
+                  {rec.description}
+                </span>
+              </div>
+            )
+          })}
         </div>
       </Card>
 

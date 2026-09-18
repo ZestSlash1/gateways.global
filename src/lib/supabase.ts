@@ -573,6 +573,7 @@ export interface DomainSettings {
   business_name: string
   mailing_address: string
   unsubscribe_url: string
+  throttling?: unknown
   updated_at?: string
 }
 

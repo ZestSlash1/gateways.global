@@ -2,9 +2,12 @@
 
 import React from 'react'
 import Link from 'next/link'
-import { MoreVertical, MailCheck, GitFork } from 'lucide-react'
+import { Flame, ShieldCheck, PhoneCall, ChevronRight } from 'lucide-react'
+import { useCampaignStore } from '@/lib/campaign-store'
 
 export function ActiveAutomationsCard() {
+  const { rampDay, totalWarmupCap, warmupRemainingToday } = useCampaignStore()
+
   return (
     <div className="dispatch-card p-5">
       {/* Header */}
@@ -14,77 +17,81 @@ export function ActiveAutomationsCard() {
             Active Automations
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Automated journeys working behind the scenes.
+            Automated journeys & safety daemons working 24/7.
           </p>
         </div>
-        <button
-          type="button"
+        <Link
+          href="/automations"
           className="p-1 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100 transition-colors"
+          title="View All Automations"
         >
-          <MoreVertical className="w-4 h-4" />
-        </button>
+          <ChevronRight className="w-4 h-4" />
+        </Link>
       </div>
 
-      {/* Journeys List */}
+      {/* Real Automation Engines List */}
       <div className="space-y-3 mb-4">
-        {/* Welcome Series */}
+        {/* 1. Adaptive Warmup Engine */}
         <div className="p-3 rounded-2xl bg-slate-50/80 border border-slate-100 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-[#EBF3FE] text-[#3382F9] flex items-center justify-center shrink-0">
-              <MailCheck className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-xl bg-amber-50 text-[#F79009] flex items-center justify-center shrink-0 border border-amber-200/50">
+              <Flame className="w-4 h-4" />
             </div>
             <div>
               <h4 className="font-bold text-xs text-slate-900">
-                Welcome Series
+                Adaptive Warmup Engine
               </h4>
               <p className="text-[10px] text-slate-500">
-                <span className="font-semibold text-[#3382F9]">54%</span> / 3 step email
+                <span className="font-semibold text-[#F79009]">Day {rampDay}</span> • {totalWarmupCap} daily cap ({warmupRemainingToday} left)
               </p>
             </div>
           </div>
 
-          {/* Dual Bar Graphic */}
-          <div className="flex items-end gap-1 h-8">
-            <div className="w-6 h-8 bg-slate-200/60 rounded-md relative overflow-hidden">
-              <div
-                className="absolute bottom-0 inset-x-0 bg-[#3382F9] rounded-md transition-all duration-500 flex items-center justify-center"
-                style={{ height: '54%' }}
-              >
-                <span className="text-[8px] font-bold text-white">54%</span>
-              </div>
-            </div>
-            <div className="w-4 h-8 bg-slate-100 rounded-md border border-dashed border-slate-200" />
-          </div>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+            Active
+          </span>
         </div>
 
-        {/* Re-Engagement Flow */}
+        {/* 2. Real-Time Bounce & Reputation Guard */}
         <div className="p-3 rounded-2xl bg-slate-50/80 border border-slate-100 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-[#FEF4E6] text-[#F79009] flex items-center justify-center shrink-0">
-              <GitFork className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0 border border-emerald-200/50">
+              <ShieldCheck className="w-4 h-4" />
             </div>
             <div>
               <h4 className="font-bold text-xs text-slate-900">
-                Re-Engagement Flow
+                Bounce Circuit Breaker
               </h4>
               <p className="text-[10px] text-slate-500">
-                <span className="font-semibold text-[#F79009]">27%</span> / open rate
+                <span className="font-semibold text-emerald-600">&lt;2.0%</span> auto-halt protection
               </p>
             </div>
           </div>
 
-          {/* Dual Bar Graphic */}
-          <div className="flex items-end gap-1 h-8">
-            <div className="w-6 h-8 bg-slate-200/60 rounded-md relative overflow-hidden">
-              <div
-                className="absolute bottom-0 inset-x-0 bg-[#F79009] rounded-md transition-all duration-500 flex items-center justify-center"
-                style={{ height: '27%' }}
-              >
-                <span className="text-[8px] font-bold text-white">27%</span>
-              </div>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+            Armed
+          </span>
+        </div>
+
+        {/* 3. Inbound Telephone Bridge */}
+        <div className="p-3 rounded-2xl bg-slate-50/80 border border-slate-100 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-[#EBF3FE] text-[#3382F9] flex items-center justify-center shrink-0 border border-[#3382F9]/20">
+              <PhoneCall className="w-4 h-4" />
             </div>
-            <div className="w-4 h-8 bg-slate-100 rounded-md border border-dashed border-slate-200" />
+            <div>
+              <h4 className="font-bold text-xs text-slate-900">
+                Inbound Phone Bridge
+              </h4>
+              <p className="text-[10px] text-slate-500">
+                <span className="font-semibold text-[#3382F9]">DID Live</span> • Instant callback routing
+              </p>
+            </div>
           </div>
+
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+            Listening
+          </span>
         </div>
       </div>
 
@@ -98,3 +105,4 @@ export function ActiveAutomationsCard() {
     </div>
   )
 }
+

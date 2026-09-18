@@ -1,9 +1,10 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
   useSettingsStore,
 } from '@/lib/settings-store'
+import { useCampaignStore } from '@/lib/campaign-store'
 import {
   Gauge,
   Sliders,
@@ -12,7 +13,6 @@ import {
   Clock,
   RotateCcw,
   CheckCircle2,
-  AlertTriangle,
   Zap,
   Check,
 } from 'lucide-react'
@@ -23,19 +23,41 @@ export function WarmupThrottleTab() {
     updateWarmupSettings,
     resetCircuitBreak,
     smtpRelays,
+    loadWarmupSettings,
+    saveWarmupSettings,
   } = useSettingsStore()
 
+  const { domain, rampDay } = useCampaignStore()
+
+  const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
 
   const activeRelayCount = smtpRelays.filter((r) => r.active).length
+
+  // Load persisted settings on mount
+  useEffect(() => {
+    loadWarmupSettings(domain || 'gateways.global')
+  }, [domain, loadWarmupSettings])
+
+  // Sync with campaign store active ramp day if available
+  useEffect(() => {
+    if (rampDay && rampDay !== warmupSettings.currentRampDay) {
+      updateWarmupSettings({ currentRampDay: rampDay })
+    }
+  }, [rampDay, warmupSettings.currentRampDay, updateWarmupSettings])
 
   // Calculate throughput
   const avgDelay = Math.max(1, (warmupSettings.minDelaySeconds + warmupSettings.maxDelaySeconds) / 2)
   const estimatedPerHour = Math.round((3600 / avgDelay) * Math.max(1, activeRelayCount))
 
-  const handleSave = () => {
-    setSaved(true)
-    setTimeout(() => setSaved(false), 2000)
+  const handleSave = async () => {
+    setSaving(true)
+    const success = await saveWarmupSettings(domain || 'gateways.global', warmupSettings)
+    setSaving(false)
+    if (success) {
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2500)
+    }
   }
 
   // Ramp schedule stages (14-day default)
@@ -63,12 +85,18 @@ export function WarmupThrottleTab() {
         <button
           type="button"
           onClick={handleSave}
-          className="px-4 py-2 rounded-full bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+          disabled={saving}
+          className="px-4 py-2 rounded-full bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0 disabled:opacity-60"
         >
-          {saved ? (
+          {saving ? (
+            <>
+              <RotateCcw className="w-3.5 h-3.5 animate-spin text-amber-400" />
+              <span>Saving to Supabase...</span>
+            </>
+          ) : saved ? (
             <>
               <Check className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Settings Saved!</span>
+              <span>Settings Saved to Database!</span>
             </>
           ) : (
             <>

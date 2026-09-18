@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import {
   GitFork,
   Play,
@@ -24,7 +24,10 @@ import {
   ExternalLink,
   Search,
   Filter,
+  Flame,
 } from 'lucide-react'
+import { fetchAuditLog, type AuditLogEntry } from '@/lib/supabase'
+import { useCampaignStore } from '@/lib/campaign-store'
 
 export interface WorkflowStep {
   id: string
@@ -62,275 +65,240 @@ export interface AutomationWorkflow {
 
 const initialWorkflows: AutomationWorkflow[] = [
   {
-    id: 'wf-1',
-    name: 'Inbound Callback Follow-up Trigger',
-    category: 'Inbound Response',
+    id: 'wf-warmup',
+    name: 'Adaptive Warmup Ramp Engine',
+    category: 'Warmup Ramp',
     description:
-      'Instantly dispatches priority confirmation email and SMS with direct agent calendar link whenever a prospect calls the inbound phone bridge.',
+      'Enforces B.1a adaptive ramp algorithm across Mailcow mailboxes. Automatically scales daily cap or triggers 50% rollback on threshold violations.',
     active: true,
-    enrolledCount: 3420,
-    completedCount: 3180,
-    callConversions: 485,
-    conversionRate: '14.2%',
-    updatedAt: '2 hours ago',
+    enrolledCount: 250,
+    completedCount: 250,
+    callConversions: 0,
+    conversionRate: '100% Health',
+    updatedAt: 'Daily at 00:00 UTC',
     steps: [
       {
-        id: 's1-trig',
+        id: 'w1-trig',
         type: 'trigger',
-        title: 'Prospect Dials Inbound Direct Line',
-        subtitle: 'DID +1 (888) 492-7100 captures caller ID & audio session',
-        iconType: 'phone',
-        badge: 'Trigger Event',
+        title: 'Daily 00:00 UTC Warmup Tick',
+        subtitle: 'Cron job invokes /api/cron/warmup-advance across active mailboxes',
+        iconType: 'sparkles',
+        badge: 'Cron Trigger',
       },
       {
-        id: 's1-delay',
+        id: 'w1-delay',
         type: 'delay',
-        title: 'Wait 2 Minutes',
-        subtitle: 'Allows caller to finish voicemail or connect with live rep',
+        title: 'Query 24-Hour Telemetry',
+        subtitle: 'Fetches yesterday bounces, complaints, and sent volume from Postgres',
         iconType: 'clock',
-        badge: 'Buffer Delay',
+        badge: 'Evaluation Delay',
       },
       {
-        id: 's1-action',
-        type: 'action',
-        title: 'Send Personalized Confirmation Email with Callback CTA',
-        subtitle: 'Subject: "Connecting regarding your call to Gateways Global" + Direct Line button',
-        iconType: 'mail',
-        badge: 'Email Dispatch',
-      },
-      {
-        id: 's1-branch',
+        id: 'w1-branch',
         type: 'branch',
-        title: 'Condition: Inbound Call Answered & Scheduled?',
-        subtitle: 'Evaluates Twilio / Asterisk telephony webhook status',
+        title: 'Condition: Bounces < 2.0% and Complaints < 0.1%?',
+        subtitle: 'Evaluates RFC bounce ratios against reputation safety ceilings',
         iconType: 'fork',
-        badge: 'Smart Branch',
+        badge: 'Adaptive Gate',
         yesBranch: {
-          title: 'Call Completed (Yes)',
-          action: 'Tag lead as "Hot Inbound" & sync CRM calendar',
-          conversionRate: '68% Win Rate',
+          title: 'Clean Performance (Yes)',
+          action: 'Advance rampDay (+1) and scale daily quota by adaptive factor',
+          conversionRate: 'Quota Expanded',
+        },
+        noBranch: {
+          title: 'Threshold Breached (No)',
+          action: 'Halt expansion, trigger 50% cap rollback, log audit event',
+          dropoffRate: '50% Rollback',
+        },
+      },
+      {
+        id: 'w1-action',
+        type: 'action',
+        title: 'Persist Updated Cap to mailbox_warmup',
+        subtitle: 'Updates quota constraints enforced by blast worker and preflight check',
+        iconType: 'mail',
+        badge: 'Cap Update',
+      },
+    ],
+  },
+  {
+    id: 'wf-bounce',
+    name: 'Real-Time Bounce & Circuit Breaker Guard',
+    category: 'Inbound Response',
+    description:
+      'Sub-minute background daemon monitoring Postfix delivery receipts. Automatically halts outbound campaigns if bounce rate reaches 2.0%.',
+    active: true,
+    enrolledCount: 1,
+    completedCount: 1,
+    callConversions: 0,
+    conversionRate: 'Armed',
+    updatedAt: 'Real-time (Active)',
+    steps: [
+      {
+        id: 'w2-trig',
+        type: 'trigger',
+        title: 'Delivery Receipt Processed in blast_queue',
+        subtitle: 'Listens for status="failed" or SMTP 550 codes from Mailcow',
+        iconType: 'fork',
+        badge: 'SMTP Monitor',
+      },
+      {
+        id: 'w2-delay',
+        type: 'delay',
+        title: '15-Second Sliding Window Check',
+        subtitle: 'Computes rolling batch failure percentage in memory',
+        iconType: 'clock',
+        badge: 'Safety Check',
+      },
+      {
+        id: 'w2-branch',
+        type: 'branch',
+        title: 'Condition: Rolling Bounce Rate >= 2.0%?',
+        subtitle: 'Evaluates hard bounce count against active campaign recipients',
+        iconType: 'fork',
+        badge: 'Circuit Breaker',
+        yesBranch: {
+          title: 'Trip Circuit Breaker (Yes)',
+          action: 'Pause active campaign immediately, flag mailbox, alert operator',
+          conversionRate: 'Protected',
+        },
+        noBranch: {
+          title: 'Under Limit (No)',
+          action: 'Allow blast worker to proceed with randomized delay jitter',
+          dropoffRate: 'Healthy',
+        },
+      },
+    ],
+  },
+  {
+    id: 'wf-suppression',
+    name: 'Automated Suppression & Blocklist Sync',
+    category: 'Lead Capture',
+    description:
+      'Instant synchronization between one-click unsubscriptions, spam complaints, hard bounces, and the Postgres suppression list.',
+    active: true,
+    enrolledCount: 1,
+    completedCount: 1,
+    callConversions: 0,
+    conversionRate: '100% Enforced',
+    updatedAt: 'Continuous',
+    steps: [
+      {
+        id: 'w3-trig',
+        type: 'trigger',
+        title: 'Unsubscribe Header or Bounce Event',
+        subtitle: 'POST /api/unsubscribe or Postfix fatal bounce webhook',
+        iconType: 'user',
+        badge: 'Opt-out Trigger',
+      },
+      {
+        id: 'w3-action',
+        type: 'action',
+        title: 'Record to suppression_list Table',
+        subtitle: 'Inserts recipient email, domain, and reason into immutable blocklist',
+        iconType: 'mail',
+        badge: 'Postgres Sync',
+      },
+      {
+        id: 'w3-branch',
+        type: 'branch',
+        title: 'Prune Existing Queued Messages',
+        subtitle: 'Checks blast_queue for any pending messages to this address',
+        iconType: 'fork',
+        badge: 'Pruning Guard',
+        yesBranch: {
+          title: 'Found in Queue (Yes)',
+          action: 'Purge pending row from blast_queue to prevent accidental delivery',
+          conversionRate: 'Pruned',
+        },
+        noBranch: {
+          title: 'Not Queued (No)',
+          action: 'Flag lead as unsubscribed in leads directory',
+          dropoffRate: 'Suppressed',
+        },
+      },
+    ],
+  },
+  {
+    id: 'wf-telephony',
+    name: 'Inbound Telephone Callback Bridge',
+    category: 'Inbound Response',
+    description:
+      'Direct DID line (+1 888-492-7100) capturing caller audio session, logging inbound interest, and triggering priority agent routing.',
+    active: true,
+    enrolledCount: 1,
+    completedCount: 1,
+    callConversions: 1,
+    conversionRate: 'Live DID',
+    updatedAt: '24/7 Standby',
+    steps: [
+      {
+        id: 'w4-trig',
+        type: 'trigger',
+        title: 'Prospect Dials DID +1 (888) 492-7100',
+        subtitle: 'Inbound telephony event captured with caller ID & duration',
+        iconType: 'phone',
+        badge: 'Telephony Event',
+      },
+      {
+        id: 'w4-action',
+        type: 'action',
+        title: 'Create Callback Request in leads Table',
+        subtitle: 'Tags contact as "callback-requested" and sets priority score to 99',
+        iconType: 'user',
+        badge: 'CRM Sync',
+      },
+      {
+        id: 'w4-branch',
+        type: 'branch',
+        title: 'Condition: Agent Answered Call?',
+        subtitle: 'Evaluates telephony bridge connection duration',
+        iconType: 'fork',
+        badge: 'Routing Gate',
+        yesBranch: {
+          title: 'Connected (Yes)',
+          action: 'Log deal stage and archive audio session notes',
+          conversionRate: 'Converted',
         },
         noBranch: {
           title: 'Missed Call (No)',
-          action: 'Queue automated SMS reply with direct ringback link',
-          dropoffRate: '32% Retry Pool',
+          action: 'Queue automated priority SMS ringback with calendar link',
+          dropoffRate: 'Ringback Queued',
         },
       },
     ],
-  },
-  {
-    id: 'wf-2',
-    name: 'New Lead Fast-Response',
-    category: 'Lead Capture',
-    description:
-      'Dispatches high-priority introductory email within 60 seconds of CSV import or webhook lead ingestion, rotating to warmest sender mailbox.',
-    active: true,
-    enrolledCount: 11200,
-    completedCount: 10400,
-    callConversions: 594,
-    conversionRate: '5.3%',
-    updatedAt: 'Yesterday',
-    steps: [
-      {
-        id: 's2-trig',
-        type: 'trigger',
-        title: 'New Lead Ingested into Audience Pool',
-        subtitle: 'CSV upload, Zapier, or n8n webhook registration',
-        iconType: 'user',
-        badge: 'Trigger Event',
-      },
-      {
-        id: 's2-delay',
-        type: 'delay',
-        title: 'Wait 45 Seconds (Natural Human Jitter)',
-        subtitle: 'Staggers sending headers to maintain SPF/DKIM alignment',
-        iconType: 'clock',
-        badge: 'Throttle Delay',
-      },
-      {
-        id: 's2-action',
-        type: 'action',
-        title: 'Send AI-Personalized Icebreaker with Phone CTA',
-        subtitle: 'Subject: "{{company}} deliverability benchmark + direct line test"',
-        iconType: 'sparkles',
-        badge: 'AI Dispatch',
-      },
-      {
-        id: 's2-branch',
-        type: 'branch',
-        title: 'Condition: Email Opened Within 4 Hours?',
-        subtitle: 'Detects zero-pixel tracking telemetry event',
-        iconType: 'fork',
-        badge: 'Smart Branch',
-        yesBranch: {
-          title: 'Opened Quickly (Yes)',
-          action: 'Notify SDR on Slack & prime for warm callback',
-          conversionRate: '46.8% Open Rate',
-        },
-        noBranch: {
-          title: 'Unopened (No)',
-          action: 'Schedule Day 3 follow-up variation via secondary mailbox',
-          dropoffRate: '53.2% Re-queue',
-        },
-      },
-    ],
-  },
-  {
-    id: 'wf-3',
-    name: 'Cold Outreach Warmup Ramp',
-    category: 'Warmup Ramp',
-    description:
-      'Automates multi-day low-volume seed sends to verify inbox placement and build sender reputation across new domains.',
-    active: true,
-    enrolledCount: 4800,
-    completedCount: 4120,
-    callConversions: 112,
-    conversionRate: '2.3%',
-    updatedAt: '3 days ago',
-    steps: [
-      {
-        id: 's3-trig',
-        type: 'trigger',
-        title: 'New Sending Domain Added to Pool',
-        subtitle: 'Domain passes initial SPF & DKIM nameserver validation',
-        iconType: 'sparkles',
-        badge: 'Warmup Trigger',
-      },
-      {
-        id: 's3-delay',
-        type: 'delay',
-        title: 'Wait 24 Hours Between Ramp Steps',
-        subtitle: 'Enforces sleep hours (21:00 to 07:00 local time)',
-        iconType: 'clock',
-        badge: 'Pacing Guard',
-      },
-      {
-        id: 's3-action',
-        type: 'action',
-        title: 'Dispatch Low-Footprint Deliverability Probe',
-        subtitle: 'Plain-text conversational message with zero tracking links',
-        iconType: 'mail',
-        badge: 'Probe Send',
-      },
-      {
-        id: 's3-branch',
-        type: 'branch',
-        title: 'Condition: Inboxed Without Spam Trap Hit?',
-        subtitle: 'Checks spam foldering rate via test seed inboxes',
-        iconType: 'fork',
-        badge: 'Safety Branch',
-        yesBranch: {
-          title: 'Clean Inbox (Yes)',
-          action: 'Advance domain ramp quota by +25% for tomorrow',
-          conversionRate: '99.2% Health',
-        },
-        noBranch: {
-          title: 'Spam Hit (No)',
-          action: 'Pause blasts immediately & trigger DKIM re-verification',
-          dropoffRate: '0.8% Warning',
-        },
-      },
-    ],
-  },
-  {
-    id: 'wf-4',
-    name: '3-Day Unresponsive Re-Engagement',
-    category: 'Re-Engagement',
-    description:
-      'Triggers a high-impact "quick question" follow-up with direct telephone callback CTA if initial blast receives no opens or replies in 72 hours.',
-    active: true,
-    enrolledCount: 5430,
-    completedCount: 4280,
-    callConversions: 259,
-    conversionRate: '4.8%',
-    updatedAt: '5 days ago',
-    steps: [
-      {
-        id: 's4-trig',
-        type: 'trigger',
-        title: 'Prospect Has Zero Opens / Replies for 72 Hours',
-        subtitle: 'Monitored across primary campaign blast batches',
-        iconType: 'clock',
-        badge: 'Inactivity Trigger',
-      },
-      {
-        id: 's4-delay',
-        type: 'delay',
-        title: 'Wait for Prospect Golden Hour (10:00 AM Local)',
-        subtitle: 'Calculated via hourly response heatmap engine',
-        iconType: 'clock',
-        badge: 'Smart Pacing',
-      },
-      {
-        id: 's4-action',
-        type: 'action',
-        title: 'Send Direct-Response "Permission to Close" Email',
-        subtitle: 'Subject: "Permission to close your file, {{firstName}}?" + Direct Phone CTA',
-        iconType: 'phone',
-        badge: 'Breakup Email',
-      },
-      {
-        id: 's4-branch',
-        type: 'branch',
-        title: 'Condition: Inbound Call or Reply Received?',
-        subtitle: 'Listens for telephone bridge event or IMAP inbox reply',
-        iconType: 'fork',
-        badge: 'Outcome Branch',
-        yesBranch: {
-          title: 'Callback Received (Yes)',
-          action: 'Route caller to priority VIP queue with custom audio brief',
-          conversionRate: '28.4% Re-hook',
-        },
-        noBranch: {
-          title: 'Still Silent (No)',
-          action: 'Move to 60-day cooloff suppression pool automatically',
-          dropoffRate: '71.6% Suppressed',
-        },
-      },
-    ],
-  },
-]
-
-const recentActivityLogs = [
-  {
-    id: 'log-1',
-    lead: 'elena.rostova@vanguardtech.co',
-    workflow: 'Inbound Callback Follow-up Trigger',
-    event: 'Inbound phone call received (+1 888-492-7100)',
-    time: '2 minutes ago',
-    status: 'converted',
-  },
-  {
-    id: 'log-2',
-    lead: 'marcus.vance@hypergrowth.com',
-    workflow: 'New Lead Fast-Response',
-    event: 'Fast-response email delivered via alex@gateways.global',
-    time: '14 minutes ago',
-    status: 'in-flight',
-  },
-  {
-    id: 'log-3',
-    lead: 'jordan.lee@finscale.org',
-    workflow: '3-Day Unresponsive Re-Engagement',
-    event: 'Branch condition met: Clicked phone callback CTA button',
-    time: '38 minutes ago',
-    status: 'converted',
-  },
-  {
-    id: 'log-4',
-    lead: 'sarah.k@acmelogistics.io',
-    workflow: 'Cold Outreach Warmup Ramp',
-    event: 'Stage 2 ramp probe inboxed with 100% DKIM score',
-    time: '1 hour ago',
-    status: 'completed',
   },
 ]
 
 export default function AutomationsPage() {
   const [workflows, setWorkflows] = useState<AutomationWorkflow[]>(initialWorkflows)
-  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string>('wf-1')
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string>('wf-warmup')
   const [isNewModalOpen, setIsNewModalOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
+  const { rampDay, totalWarmupCap } = useCampaignStore()
+
+  useEffect(() => {
+    fetchAuditLog({ limit: 40 })
+      .then((data) => setAuditLogs(data || []))
+      .catch((err) => console.error('Failed to load audit logs:', err))
+  }, [])
+
+  // Update warmup workflow with live store data
+  useEffect(() => {
+    setWorkflows((prev) =>
+      prev.map((w) =>
+        w.id === 'wf-warmup'
+          ? {
+              ...w,
+              enrolledCount: totalWarmupCap,
+              completedCount: totalWarmupCap,
+              description: `Enforcing Day ${rampDay} adaptive ramp algorithm (${totalWarmupCap} cap) across Mailcow mailboxes. Automatically scales daily cap or triggers 50% rollback on threshold violations.`,
+            }
+          : w
+      )
+    )
+  }, [rampDay, totalWarmupCap])
 
   // New Workflow Form State
   const [newWfName, setNewWfName] = useState('')
@@ -774,39 +742,72 @@ export default function AutomationsPage() {
             </div>
 
             <div className="space-y-2">
-              {recentActivityLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className="p-2.5 rounded-xl bg-slate-50/80 border border-slate-100 flex items-center justify-between gap-3 text-xs"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-2 h-2 rounded-full bg-[#3382F9] shrink-0" />
-                    <div className="min-w-0">
-                      <span className="font-mono font-semibold text-slate-900 truncate block">
-                        {log.lead}
-                      </span>
-                      <span className="text-[11px] text-slate-500 truncate block">
-                        {log.event}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0">
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full capitalize ${
-                        log.status === 'converted'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-blue-50 text-blue-700'
-                      }`}
-                    >
-                      {log.status}
-                    </span>
-                    <span className="text-[10px] text-slate-400 block mt-0.5">
-                      {log.time}
-                    </span>
-                  </div>
+              {auditLogs.length === 0 ? (
+                <div className="p-4 text-center rounded-xl bg-slate-50 border border-slate-100 text-slate-500 text-xs">
+                  No automated audit telemetry recorded yet. Live events from background cron jobs, campaign launches, and preflight gates will stream here automatically.
                 </div>
-              ))}
+              ) : (
+                auditLogs.map((log) => {
+                  const detailText = log.detail
+                    ? typeof log.detail === 'object'
+                      ? Object.entries(log.detail)
+                          .map(([k, v]) => `${k}: ${v}`)
+                          .join(' • ')
+                      : String(log.detail)
+                    : log.action
+
+                  const isError =
+                    log.action.toLowerCase().includes('fail') ||
+                    log.action.toLowerCase().includes('reject')
+                  const isClean =
+                    log.action.toLowerCase().includes('start') ||
+                    log.action.toLowerCase().includes('success') ||
+                    log.action.toLowerCase().includes('created')
+
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-2.5 rounded-xl bg-slate-50/80 border border-slate-100 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isError ? 'bg-rose-500' : isClean ? 'bg-emerald-500' : 'bg-[#3382F9]'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <span className="font-mono font-semibold text-slate-900 truncate block">
+                            {log.actor || 'system-daemon'}
+                          </span>
+                          <span className="text-[11px] text-slate-500 truncate block">
+                            {log.action} • {detailText}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full capitalize ${
+                            isError
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : isClean
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-blue-50 text-blue-700'
+                          }`}
+                        >
+                          {log.action}
+                        </span>
+                        <span className="text-[10px] text-slate-400 block mt-0.5">
+                          {new Date(log.created_at || Date.now()).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
             </div>
           </div>
         </div>

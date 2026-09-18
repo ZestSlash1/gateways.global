@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { fetchDomainSettings, upsertDomainSettings } from '@/lib/supabase'
 
 export type DomainStatus = 'verified' | 'pending' | 'warning' | 'failed'
 export type DnsRecordType = 'SPF' | 'DKIM' | 'DMARC' | 'MX'
@@ -93,6 +94,8 @@ export interface SettingsStore {
   warmupSettings: WarmupThrottlingSettings
   updateWarmupSettings: (partial: Partial<WarmupThrottlingSettings>) => void
   resetCircuitBreak: () => void
+  loadWarmupSettings: (domain: string) => Promise<void>
+  saveWarmupSettings: (domain: string, settings: WarmupThrottlingSettings) => Promise<boolean>
 
   // AI / Ollama Settings
   ollamaSettings: OllamaSettings
@@ -566,6 +569,43 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         circuitBreakTriggered: false,
       },
     }))
+  },
+
+  loadWarmupSettings: async (domain: string) => {
+    try {
+      const res = await fetchDomainSettings(domain)
+      if (res && res.throttling) {
+        set((state) => ({
+          warmupSettings: {
+            ...state.warmupSettings,
+            ...(res.throttling as Partial<WarmupThrottlingSettings>),
+          },
+        }))
+      }
+    } catch (err) {
+      console.error('Error loading warmup throttling settings:', err)
+    }
+  },
+
+  saveWarmupSettings: async (domain: string, settings: WarmupThrottlingSettings) => {
+    set((state) => ({
+      warmupSettings: { ...state.warmupSettings, ...settings },
+    }))
+    try {
+      const existing = await fetchDomainSettings(domain)
+      const res = await upsertDomainSettings({
+        domain,
+        business_name: existing?.business_name || 'Gateways Global Inc.',
+        mailing_address: existing?.mailing_address || '100 Montgomery St, Suite 1500, San Francisco, CA 94104',
+        unsubscribe_url: existing?.unsubscribe_url || `https://${domain}/unsubscribe`,
+        throttling: settings,
+        updated_at: new Date().toISOString(),
+      })
+      return !res.error
+    } catch (err) {
+      console.error('Error saving warmup throttling settings:', err)
+      return false
+    }
   },
 
   ollamaSettings: initialOllamaSettings,
