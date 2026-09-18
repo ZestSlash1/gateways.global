@@ -43,6 +43,7 @@ export interface Campaign {
   sentCount: number
   deliveredCount: number
   openedCount: number
+  clickedCount?: number
   repliedCount: number
   bouncedCount: number
   throttling: {

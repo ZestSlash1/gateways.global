@@ -59,6 +59,7 @@ export default function CampaignDetailPage() {
   const sentCount = campaign.sentCount || 0
   const deliveredCount = campaign.deliveredCount || 0
   const openedCount = campaign.openedCount || 0
+  const clickedCount = (campaign as any).clickedCount ?? 0
   const repliedCount = campaign.repliedCount || 0
   const bouncedCount = campaign.bouncedCount || 0
   const totalLeads = campaign.totalLeads || 0
@@ -68,11 +69,11 @@ export default function CampaignDetailPage() {
     : '0.0%'
 
   const clickRateFormatted = deliveredCount > 0
-    ? ((repliedCount / deliveredCount) * 100).toFixed(1) + '%'
+    ? ((((clickedCount || repliedCount) / deliveredCount) * 100).toFixed(1) + '%')
     : '0.0%'
 
   const conversionRateFormatted = sentCount > 0
-    ? ((repliedCount / sentCount) * 100).toFixed(1) + '%'
+    ? ((((clickedCount || repliedCount) / sentCount) * 100).toFixed(1) + '%')
     : '0.0%'
 
   const bounceRateFormatted = sentCount > 0
@@ -349,7 +350,7 @@ export default function CampaignDetailPage() {
                     {clickRateFormatted}
                   </span>
                   <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                    {repliedCount.toLocaleString()} clicks &amp; replies
+                    {(clickedCount || repliedCount).toLocaleString()} clicks &amp; replies
                   </div>
                 </div>
                 <div className="text-xs font-bold text-amber-700 bg-[#FEF4E6] px-2 py-1 rounded-lg">

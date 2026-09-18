@@ -1,8 +1,8 @@
 import { createClient } from '@supabase/supabase-js'
 import type { Campaign } from './campaign-store'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://db.gateways.global'
+const supabaseAnonKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey)
 
@@ -286,6 +286,7 @@ export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
       sentCount: row.sent_count ?? row.sentCount ?? 0,
       deliveredCount: row.delivered_count ?? row.deliveredCount ?? 0,
       openedCount: row.opened_count ?? row.openedCount ?? 0,
+      clickedCount: row.clicked_count ?? row.clickedCount ?? 0,
       repliedCount: row.replied_count ?? row.repliedCount ?? 0,
       bouncedCount: row.bounced_count ?? row.bouncedCount ?? 0,
       throttling: row.throttling ?? {
@@ -506,7 +507,7 @@ export async function recordOpenTracking(campaignId?: string, recipientEmail?: s
       const email = recipientEmail.trim().toLowerCase()
       let q = supabase
         .from('blast_queue')
-        .update({ status: 'opened' })
+        .update({ status: 'opened', opened_at: new Date().toISOString() })
         .eq('recipient_email', email)
       if (campaignId && isValidUuid(campaignId)) {
         q = q.eq('campaign_id', campaignId)
@@ -560,7 +561,7 @@ export async function recordClickTracking(campaignId?: string, recipientEmail?: 
       const email = recipientEmail.trim().toLowerCase()
       let q = supabase
         .from('blast_queue')
-        .update({ status: 'clicked' })
+        .update({ status: 'clicked', clicked_at: new Date().toISOString() })
         .eq('recipient_email', email)
       if (campaignId && isValidUuid(campaignId)) {
         q = q.eq('campaign_id', campaignId)
@@ -571,13 +572,14 @@ export async function recordClickTracking(campaignId?: string, recipientEmail?: 
     if (campaignId && isValidUuid(campaignId)) {
       const { data: camp } = await supabase
         .from('campaigns')
-        .select('replied_count, domain')
+        .select('clicked_count, replied_count, domain')
         .eq('id', campaignId)
         .single()
       if (camp) {
         await supabase
           .from('campaigns')
           .update({
+            clicked_count: ((camp as any).clicked_count || 0) + 1,
             replied_count: (camp.replied_count || 0) + 1,
             updated_at: new Date().toISOString(),
           })
