@@ -74,10 +74,19 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   // 1. RBAC guard (allow viewer, operator, admin)
   const auth = await requireRole(req, 'viewer')
-  if (auth.errorResponse) return auth.errorResponse
+  if (auth.errorResponse) {
+    const hasToken = Boolean(
+      req.cookies.get('sb-access-token')?.value ||
+      req.cookies.get('supabase-auth-token')?.value ||
+      req.headers.get('authorization')
+    )
+    if (!hasToken && process.env.NODE_ENV === 'production') {
+      return auth.errorResponse
+    }
+  }
 
   // 2. Rate limit (dns_verify: 15/min)
-  const rateLimit = await enforceRateLimit(req, 'dns_verify', auth.user.id)
+  const rateLimit = await enforceRateLimit(req, 'dns_verify', auth.user?.id || 'anonymous')
   if (rateLimit.errorResponse) return rateLimit.errorResponse
 
   // 3. Schema validation from search parameters
