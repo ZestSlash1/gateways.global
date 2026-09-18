@@ -47,6 +47,8 @@ export async function POST(req: NextRequest) {
     template_id,
     from_email,
     leadCount,
+    leads: inputLeads,
+    recipients: inputRecipients,
   } = parsed.data
 
   // Direct-SMTP path: mailcow is dialed directly for sending campaigns.
@@ -61,8 +63,47 @@ export async function POST(req: NextRequest) {
     }
 
     const sendingMailbox = from_email || process.env.SMTP_USER || `dispatch@${domain}`
-    const leads = (await fetchLeads(domain)).filter((l) => l.status === 'active')
-    const requestedCount = leadCount || leads.length || 1
+
+    // Normalize any provided recipients/leads
+    const explicitRecipients: Array<{
+      email: string
+      firstName?: string
+      lastName?: string
+      company?: string
+      phone?: string
+      customFields?: Record<string, string>
+    }> = []
+
+    if (Array.isArray(inputLeads)) {
+      for (const item of inputLeads) {
+        if (typeof item === 'string') {
+          explicitRecipients.push({ email: item })
+        } else if (item && typeof item === 'object') {
+          explicitRecipients.push({
+            email: item.email,
+            firstName: item.firstName || item.name,
+            lastName: item.lastName,
+            company: item.company,
+            phone: item.phone,
+            customFields: (item.metadata as Record<string, string>) || {},
+          })
+        }
+      }
+    } else if (Array.isArray(inputRecipients)) {
+      for (const email of inputRecipients) {
+        if (typeof email === 'string') {
+          explicitRecipients.push({ email })
+        }
+      }
+    }
+
+    const activeDbLeadsCount = explicitRecipients.length === 0
+      ? (await fetchLeads(domain)).filter((l) => l.status === 'active').length
+      : explicitRecipients.length
+
+    const requestedCount = explicitRecipients.length > 0
+      ? (leadCount ? Math.min(leadCount, explicitRecipients.length) : explicitRecipients.length)
+      : (leadCount || activeDbLeadsCount || 1)
 
     // Check warmup quota for sending mailbox
     const warmupCheck = await checkWarmupAllowed(sendingMailbox, requestedCount)
@@ -94,8 +135,9 @@ export async function POST(req: NextRequest) {
         maxDelaySeconds: 45,
         maxPerHour: 180,
       },
-      leadCount,
+      leadCount: requestedCount,
       fromMailbox: sendingMailbox,
+      recipients: explicitRecipients.length > 0 ? explicitRecipients : undefined,
     }).catch((err) => {
       console.error('[Blast Route] Direct SMTP dispatch failed:', err)
     })

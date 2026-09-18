@@ -1,6 +1,6 @@
 import 'server-only'
 
-import { supabase, fetchLeads, insertBlastQueue, type LeadRow } from '@/lib/supabase'
+import { supabase, fetchLeads, insertBlastQueue, insertLeadRows, isValidUuid, type LeadRow } from '@/lib/supabase'
 import { sendMail } from '@/lib/server/mailer'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
 import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
@@ -9,6 +9,15 @@ export interface DirectBlastThrottling {
   minDelaySeconds: number
   maxDelaySeconds: number
   maxPerHour: number
+}
+
+export interface DirectBlastRecipient {
+  email: string
+  firstName?: string
+  lastName?: string
+  company?: string
+  phone?: string
+  customFields?: Record<string, string>
 }
 
 export interface DirectBlastInput {
@@ -20,6 +29,7 @@ export interface DirectBlastInput {
   leadCount?: number
   /** Mailbox to send from (e.g. payments@gateways.global). Falls back to the default SMTP_USER identity. */
   fromMailbox?: string
+  recipients?: DirectBlastRecipient[] | LeadRow[]
 }
 
 function jitterDelayMs(throttling: DirectBlastThrottling): number {
@@ -54,10 +64,42 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
   const { campaignId, domain, subject, bodyTemplate, throttling } = input
   const sendingMailbox = input.fromMailbox || process.env.SMTP_USER || `dispatch@${domain}`
 
-  const leads = (await fetchLeads(domain)).filter((l) => l.status === 'active')
-  const targetLeads = input.leadCount ? leads.slice(0, input.leadCount) : leads
+  let targetLeads: LeadRow[] = []
+
+  if (input.recipients && input.recipients.length > 0) {
+    targetLeads = input.recipients
+      .map((r: any) => ({
+        id: r.id || crypto.randomUUID(),
+        domain,
+        email: (r.email || '').trim().toLowerCase(),
+        first_name: r.first_name || r.firstName || '',
+        last_name: r.last_name || r.lastName || '',
+        company: r.company || '',
+        phone: r.phone || '',
+        status: 'active' as const,
+        tags: r.tags || ['campaign-blast'],
+        score: r.score ?? 50,
+        custom_fields: r.custom_fields || r.customFields || {},
+      }))
+      .filter((l) => l.email.includes('@'))
+
+    if (input.leadCount && input.leadCount > 0) {
+      targetLeads = targetLeads.slice(0, input.leadCount)
+    }
+
+    // Persist/upsert target leads to Supabase leads table
+    try {
+      await insertLeadRows(targetLeads)
+    } catch (err) {
+      console.warn('[blast-worker] Non-blocking: failed to upsert leads to Supabase:', err)
+    }
+  } else {
+    const leads = (await fetchLeads(domain)).filter((l) => l.status === 'active')
+    targetLeads = input.leadCount ? leads.slice(0, input.leadCount) : leads
+  }
 
   if (targetLeads.length === 0) {
+    console.warn(`[blast-worker] 0 active leads found for domain "${domain}" and campaign "${campaignId}". Skipping dispatch.`)
     await markCampaignStatus(campaignId, 'completed')
     return
   }
@@ -122,23 +164,28 @@ async function recordBlastResult(
 ): Promise<void> {
   if (!supabase) return
   try {
-    await supabase
+    let query = supabase
       .from('blast_queue')
       .update({
         status,
         sent_at: status === 'sent' ? new Date().toISOString() : null,
         error_message: errorMessage ?? null,
       })
-      .eq('campaign_id', campaignId)
       .eq('recipient_email', recipientEmail)
       .eq('status', 'pending')
+
+    if (isValidUuid(campaignId)) {
+      query = query.eq('campaign_id', campaignId)
+    }
+
+    await query
   } catch (err) {
     console.error('[blast-worker] Failed to record blast_queue result:', err)
   }
 }
 
 async function updateCampaignCounts(campaignId: string, sentCount: number, bouncedCount: number): Promise<void> {
-  if (!supabase) return
+  if (!supabase || !isValidUuid(campaignId)) return
   try {
     await supabase
       .from('campaigns')
@@ -149,8 +196,8 @@ async function updateCampaignCounts(campaignId: string, sentCount: number, bounc
   }
 }
 
-async function markCampaignStatus(campaignId: string, status: 'completed' | 'paused'): Promise<void> {
-  if (!supabase) return
+async function markCampaignStatus(campaignId: string, status: 'completed' | 'paused' | 'running'): Promise<void> {
+  if (!supabase || !isValidUuid(campaignId)) return
   try {
     await supabase
       .from('campaigns')
@@ -160,3 +207,4 @@ async function markCampaignStatus(campaignId: string, status: 'completed' | 'pau
     console.error('[blast-worker] Failed to mark campaign status:', err)
   }
 }
+

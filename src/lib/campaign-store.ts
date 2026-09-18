@@ -4,7 +4,10 @@ import {
   fetchMailboxes,
   fetchMailboxWarmup,
   fetchAuditLog,
+  fetchCampaigns,
+  insertCampaign,
   insertMailboxRow,
+  isValidUuid,
   isSupabaseConfigured,
   type SendStat,
   type MailboxWarmupRow,
@@ -127,7 +130,7 @@ export interface CampaignStore {
   toggleCampaignStatus: (id: string) => void
   cancelCampaign: (id: string) => void
   deleteCampaign: (id: string) => void
-  fireBlast: (campaignId: string) => Promise<void>
+  fireBlast: (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => Promise<void>
   setActiveCampaignId: (id: string | null) => void
   addRecentEvent: (event: BlastEvent) => void
   setRecentEvents: (events: BlastEvent[]) => void
@@ -552,10 +555,9 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     },
 
     createCampaign: (data: Partial<Campaign>) => {
+      const campaignUuid = data.id && isValidUuid(data.id) ? data.id : crypto.randomUUID()
       const newCampaign: Campaign = {
-        id:
-          data.id ||
-          `camp-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`,
+        id: campaignUuid,
         name: data.name || 'Untitled Blast Campaign',
         domain: data.domain || get().domain || 'gateways.global',
         subject: data.subject || '',
@@ -577,10 +579,17 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }
 
       set((state) => ({
-        campaigns: [newCampaign, ...state.campaigns],
+        campaigns: [newCampaign, ...state.campaigns.filter((c) => c.id !== newCampaign.id)],
         activeCampaignId:
           newCampaign.status === 'running' ? newCampaign.id : state.activeCampaignId,
       }))
+
+      // Asynchronously persist to Supabase
+      if (typeof window !== 'undefined') {
+        insertCampaign(newCampaign).catch((err) => {
+          console.warn('[store] Failed to persist campaign to Supabase:', err)
+        })
+      }
 
       return newCampaign
     },
@@ -670,7 +679,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }))
     },
 
-    fireBlast: async (campaignId: string) => {
+    fireBlast: async (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => {
       set((state) => ({
         campaigns: state.campaigns.map((c) =>
           c.id === campaignId ? { ...c, status: 'running' } : c
@@ -691,6 +700,8 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
               subject: campaign?.subject,
               bodyTemplate: campaign?.bodyTemplate,
               from_email: campaign?.throttling?.selectedMailboxes?.[0],
+              leads: options?.leads,
+              recipients: options?.recipients,
             }),
           })
         } catch {
@@ -810,11 +821,12 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       if (!isSupabaseConfigured) return
 
       const domain = get().domain
-      const [rows, mailboxRows, warmupRows, auditLogs] = await Promise.all([
+      const [rows, mailboxRows, warmupRows, auditLogs, campaignRows] = await Promise.all([
         fetchSendStats(domain),
         fetchMailboxes(domain),
         fetchMailboxWarmup(),
         fetchAuditLog({ limit: 20 }),
+        fetchCampaigns(domain),
       ])
 
       const activeRampDay = warmupRows.length > 0
@@ -869,6 +881,15 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       const bounceRate = totals.sent ? Math.round((totals.bounced / totals.sent) * 1000) / 10 : 0
       const spamRate = totals.sent ? Math.round((totals.bounced / totals.sent) * 10000) / 10000 : 0
 
+      // Merge real Supabase campaigns with any local valid-UUID campaigns
+      const currentCampaigns = get().campaigns
+      let mergedCampaigns = currentCampaigns
+      if (campaignRows.length > 0) {
+        const dbIds = new Set(campaignRows.map((c) => c.id))
+        const localOnly = currentCampaigns.filter((c) => !dbIds.has(c.id) && isValidUuid(c.id))
+        mergedCampaigns = [...localOnly, ...campaignRows]
+      }
+
       set({
         rampDay: activeRampDay,
         mailboxWarmup: warmupRows,
@@ -883,6 +904,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         recentWarmupRollback,
         sendStatsRows: rows,
         dataSource: 'supabase',
+        campaigns: mergedCampaigns,
         stats: {
           totalSent: totals.sent,
           deliveredRate,

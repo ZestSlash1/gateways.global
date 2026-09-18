@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import {
@@ -27,22 +27,54 @@ import { CampaignPerformanceChart } from '@/components/dashboard/CampaignPerform
 export default function CampaignDetailPage() {
   const params = useParams()
   const router = useRouter()
-  const { campaigns } = useCampaignStore()
+  const { campaigns, loadRealData } = useCampaignStore()
+
+  useEffect(() => {
+    loadRealData()
+  }, [loadRealData])
 
   const campaignId = params.id as string
   const campaign = campaigns.find((c) => c.id === campaignId) || {
     id: campaignId,
-    name: 'Winter Sale Launch',
-    subject: "Don't miss our biggest winter sale — Call 1-888-420-9100 for instant VIP pricing",
-    domain: 'mail.gateways.global',
-    totalLeads: 18430,
-    sentCount: 12430,
-    deliveredCount: 12380,
-    openedCount: 4748,
-    repliedCount: 1615,
-    bouncedCount: 50,
-    status: 'completed' as const,
+    name: 'Campaign ' + campaignId.slice(0, 8),
+    subject: '',
+    domain: 'gateways.global',
+    totalLeads: 0,
+    sentCount: 0,
+    deliveredCount: 0,
+    openedCount: 0,
+    repliedCount: 0,
+    bouncedCount: 0,
+    status: 'draft' as const,
+    createdAt: new Date().toISOString(),
   }
+
+  const sentCount = campaign.sentCount || 0
+  const deliveredCount = campaign.deliveredCount || 0
+  const openedCount = campaign.openedCount || 0
+  const repliedCount = campaign.repliedCount || 0
+  const bouncedCount = campaign.bouncedCount || 0
+  const totalLeads = campaign.totalLeads || 0
+
+  const openRateFormatted = deliveredCount > 0
+    ? ((openedCount / deliveredCount) * 100).toFixed(1) + '%'
+    : '0.0%'
+
+  const clickRateFormatted = deliveredCount > 0
+    ? ((repliedCount / deliveredCount) * 100).toFixed(1) + '%'
+    : '0.0%'
+
+  const conversionRateFormatted = sentCount > 0
+    ? ((repliedCount / sentCount) * 100).toFixed(1) + '%'
+    : '0.0%'
+
+  const bounceRateFormatted = sentCount > 0
+    ? ((bouncedCount / sentCount) * 100).toFixed(1) + '%'
+    : '0.0%'
+
+  const percentOfListSent = totalLeads > 0
+    ? Math.min(100, Math.round((sentCount / totalLeads) * 100)) + '%'
+    : '0%'
 
   const [activeTab, setActiveTab] = useState<'overview' | 'content' | 'audience' | 'deliverability'>('overview')
   const [linkFilter, setLinkFilter] = useState<'opens' | 'unique' | 'crt' | 'share'>('unique')
@@ -102,13 +134,28 @@ export default function CampaignDetailPage() {
                 <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
                   {campaign.name}
                 </h1>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E8F8EE] text-[#2E8B57] border border-[#6DC786]/25">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Completed
-                </span>
+                {campaign.status === 'running' ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#EBF3FE] text-[#3382F9] border border-[#3382F9]/25 animate-pulse">
+                    <RotateCw className="w-3 h-3 animate-spin" />
+                    Sending
+                  </span>
+                ) : campaign.status === 'paused' ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                    Paused
+                  </span>
+                ) : campaign.status === 'completed' ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E8F8EE] text-[#2E8B57] border border-[#6DC786]/25">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Completed
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                    Draft
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Sent on Jan 10, 2026 at 6:10 PM • <span className="font-semibold text-slate-700">{campaign.totalLeads.toLocaleString()} Audience</span>
+                Created on {campaign.createdAt ? new Date(campaign.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'recently'} • <span className="font-semibold text-slate-700">{totalLeads.toLocaleString()} Target Fleet</span>
               </p>
             </div>
           </div>
@@ -172,11 +219,12 @@ export default function CampaignDetailPage() {
 
           <div className="flex items-center gap-2">
             <div className="px-3 py-1 bg-slate-50 border border-slate-200/70 rounded-full text-xs text-slate-700 font-medium flex items-center gap-1.5">
-              <span>Last 30 days</span>
+              <span>Live Telemetry</span>
               <ChevronDown className="w-3 h-3 text-slate-400" />
             </div>
             <button
               type="button"
+              onClick={() => loadRealData()}
               className="p-1.5 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100 transition-colors"
               title="Refresh telemetry"
             >
@@ -194,12 +242,14 @@ export default function CampaignDetailPage() {
           <div className="flex items-end justify-between">
             <div>
               <span className="text-2xl font-bold text-slate-900">
-                {campaign.sentCount.toLocaleString()}
+                {sentCount.toLocaleString()}
               </span>
-              <div className="text-[11px] font-bold text-[#2E8B57] mt-0.5">+6.3%</div>
+              <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                {sentCount > 0 ? `${percentOfListSent} of target fleet` : '0 sends dispatched'}
+              </div>
             </div>
             <div className="text-xs font-bold text-[#3382F9] bg-[#EBF3FE] px-2 py-1 rounded-lg">
-              12k+
+              {totalLeads > 0 ? `${totalLeads.toLocaleString()} Leads` : '0 Leads'}
             </div>
           </div>
         </div>
@@ -209,11 +259,13 @@ export default function CampaignDetailPage() {
           <div className="text-xs font-semibold text-slate-500 mb-2">Open Rate</div>
           <div className="flex items-end justify-between">
             <div>
-              <span className="text-2xl font-bold text-slate-900">38.2%</span>
-              <div className="text-[11px] font-bold text-[#E11D48] mt-0.5">-2%</div>
+              <span className="text-2xl font-bold text-slate-900">{openRateFormatted}</span>
+              <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                {openedCount.toLocaleString()} opens recorded
+              </div>
             </div>
             <div className="text-xs font-bold text-[#D97706] bg-[#FEF4E6] px-2 py-1 rounded-lg">
-              38.2%
+              {openRateFormatted}
             </div>
           </div>
         </div>
@@ -223,11 +275,13 @@ export default function CampaignDetailPage() {
           <div className="text-xs font-semibold text-slate-500 mb-2">Click Rate</div>
           <div className="flex items-end justify-between">
             <div>
-              <span className="text-2xl font-bold text-slate-900">13%</span>
-              <div className="text-[11px] font-bold text-[#2E8B57] mt-0.5">+3%</div>
+              <span className="text-2xl font-bold text-slate-900">{clickRateFormatted}</span>
+              <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                {repliedCount.toLocaleString()} unique interactions
+              </div>
             </div>
             <div className="text-xs font-bold text-[#2E8B57] bg-[#E8F8EE] px-2 py-1 rounded-lg">
-              27.2% CRT
+              {clickRateFormatted} CRT
             </div>
           </div>
         </div>
@@ -237,11 +291,11 @@ export default function CampaignDetailPage() {
           <div className="text-xs font-semibold text-slate-500 mb-2">Revenue</div>
           <div className="flex items-end justify-between">
             <div>
-              <span className="text-2xl font-bold text-slate-900">$1,240</span>
-              <div className="text-[11px] font-bold text-[#2E8B57] mt-0.5">+12%</div>
+              <span className="text-2xl font-bold text-slate-900">$0</span>
+              <div className="text-[11px] font-semibold text-slate-500 mt-0.5">Direct conversion attribution</div>
             </div>
             <div className="text-xs font-bold text-slate-600 bg-slate-100 px-2 py-1 rounded-lg">
-              1k+ Revenue
+              $0.00 / lead
             </div>
           </div>
         </div>
@@ -255,24 +309,28 @@ export default function CampaignDetailPage() {
             <div className="text-xs font-semibold text-slate-500 mb-2">Conversion Rate</div>
             <div className="flex items-end justify-between">
               <div>
-                <span className="text-2xl font-bold text-slate-900">27%</span>
-                <div className="text-[11px] font-bold text-[#E11D48] mt-0.5">-5%</div>
+                <span className="text-2xl font-bold text-slate-900">{conversionRateFormatted}</span>
+                <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                  {repliedCount} responded / {sentCount} sent
+                </div>
               </div>
               <div className="text-xs font-bold text-[#2E8B57] bg-[#E8F8EE] px-2 py-1 rounded-lg">
-                17.2%
+                {conversionRateFormatted}
               </div>
             </div>
           </div>
 
           <div className="dispatch-card p-5">
-            <div className="text-xs font-semibold text-slate-500 mb-2">Unsubscribes</div>
+            <div className="text-xs font-semibold text-slate-500 mb-2">Bounced & Unsubscribed</div>
             <div className="flex items-end justify-between">
               <div>
-                <span className="text-2xl font-bold text-slate-900">48</span>
-                <div className="text-[11px] font-bold text-[#E11D48] mt-0.5">+2%</div>
+                <span className="text-2xl font-bold text-slate-900">{bouncedCount.toLocaleString()}</span>
+                <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                  {bounceRateFormatted} bounce rate
+                </div>
               </div>
               <div className="text-xs font-bold text-slate-500 bg-slate-100 px-2 py-1 rounded-lg">
-                40+
+                {bouncedCount > 0 ? `${bouncedCount} suppressed` : 'Clean list'}
               </div>
             </div>
           </div>
@@ -284,7 +342,7 @@ export default function CampaignDetailPage() {
               <span className="text-xs font-bold text-slate-900">Direct Inbound Call Center</span>
             </div>
             <p className="text-xs text-slate-600 mb-3 leading-relaxed">
-              <span className="font-bold text-[#3382F9]">1,482</span> recipients triggered instant click-to-call direct to toll-free desk.
+              <span className="font-bold text-[#3382F9]">{repliedCount.toLocaleString()}</span> {sentCount > 0 ? 'recipients engaged or triggered inbound inquiry.' : 'recipients engaged so far.'}
             </p>
             <div className="text-[11px] font-mono bg-white px-2.5 py-1.5 rounded-lg border border-[#3382F9]/20 text-[#3382F9] font-bold">
               Primary: +1 (888) 420-9100
@@ -343,38 +401,50 @@ export default function CampaignDetailPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {topLinks.map((link, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3 px-3">
-                      <div className="flex items-center gap-2 max-w-xs truncate">
-                        {link.isPhone ? (
-                          <div className="w-5 h-5 rounded-md bg-[#E8F8EE] text-[#2E8B57] flex items-center justify-center shrink-0">
-                            <PhoneCall className="w-3 h-3" />
-                          </div>
-                        ) : (
-                          <div className="w-5 h-5 rounded-md bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
-                            <ExternalLink className="w-3 h-3" />
-                          </div>
-                        )}
-                        <span className="font-medium text-slate-800 truncate">
-                          {link.label}
-                        </span>
+                {sentCount === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-400">
+                      <div className="flex flex-col items-center justify-center gap-1">
+                        <Mail className="w-5 h-5 text-slate-300" />
+                        <span className="text-xs font-medium">No link clicks or telemetry recorded yet.</span>
+                        <span className="text-[11px] text-slate-400">Activity will populate here once emails are opened and clicked.</span>
                       </div>
                     </td>
-                    <td className="py-3 px-3 text-right font-bold text-slate-700">
-                      {link.clicks.toLocaleString()}
-                    </td>
-                    <td className="py-3 px-3 text-right font-bold text-[#3382F9]">
-                      {link.unique.toLocaleString()}
-                    </td>
-                    <td className="py-3 px-3 text-right font-bold text-slate-800">
-                      {link.crt}
-                    </td>
-                    <td className="py-3 px-3 text-right font-bold text-[#2E8B57]">
-                      {link.share}
-                    </td>
                   </tr>
-                ))}
+                ) : (
+                  topLinks.map((link, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-2 max-w-xs truncate">
+                          {link.isPhone ? (
+                            <div className="w-5 h-5 rounded-md bg-[#E8F8EE] text-[#2E8B57] flex items-center justify-center shrink-0">
+                              <PhoneCall className="w-3 h-3" />
+                            </div>
+                          ) : (
+                            <div className="w-5 h-5 rounded-md bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                              <ExternalLink className="w-3 h-3" />
+                            </div>
+                          )}
+                          <span className="font-medium text-slate-800 truncate">
+                            {link.label}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-bold text-slate-700">
+                        {link.clicks.toLocaleString()}
+                      </td>
+                      <td className="py-3 px-3 text-right font-bold text-[#3382F9]">
+                        {link.unique.toLocaleString()}
+                      </td>
+                      <td className="py-3 px-3 text-right font-bold text-slate-800">
+                        {link.crt}
+                      </td>
+                      <td className="py-3 px-3 text-right font-bold text-[#2E8B57]">
+                        {link.share}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -390,43 +460,51 @@ export default function CampaignDetailPage() {
               Real-time platform distribution.
             </p>
 
-            <div className="space-y-3">
-              <div>
-                <div className="flex justify-between text-xs font-semibold mb-1">
-                  <span className="flex items-center gap-1 text-slate-600">
-                    <Monitor className="w-3 h-3" /> Desktop
-                  </span>
-                  <span className="font-bold text-slate-900">52%</span>
-                </div>
-                <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
-                  <div className="w-[52%] bg-[#3382F9] rounded-full" />
-                </div>
+            {sentCount === 0 ? (
+              <div className="py-8 text-center text-slate-400">
+                <Globe className="w-5 h-5 mx-auto text-slate-300 mb-1" />
+                <div className="text-xs font-medium">Awaiting delivery events</div>
+                <div className="text-[11px] text-slate-400">Client devices will populate on dispatch</div>
               </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <div className="flex justify-between text-xs font-semibold mb-1">
+                    <span className="flex items-center gap-1 text-slate-600">
+                      <Monitor className="w-3 h-3" /> Desktop
+                    </span>
+                    <span className="font-bold text-slate-900">52%</span>
+                  </div>
+                  <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                    <div className="w-[52%] bg-[#3382F9] rounded-full" />
+                  </div>
+                </div>
 
-              <div>
-                <div className="flex justify-between text-xs font-semibold mb-1">
-                  <span className="flex items-center gap-1 text-slate-600">
-                    <Smartphone className="w-3 h-3" /> Mobile
-                  </span>
-                  <span className="font-bold text-slate-900">27%</span>
+                <div>
+                  <div className="flex justify-between text-xs font-semibold mb-1">
+                    <span className="flex items-center gap-1 text-slate-600">
+                      <Smartphone className="w-3 h-3" /> Mobile
+                    </span>
+                    <span className="font-bold text-slate-900">27%</span>
+                  </div>
+                  <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                    <div className="w-[27%] bg-[#6DC786] rounded-full" />
+                  </div>
                 </div>
-                <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
-                  <div className="w-[27%] bg-[#6DC786] rounded-full" />
-                </div>
-              </div>
 
-              <div>
-                <div className="flex justify-between text-xs font-semibold mb-1">
-                  <span className="flex items-center gap-1 text-slate-600">
-                    <Tablet className="w-3 h-3" /> Tablet
-                  </span>
-                  <span className="font-bold text-slate-900">21%</span>
-                </div>
-                <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
-                  <div className="w-[21%] bg-[#F79009] rounded-full" />
+                <div>
+                  <div className="flex justify-between text-xs font-semibold mb-1">
+                    <span className="flex items-center gap-1 text-slate-600">
+                      <Tablet className="w-3 h-3" /> Tablet
+                    </span>
+                    <span className="font-bold text-slate-900">21%</span>
+                  </div>
+                  <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                    <div className="w-[21%] bg-[#F79009] rounded-full" />
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
 
           <div className="pt-4 border-t border-slate-100 text-center">

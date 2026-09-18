@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useCampaignStore } from '@/lib/campaign-store'
 import { useBlastDraftStore } from '@/lib/blast-draft-store'
-import { insertAuditLog } from '@/lib/supabase'
+import { insertAuditLog, insertLeadRows } from '@/lib/supabase'
 import {
   Step1CampaignType,
 } from '@/components/campaigns/wizard/Step1CampaignType'
@@ -438,7 +438,36 @@ export default function NewCampaignPage() {
 
       // 4. If Launch Now, trigger blast sequence
       if (scheduleType === 'now') {
-        await fireBlast(newCampaign.id)
+        const leadsPayload = parsedData.leads.map((l) => ({
+          email: l.email.trim().toLowerCase(),
+          firstName: l.firstName || '',
+          lastName: l.lastName || '',
+          company: l.company || '',
+          phone: l.phone || '',
+          metadata: l.customFields || {},
+        }))
+
+        if (leadsPayload.length > 0) {
+          const leadRows = leadsPayload.map((l) => ({
+            id: crypto.randomUUID(),
+            domain: activeDomain,
+            email: l.email,
+            first_name: l.firstName,
+            last_name: l.lastName,
+            company: l.company,
+            phone: l.phone,
+            status: 'active' as const,
+            tags: ['wizard-upload', campaignName],
+            score: 50,
+            custom_fields: l.metadata,
+          }))
+
+          insertLeadRows(leadRows).catch((err) => {
+            console.warn('[wizard] Non-blocking: failed to save leads to Supabase:', err)
+          })
+        }
+
+        await fireBlast(newCampaign.id, { leads: leadsPayload })
       }
 
       // 5. Clear draft and redirect to /campaigns

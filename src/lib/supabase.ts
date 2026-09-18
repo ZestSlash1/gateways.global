@@ -302,16 +302,55 @@ export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
   }
 }
 
+export function isValidUuid(id: unknown): boolean {
+  if (typeof id !== 'string') return false
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id.trim())
+}
+
 export async function insertCampaign(
-  campaignData: Partial<Campaign> & Record<string, unknown>
+  campaignData: Partial<Campaign> | Record<string, any>
 ): Promise<{ data: any; error: any }> {
+  const raw = campaignData as any
+  const id = isValidUuid(raw.id) ? String(raw.id) : crypto.randomUUID()
+  const domain = (raw.domain as string) || 'gateways.global'
+  const name = (raw.name as string) || `Campaign ${id.slice(0, 8)}`
+  const subject = (raw.subject as string) || ''
+  const body_template = (raw.body_template ?? raw.bodyTemplate ?? '') as string
+  const status = (raw.status as string) || 'draft'
+  const total_leads = Number(raw.total_leads ?? raw.totalLeads ?? 0)
+  const sent_count = Number(raw.sent_count ?? raw.sentCount ?? 0)
+  const delivered_count = Number(raw.delivered_count ?? raw.deliveredCount ?? 0)
+  const opened_count = Number(raw.opened_count ?? raw.openedCount ?? 0)
+  const replied_count = Number(raw.replied_count ?? raw.repliedCount ?? 0)
+  const bounced_count = Number(raw.bounced_count ?? raw.bouncedCount ?? 0)
+  const throttling = raw.throttling || {
+    minDelaySeconds: 20,
+    maxDelaySeconds: 45,
+    maxPerHour: 180,
+    selectedMailboxes: [],
+  }
+
+  const row = {
+    id,
+    domain,
+    name,
+    subject,
+    body_template,
+    status,
+    total_leads,
+    sent_count,
+    delivered_count,
+    opened_count,
+    replied_count,
+    bounced_count,
+    throttling,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }
+
   if (!supabase) {
     return {
-      data: {
-        id: campaignData?.id || `camp-${Date.now()}`,
-        created_at: new Date().toISOString(),
-        ...campaignData,
-      },
+      data: row,
       error: null,
     }
   }
@@ -319,7 +358,7 @@ export async function insertCampaign(
   try {
     const { data, error } = await supabase
       .from('campaigns')
-      .insert(campaignData)
+      .insert(row)
       .select()
       .single()
 
@@ -327,18 +366,19 @@ export async function insertCampaign(
       console.error('Error inserting Supabase campaign:', error)
     }
 
-    return { data, error }
+    return { data: data || row, error }
   } catch (err) {
     console.error('Exception inserting Supabase campaign:', err)
-    return { data: null, error: err }
+    return { data: row, error: err }
   }
 }
 
 export interface BlastQueueLead {
-  campaign_id: string
+  campaign_id?: string | null
   recipient_email: string
   recipient_data?: any
   status: string
+  assigned_mailbox?: string
 }
 
 export async function insertBlastQueue(
@@ -348,6 +388,11 @@ export async function insertBlastQueue(
     return { count: 0, error: null }
   }
 
+  const cleanedLeads = leads.map((item) => ({
+    ...item,
+    campaign_id: isValidUuid(item.campaign_id) ? item.campaign_id : null,
+  }))
+
   if (!supabase) {
     return { count: leads.length, error: null }
   }
@@ -355,7 +400,7 @@ export async function insertBlastQueue(
   try {
     const { data, error } = await supabase
       .from('blast_queue')
-      .insert(leads)
+      .insert(cleanedLeads)
       .select('id')
 
     if (error) {
@@ -375,6 +420,11 @@ export async function updateCampaignStatus(
   status: string
 ): Promise<{ ok: boolean }> {
   if (!campaignId) {
+    return { ok: false }
+  }
+
+  if (!isValidUuid(campaignId)) {
+    console.warn(`[Supabase] Cannot update campaign status for non-UUID: "${campaignId}"`)
     return { ok: false }
   }
 
