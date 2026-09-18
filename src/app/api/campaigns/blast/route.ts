@@ -13,7 +13,7 @@ import {
 } from '@/lib/listmonk'
 import { isSmtpConfigured } from '@/lib/server/mailer'
 import { dispatchBlastDirect } from '@/lib/server/blast-worker'
-import { updateCampaignStatus, fetchLeads } from '@/lib/supabase'
+import { updateCampaignStatus, updateCampaignRecord, deleteCampaignRecord, fetchLeads } from '@/lib/supabase'
 import { checkWarmupAllowed } from '@/lib/warmup-guard'
 
 export async function POST(req: NextRequest) {
@@ -49,6 +49,8 @@ export async function POST(req: NextRequest) {
     leadCount,
     leads: inputLeads,
     recipients: inputRecipients,
+    status: explicitStatus,
+    throttling,
   } = parsed.data
 
   // Direct-SMTP path: mailcow is dialed directly for sending campaigns.
@@ -56,6 +58,22 @@ export async function POST(req: NextRequest) {
   // campaignId here is the Supabase `campaigns` row id.
   if (isSmtpConfigured()) {
     const id = String(campaignId)
+
+    if (action === 'delete') {
+      await deleteCampaignRecord(id)
+      return NextResponse.json({ ok: true, campaignId: id, status: 'deleted' })
+    }
+
+    if (action === 'modify') {
+      const updates: Record<string, any> = {}
+      if (name) updates.name = name
+      if (subject) updates.subject = subject
+      if (bodyTemplate || body) updates.body_template = bodyTemplate || body
+      if (explicitStatus) updates.status = explicitStatus
+      if (throttling) updates.throttling = throttling
+      await updateCampaignRecord(id, updates)
+      return NextResponse.json({ ok: true, campaignId: id, status: 'modified' })
+    }
 
     if (action === 'pause' || action === 'cancel') {
       await updateCampaignStatus(id, action === 'pause' ? 'paused' : 'completed')

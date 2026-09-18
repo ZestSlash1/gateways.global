@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { DispatchLogo } from '@/components/brand/DispatchLogo'
 import {
   LayoutDashboard,
@@ -17,12 +17,20 @@ import {
   Menu,
   X,
   Sparkles,
+  LogOut,
+  LogIn,
+  User as UserIcon,
+  ShieldCheck,
 } from 'lucide-react'
 
 export function AppNavbar() {
   const pathname = usePathname()
+  const router = useRouter()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [hasNotification, setHasNotification] = useState(true)
+  const [currentUser, setCurrentUser] = useState<{ email?: string; role?: string } | null>(null)
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
 
   // Navigation routes matching Behance pill bar
   const navItems = [
@@ -34,10 +42,53 @@ export function AppNavbar() {
     { label: 'Settings', href: '/settings', icon: Settings },
   ]
 
-  // Close mobile menu on route change
+  // Close menus on route change
   useEffect(() => {
     setMobileMenuOpen(false)
+    setUserMenuOpen(false)
   }, [pathname])
+
+  // Check current session
+  useEffect(() => {
+    fetch('/session')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.user) {
+          setCurrentUser(data.user)
+        } else {
+          setCurrentUser(null)
+        }
+      })
+      .catch(() => {})
+  }, [pathname])
+
+  // Close profile dropdown on outside click
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest('.profile-menu-container')) {
+        setUserMenuOpen(false)
+      }
+    }
+    window.addEventListener('click', handleClickOutside)
+    return () => window.removeEventListener('click', handleClickOutside)
+  }, [])
+
+  const handleLogout = async () => {
+    setIsLoggingOut(true)
+    try {
+      await fetch('/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      })
+    } catch {
+      // ignore
+    }
+    setUserMenuOpen(false)
+    setIsLoggingOut(false)
+    router.push('/login')
+    router.refresh()
+  }
 
   const isActive = (href: string) => {
     if (href === '/') return pathname === '/'
@@ -104,23 +155,73 @@ export function AppNavbar() {
             )}
           </button>
 
-          {/* User Profile Avatar */}
-          <div className="flex items-center gap-2 pl-1 sm:pl-2 border-l border-slate-200/80">
-            <div className="relative cursor-pointer">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#0A041A] to-[#3382F9] p-[1.5px] shadow-sm">
-                <div className="w-full h-full rounded-full bg-white flex items-center justify-center font-bold text-xs text-slate-800 uppercase">
-                  DF
+          {/* User Profile Avatar & Dropdown Menu */}
+          <div className="relative profile-menu-container flex items-center gap-2 pl-1 sm:pl-2 border-l border-slate-200/80">
+            {currentUser ? (
+              <button
+                type="button"
+                onClick={() => setUserMenuOpen(!userMenuOpen)}
+                className="relative cursor-pointer group focus:outline-none"
+                title="Account Menu"
+              >
+                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#0A041A] to-[#3382F9] p-[1.5px] shadow-sm group-hover:scale-105 transition-transform">
+                  <div className="w-full h-full rounded-full bg-white flex items-center justify-center font-bold text-[11px] text-slate-800 uppercase">
+                    {currentUser.email ? currentUser.email.slice(0, 2).toUpperCase() : 'OP'}
+                  </div>
+                </div>
+                <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-[#6DC786] rounded-full ring-2 ring-white" />
+              </button>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0A041A] text-white text-xs font-semibold rounded-full hover:bg-slate-800 transition-colors shadow-xs"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Log In</span>
+              </Link>
+            )}
+
+            {/* Desktop Profile Dropdown Popover */}
+            {userMenuOpen && currentUser && (
+              <div className="absolute right-0 top-11 z-50 w-56 bg-white rounded-2xl shadow-xl border border-slate-200/90 py-2 px-2 animate-in fade-in zoom-in-95 duration-150">
+                <div className="px-3 py-2 border-b border-slate-100">
+                  <div className="flex items-center justify-between gap-1 mb-0.5">
+                    <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
+                      Signed In As
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 text-[9px] font-bold uppercase">
+                      {currentUser.role || 'Operator'}
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-slate-900 truncate">
+                    {currentUser.email || 'operator@gateways.global'}
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span className="text-[10px] text-emerald-700 font-medium">Session Active</span>
+                  </div>
+                </div>
+
+                <div className="pt-1.5">
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    disabled={isLoggingOut}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer text-left"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{isLoggingOut ? 'Logging out...' : 'Log Out'}</span>
+                  </button>
                 </div>
               </div>
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-[#6DC786] rounded-full ring-2 ring-white" />
-            </div>
+            )}
           </div>
 
           {/* Mobile Menu Toggle Button */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="lg:hidden p-1.5 rounded-full hover:bg-slate-100 text-slate-700 ml-1"
+            className="lg:hidden p-1.5 rounded-full hover:bg-slate-100 text-slate-700 ml-1 cursor-pointer"
             aria-label="Toggle navigation menu"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -130,25 +231,60 @@ export function AppNavbar() {
 
       {/* Mobile Drawer Menu */}
       {mobileMenuOpen && (
-        <div className="lg:hidden mt-2 p-3 bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200/80 shadow-lg space-y-1 animate-in fade-in slide-in-from-top-2 duration-200">
-          {navItems.map((item) => {
-            const active = isActive(item.href)
-            const Icon = item.icon
-            return (
+        <div className="lg:hidden mt-2 p-3 bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200/80 shadow-lg space-y-2 animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="space-y-1">
+            {navItems.map((item) => {
+              const active = isActive(item.href)
+              const Icon = item.icon
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-[#0A041A] text-white'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{item.label}</span>
+                </Link>
+              )
+            })}
+          </div>
+
+          {/* Mobile Profile & Logout Section */}
+          <div className="pt-2 border-t border-slate-200/70 px-1">
+            {currentUser ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between px-2 text-xs">
+                  <span className="font-semibold text-slate-800 truncate">
+                    {currentUser.email || 'operator@gateways.global'}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase">
+                    {currentUser.role || 'Operator'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  disabled={isLoggingOut}
+                  className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{isLoggingOut ? 'Logging out...' : 'Log Out'}</span>
+                </button>
+              </div>
+            ) : (
               <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-[#0A041A] text-white'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                }`}
+                href="/login"
+                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[#0A041A] text-white text-xs font-semibold transition-colors"
               >
-                <Icon className="w-4 h-4" />
-                <span>{item.label}</span>
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Log In</span>
               </Link>
-            )
-          })}
+            )}
+          </div>
         </div>
       )}
     </header>

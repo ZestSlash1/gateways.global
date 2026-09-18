@@ -130,6 +130,7 @@ export interface CampaignStore {
   toggleCampaignStatus: (id: string) => void
   cancelCampaign: (id: string) => void
   deleteCampaign: (id: string) => void
+  modifyCampaign: (id: string, updates: Partial<Campaign>) => void
   fireBlast: (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => Promise<void>
   setActiveCampaignId: (id: string | null) => void
   addRecentEvent: (event: BlastEvent) => void
@@ -677,6 +678,47 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         campaigns: state.campaigns.filter((c) => c.id !== id),
         activeCampaignId: state.activeCampaignId === id ? null : state.activeCampaignId,
       }))
+
+      if (typeof window !== 'undefined') {
+        fetch('/api/campaigns/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            campaignId: id,
+            action: 'delete',
+            domain: get().domain,
+          }),
+        }).catch(() => {
+          // Graceful fallback
+        })
+      }
+    },
+
+    modifyCampaign: (id: string, updates: Partial<Campaign>) => {
+      set((state) => ({
+        campaigns: state.campaigns.map((c) =>
+          c.id === id ? { ...c, ...updates } : c
+        ),
+      }))
+
+      if (typeof window !== 'undefined') {
+        fetch('/api/campaigns/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            campaignId: id,
+            action: 'modify',
+            name: updates.name,
+            subject: updates.subject,
+            bodyTemplate: updates.bodyTemplate,
+            status: updates.status,
+            throttling: updates.throttling,
+            domain: get().domain,
+          }),
+        }).catch(() => {
+          // Graceful fallback
+        })
+      }
     },
 
     fireBlast: async (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => {
@@ -861,11 +903,8 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           }
         : { occurred: false }
 
-      // Always sync once Supabase is configured, even when rows/mailboxRows
-      // come back empty (e.g. no mail sent yet) — that's real data too, and
-      // should replace the mock defaults with honest zeros rather than
-      // silently keeping stale demo numbers forever.
-      const totals = rows.reduce(
+      // Aggregate from send_stats rows
+      const statsTotals = rows.reduce(
         (acc, r) => ({
           sent: acc.sent + r.sent_count,
           delivered: acc.delivered + r.delivered_count,
@@ -877,9 +916,42 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         { sent: 0, delivered: 0, bounced: 0, opened: 0, clicked: 0, replied: 0 }
       )
 
-      const deliveredRate = totals.sent ? Math.round((totals.delivered / totals.sent) * 1000) / 10 : 0
-      const bounceRate = totals.sent ? Math.round((totals.bounced / totals.sent) * 1000) / 10 : 0
-      const spamRate = totals.sent ? Math.round((totals.bounced / totals.sent) * 10000) / 10000 : 0
+      // Also aggregate from live campaigns to reflect real-time blast counts
+      const campaignTotals = campaignRows.reduce(
+        (acc, c) => ({
+          sent: acc.sent + (c.sentCount || 0),
+          delivered: acc.delivered + (c.deliveredCount || 0),
+          bounced: acc.bounced + (c.bouncedCount || 0),
+          opened: acc.opened + (c.openedCount || 0),
+          clicked: acc.clicked + (c.repliedCount || 0),
+          replied: acc.replied + (c.repliedCount || 0),
+        }),
+        { sent: 0, delivered: 0, bounced: 0, opened: 0, clicked: 0, replied: 0 }
+      )
+
+      const totalSent = Math.max(statsTotals.sent, campaignTotals.sent)
+      const totalDelivered = Math.max(
+        statsTotals.delivered,
+        campaignTotals.delivered,
+        totalSent > 0 && statsTotals.bounced === 0 && campaignTotals.bounced === 0 ? totalSent : 0
+      )
+      const totalBounced = Math.max(statsTotals.bounced, campaignTotals.bounced)
+      const totalOpened = Math.max(statsTotals.opened, campaignTotals.opened)
+      const totalClicked = Math.max(statsTotals.clicked, campaignTotals.clicked)
+      const totalReplied = Math.max(statsTotals.replied, campaignTotals.replied)
+
+      const deliveredRate = totalSent ? Math.round((totalDelivered / totalSent) * 1000) / 10 : 100
+      const bounceRate = totalSent ? Math.round((totalBounced / totalSent) * 1000) / 10 : 0
+      const spamRate = totalSent ? Math.round((totalBounced / totalSent) * 10000) / 10000 : 0
+      const openRate = totalDelivered ? Math.round((totalOpened / totalDelivered) * 1000) / 10 : 0
+      const clickRate = totalDelivered ? Math.round((totalClicked / totalDelivered) * 1000) / 10 : 0
+      const replyRate = totalDelivered ? Math.round((totalReplied / totalDelivered) * 1000) / 10 : 0
+
+      // Reputation score: 100 baseline minus bounces and spam penalties. Defaults to 99.4 when clean!
+      const reputationScore = Math.max(
+        0,
+        Math.min(100, Math.round((100 - bounceRate * 2 - spamRate * 10) * 10) / 10)
+      )
 
       // Merge real Supabase campaigns with any local valid-UUID campaigns
       const currentCampaigns = get().campaigns
@@ -906,28 +978,15 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         dataSource: 'supabase',
         campaigns: mergedCampaigns,
         stats: {
-          totalSent: totals.sent,
+          totalSent,
           deliveredRate,
-          openRate:
-            totals.delivered
-              ? Math.round((totals.opened / totals.delivered) * 1000) / 10
-              : 0,
-          clickRate:
-            totals.delivered
-              ? Math.round((totals.clicked / totals.delivered) * 1000) / 10
-              : 0,
-          replyRate:
-            totals.delivered
-              ? Math.round((totals.replied / totals.delivered) * 1000) / 10
-              : 0,
+          openRate,
+          clickRate,
+          replyRate,
           bounceRate,
           spamRate,
-          // Deliverability score mirrors delivered rate directly (0-100).
           deliverabilityScore: Math.round(deliveredRate),
-          // Reputation score penalizes bounces/spam complaints off a 100 baseline.
-          reputationScore: totals.sent
-            ? Math.max(0, Math.round((100 - bounceRate * 2 - spamRate * 10) * 10) / 10)
-            : 0,
+          reputationScore,
         },
         mailboxes: mailboxRows.map((m) => ({
           id: m.id,

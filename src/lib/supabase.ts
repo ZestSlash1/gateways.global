@@ -450,6 +450,65 @@ export async function updateCampaignStatus(
   }
 }
 
+export async function updateCampaignRecord(
+  campaignId: string,
+  updates: Record<string, any>
+): Promise<{ ok: boolean; error?: any }> {
+  if (!campaignId || !isValidUuid(campaignId)) {
+    return { ok: false }
+  }
+
+  if (!supabase) {
+    return { ok: true }
+  }
+
+  try {
+    const { error } = await supabase
+      .from('campaigns')
+      .update({ ...updates, updated_at: new Date().toISOString() })
+      .eq('id', campaignId)
+
+    if (error) {
+      console.error('Error updating campaign in Supabase:', error)
+      return { ok: false, error }
+    }
+
+    return { ok: true }
+  } catch (err) {
+    console.error('Exception updating campaign in Supabase:', err)
+    return { ok: false, error: err }
+  }
+}
+
+export async function deleteCampaignRecord(
+  campaignId: string
+): Promise<{ ok: boolean; error?: any }> {
+  if (!campaignId || !isValidUuid(campaignId)) {
+    return { ok: false }
+  }
+
+  if (!supabase) {
+    return { ok: true }
+  }
+
+  try {
+    // 1. Remove queued recipients for this campaign
+    await supabase.from('blast_queue').delete().eq('campaign_id', campaignId)
+    // 2. Remove campaign record
+    const { error } = await supabase.from('campaigns').delete().eq('id', campaignId)
+
+    if (error) {
+      console.error('Error deleting campaign from Supabase:', error)
+      return { ok: false, error }
+    }
+
+    return { ok: true }
+  } catch (err) {
+    console.error('Exception deleting campaign from Supabase:', err)
+    return { ok: false, error: err }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Leads
 // ---------------------------------------------------------------------------

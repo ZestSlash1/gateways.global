@@ -28,6 +28,7 @@ export default function OverviewPage() {
     bouncesYesterday,
     complaintsYesterday,
     recentWarmupRollback,
+    campaigns,
   } = useCampaignStore()
   const leadsCount = useLeadsStore((state) => state.leads.length)
   const loadRealLeads = useLeadsStore((state) => state.loadRealData)
@@ -37,6 +38,11 @@ export default function OverviewPage() {
     loadRealData()
     loadRealLeads()
   }, [loadRealData, loadRealLeads])
+
+  const totalAudience = Math.max(
+    leadsCount,
+    campaigns.reduce((sum, c) => sum + (c.totalLeads || 0), 0)
+  )
 
   return (
     <div className="space-y-6 pb-12">
@@ -55,7 +61,7 @@ export default function OverviewPage() {
           <BehanceStatCards
             totalSent={stats.totalSent}
             openRate={stats.openRate}
-            newSubscribers={leadsCount}
+            newSubscribers={totalAudience}
           />
 
           {/* Main Campaign Performance Multi-Line Chart */}

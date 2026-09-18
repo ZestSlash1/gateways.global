@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { LiquidGlassWrapper } from './LiquidGlassWrapper'
 import { useCampaignStore } from '@/lib/campaign-store'
 import {
@@ -22,6 +22,8 @@ import {
   ShieldCheck,
   Send,
   Square,
+  LogOut,
+  LogIn,
 } from 'lucide-react'
 
 interface SidebarContentProps {
@@ -30,8 +32,37 @@ interface SidebarContentProps {
 
 export function SidebarContent({ onNavigate }: SidebarContentProps = {}) {
   const pathname = usePathname()
+  const router = useRouter()
   const { isLive, setLaunchModalOpen, campaigns, pauseCampaign } = useCampaignStore()
   const [currentHash, setCurrentHash] = useState('')
+  const [currentUser, setCurrentUser] = useState<{ email?: string; role?: string } | null>(null)
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
+
+  useEffect(() => {
+    fetch('/session')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.user) setCurrentUser(data.user)
+      })
+      .catch(() => {})
+  }, [pathname])
+
+  const handleLogout = async () => {
+    setIsLoggingOut(true)
+    try {
+      await fetch('/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      })
+    } catch {
+      // ignore
+    }
+    setIsLoggingOut(false)
+    onNavigate?.()
+    router.push('/login')
+    router.refresh()
+  }
 
   useEffect(() => {
     setCurrentHash(window.location.hash)
@@ -219,8 +250,42 @@ export function SidebarContent({ onNavigate }: SidebarContentProps = {}) {
         </div>
       </div>
 
-      {/* Footer info / Trust stamp */}
-      <div className="flex flex-col gap-3 pt-4 border-t border-slate-200/60 mt-auto">
+      {/* Footer info & User Auth Profile */}
+      <div className="flex flex-col gap-2.5 pt-3 border-t border-slate-200/60 mt-auto">
+        {currentUser ? (
+          <div className="bg-white/80 rounded-xl p-2.5 border border-slate-200/60 flex items-center justify-between gap-2 shadow-xs">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-bold text-slate-800 truncate">
+                {currentUser.email || 'operator@gateways.global'}
+              </div>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className="text-[9px] uppercase tracking-wider text-slate-500 font-semibold">
+                  {currentUser.role || 'Operator'}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={isLoggingOut}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
+              title="Log Out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : (
+          <Link
+            href="/login"
+            onClick={() => onNavigate?.()}
+            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl bg-[#0A041A] text-white text-xs font-semibold hover:bg-slate-800 transition-colors"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Log In</span>
+          </Link>
+        )}
+
         <div className="bg-slate-50/80 rounded-xl p-2.5 border border-slate-200/50 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
           <div className="text-[11px] leading-tight">
