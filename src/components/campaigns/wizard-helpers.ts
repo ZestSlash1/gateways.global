@@ -9,7 +9,7 @@ export function validateAudienceStep(
   campaignName: string,
   validLeadCount: number
 ): StepValidationResult {
-  if (!campaignName || !campaignName.trim()) {
+  if (!campaignName || !String(campaignName).trim()) {
     return { isValid: false, error: 'Please enter a campaign name.' }
   }
   if (!validLeadCount || validLeadCount <= 0) {
@@ -22,10 +22,10 @@ export function validateMessageStep(
   subject: string,
   body: string
 ): StepValidationResult {
-  if (!subject || !subject.trim()) {
+  if (!subject || !String(subject).trim()) {
     return { isValid: false, error: 'Subject line is required.' }
   }
-  if (!body || !body.trim()) {
+  if (!body || !String(body).trim()) {
     return { isValid: false, error: 'Email body is required.' }
   }
   return { isValid: true }

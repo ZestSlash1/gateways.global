@@ -288,24 +288,28 @@ export default function NewCampaignPage() {
   // Step Validation
   const validateCurrentStep = (step: number): { isValid: boolean; error?: string } => {
     if (step === 1) {
-      if (!campaignName.trim()) {
+      if (!String(campaignName || '').trim()) {
         return { isValid: false, error: 'Please enter a campaign name.' }
       }
       return { isValid: true }
     }
 
     if (step === 2) {
-      if (parsedData.leads.length === 0) {
+      if (!parsedData?.leads || parsedData.leads.length === 0) {
         return { isValid: false, error: 'Please upload or paste at least one valid lead.' }
       }
       return { isValid: true }
     }
 
     if (step === 3) {
-      if (!subject.trim()) {
+      if (!String(subject || '').trim()) {
         return { isValid: false, error: 'Please specify an email subject line.' }
       }
-      const hasContent = blocks.some((b) => b.enabled && b.content.trim().length > 0) || rawHtml.trim().length > 0
+      const cleanRawHtml = String(rawHtml || '').trim()
+      const hasContent =
+        (blocks || []).some(
+          (b) => b && b.enabled && String(b.content || '').trim().length > 0
+        ) || cleanRawHtml.length > 0
       if (!hasContent) {
         return { isValid: false, error: 'Please add content to your email copy.' }
       }
@@ -313,7 +317,7 @@ export default function NewCampaignPage() {
     }
 
     if (step === 4) {
-      if (throttling.selectedMailboxes.length === 0) {
+      if (!throttling?.selectedMailboxes || throttling.selectedMailboxes.length === 0) {
         return { isValid: false, error: 'Please select at least one sender mailbox.' }
       }
       if (throttling.minDelaySeconds > throttling.maxDelaySeconds) {
@@ -369,17 +373,18 @@ export default function NewCampaignPage() {
   // priority when present, since that's what the live preview renders too.
   // Otherwise fall back to the plain-text synthesis from the visual blocks.
   const composeBodyTemplate = () => {
-    if (rawHtml.trim().length > 0) {
+    const cleanRawHtml = String(rawHtml || '').trim()
+    if (cleanRawHtml.length > 0) {
       return rawHtml
     }
 
-    return blocks
-      .filter((b) => b.enabled)
+    return (blocks || [])
+      .filter((b) => b && b.enabled)
       .map((b) => {
         if (b.type === 'callback-phone') {
-          return `\n---\n📞 Direct Callback Hotline: ${callbackPhoneSettings.displayFormattedNumber}\n🟢 ${callbackPhoneSettings.hoursText}\nClick to call: tel:${callbackPhoneSettings.phoneNumber}\n---`
+          return `\n---\n📞 Direct Callback Hotline: ${callbackPhoneSettings?.displayFormattedNumber || '+1 (888) 492-7100'}\n🟢 ${callbackPhoneSettings?.hoursText || 'Mon-Fri 9am-6pm EST'}\nClick to call: tel:${callbackPhoneSettings?.phoneNumber || '+18884927100'}\n---`
         }
-        return b.content
+        return String(b.content || '')
       })
       .join('\n\n')
   }
@@ -438,14 +443,27 @@ export default function NewCampaignPage() {
 
       // 4. If Launch Now, trigger blast sequence
       if (scheduleType === 'now') {
-        const leadsPayload = parsedData.leads.map((l) => ({
-          email: l.email.trim().toLowerCase(),
-          firstName: l.firstName || '',
-          lastName: l.lastName || '',
-          company: l.company || '',
-          phone: l.phone || '',
-          metadata: l.customFields || {},
-        }))
+        const leadsPayload = (parsedData?.leads || [])
+          .map((l: any) => {
+            const rawEmail =
+              l.email ||
+              l.Email ||
+              l['Email Address'] ||
+              l['email_address'] ||
+              l['contact_email'] ||
+              Object.values(l).find((v) => typeof v === 'string' && v.includes('@')) ||
+              ''
+            const email = String(rawEmail || '').trim().toLowerCase()
+            return {
+              email,
+              firstName: String(l.firstName || l.FirstName || l['First Name'] || '').trim(),
+              lastName: String(l.lastName || l.LastName || l['Last Name'] || '').trim(),
+              company: String(l.company || l.Company || l['Company Name'] || '').trim(),
+              phone: String(l.phone || l.Phone || l['Phone Number'] || '').trim(),
+              metadata: l.customFields || {},
+            }
+          })
+          .filter((l) => l.email.length > 0 && l.email.includes('@'))
 
         if (leadsPayload.length > 0) {
           const leadRows = leadsPayload.map((l) => ({

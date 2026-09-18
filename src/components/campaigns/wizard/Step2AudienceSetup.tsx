@@ -94,7 +94,7 @@ export function Step2AudienceSetup({
   useEffect(() => {
     let isCurrent = true
     async function processLeads() {
-      if (!rawCsv.trim()) {
+      if (!rawCsv || !String(rawCsv).trim()) {
         setParsedData({ headers: [], leads: [], invalidCount: 0 })
         setSuppressionResults([], [])
         return

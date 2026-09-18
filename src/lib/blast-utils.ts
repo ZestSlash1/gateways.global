@@ -149,6 +149,7 @@ export function parseCsvLeads(rawCsv: string): ParsedLeadsResult {
     const emailValue = emailHeader ? (record[emailHeader] ?? '').trim() : ''
 
     if (isValidEmail(emailValue)) {
+      record.email = emailValue
       leads.push(record)
     } else {
       invalidCount++
