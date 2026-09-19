@@ -9,8 +9,14 @@ import {
   AlertCircle,
   Users,
   ArrowRight,
+  AlertTriangle,
+  Ban,
+  ShieldAlert,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
 } from 'lucide-react'
-import { parseContactsFile, ParseResult } from '@/lib/csv-importer'
+import { parseContactsFile, applyDomainAudit, ParseResult, ContactStatus } from '@/lib/csv-importer'
 import { useModalA11y } from '@/components/ui/modal-trap'
 
 interface CsvUploadModalProps {
@@ -18,6 +24,8 @@ interface CsvUploadModalProps {
   onClose: () => void
   onImportComplete?: (result: ParseResult) => void
 }
+
+const OVERRIDABLE_STATUSES: ReadonlySet<ContactStatus> = new Set(['likely-typo-domain', 'already-suppressed'])
 
 export function CsvUploadModal({
   isOpen,
@@ -27,8 +35,12 @@ export function CsvUploadModal({
   const [file, setFile] = useState<File | null>(null)
   const [parseResult, setParseResult] = useState<ParseResult | null>(null)
   const [isProcessing, setIsProcessing] = useState(false)
+  const [isAuditing, setIsAuditing] = useState(false)
+  const [auditError, setAuditError] = useState<string | null>(null)
   const [isSuccess, setIsSuccess] = useState(false)
   const [parseError, setParseError] = useState<string | null>(null)
+  const [overriddenIncludes, setOverriddenIncludes] = useState<Set<string>>(new Set())
+  const [expandedCategory, setExpandedCategory] = useState<ContactStatus | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const modalRef = useRef<HTMLDivElement>(null)
 
@@ -36,8 +48,12 @@ export function CsvUploadModal({
     setFile(null)
     setParseResult(null)
     setIsProcessing(false)
+    setIsAuditing(false)
+    setAuditError(null)
     setIsSuccess(false)
     setParseError(null)
+    setOverriddenIncludes(new Set())
+    setExpandedCategory(null)
     onClose()
   }
 
@@ -59,11 +75,35 @@ export function CsvUploadModal({
     setFile(selectedFile)
     setIsProcessing(true)
     setParseError(null)
+    setAuditError(null)
+    setOverriddenIncludes(new Set())
 
     parseContactsFile(selectedFile)
-      .then((result) => {
-        setParseResult(result)
+      .then(async (localResult) => {
+        setParseResult(localResult)
         setIsProcessing(false)
+
+        if (localResult.valid === 0) {
+          logPreflightAudit(selectedFile.name, localResult)
+          return
+        }
+
+        setIsAuditing(true)
+        try {
+          const audited = await applyDomainAudit(localResult)
+          setParseResult(audited)
+          logPreflightAudit(selectedFile.name, audited)
+        } catch (err) {
+          // Domain audit failing shouldn't block import entirely - the local
+          // syntax/duplicate classification already happened. Surface the
+          // failure and let the user proceed on local-only results.
+          setAuditError(
+            err instanceof Error ? err.message : 'Domain audit could not be completed'
+          )
+          logPreflightAudit(selectedFile.name, localResult)
+        } finally {
+          setIsAuditing(false)
+        }
       })
       .catch((err) => {
         setParseError(err instanceof Error ? err.message : 'Failed to parse file')
@@ -72,11 +112,61 @@ export function CsvUploadModal({
       })
   }
 
+  /**
+   * Fire-and-forget: a logging failure must never block the import flow.
+   * Errors are swallowed here deliberately (the endpoint itself is also
+   * non-fatal server-side) - see src/app/api/leads/preflight-audit-log/route.ts.
+   */
+  const logPreflightAudit = (filename: string, result: ParseResult) => {
+    fetch('/api/leads/preflight-audit-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename,
+        counts: {
+          total: result.total,
+          valid: result.valid,
+          invalidSyntax: result.invalidSyntax,
+          duplicates: result.duplicates,
+          likelyTypoDomain: result.likelyTypoDomain,
+          noMailServer: result.noMailServer,
+          alreadySuppressed: result.alreadySuppressed,
+        },
+      }),
+    }).catch(() => {})
+  }
+
+  const toggleOverride = (contactId: string) => {
+    setOverriddenIncludes((prev) => {
+      const next = new Set(prev)
+      if (next.has(contactId)) next.delete(contactId)
+      else next.add(contactId)
+      return next
+    })
+  }
+
+  const importableCount = parseResult
+    ? parseResult.contacts.filter(
+        (c) => c.status === 'valid' || overriddenIncludes.has(c.id)
+      ).length
+    : 0
+
   const handleConfirmImport = () => {
     if (!parseResult) return
     setIsSuccess(true)
+
+    // Normalize any explicitly-overridden row to 'valid' at hand-off time so
+    // the leads store's existing `status === 'valid'` import filter picks it
+    // up without needing to know about advisory categories.
+    const finalResult: ParseResult = {
+      ...parseResult,
+      contacts: parseResult.contacts.map((c) =>
+        overriddenIncludes.has(c.id) ? { ...c, status: 'valid' as const } : c
+      ),
+    }
+
     setTimeout(() => {
-      onImportComplete?.(parseResult)
+      onImportComplete?.(finalResult)
       handleClose()
     }, 1200)
   }
@@ -115,7 +205,9 @@ export function CsvUploadModal({
             </h2>
           </div>
           <p className="text-xs text-slate-500">
-            Upload CSV, Excel, TSV, or TXT lists with automatic column mapping and pre-flight hygiene.
+            Upload CSV, Excel, TSV, or TXT lists — automatic column mapping, plus a preflight
+            check for bad syntax, duplicates, typo&apos;d domains, dead mail servers, and
+            already-suppressed addresses before anything gets imported.
           </p>
         </div>
 
@@ -199,7 +291,7 @@ export function CsvUploadModal({
             </div>
 
             {/* Hygiene Metrics Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 text-center">
               <div className="p-3 rounded-xl bg-[#E8F8EE] border border-[#6DC786]/20">
                 <div className="text-base sm:text-lg font-bold text-[#2E8B57]">
                   {parseResult.valid.toLocaleString()}
@@ -211,7 +303,7 @@ export function CsvUploadModal({
 
               <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
                 <div className="text-base sm:text-lg font-bold text-[#E11D48]">
-                  {parseResult.invalid}
+                  {parseResult.invalidSyntax}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
                   Invalid Syntax
@@ -226,25 +318,136 @@ export function CsvUploadModal({
                   Duplicates Stripped
                 </div>
               </div>
+
+              <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
+                <div className="text-base sm:text-lg font-bold text-[#D97706] flex items-center justify-center gap-1">
+                  {isAuditing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : parseResult.likelyTypoDomain}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-600">
+                  Likely Typo Domain
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
+                <div className="text-base sm:text-lg font-bold text-[#E11D48] flex items-center justify-center gap-1">
+                  {isAuditing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : parseResult.noMailServer}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-600">
+                  No Mail Server
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
+                <div className="text-base sm:text-lg font-bold text-[#E11D48] flex items-center justify-center gap-1">
+                  {isAuditing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : parseResult.alreadySuppressed}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-600">
+                  Already Suppressed
+                </div>
+              </div>
             </div>
+
+            {isAuditing && (
+              <div className="flex items-center gap-2 text-[11px] text-slate-500 px-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Checking domains for typos, dead mail servers, and suppression matches...</span>
+              </div>
+            )}
+
+            {auditError && (
+              <div className="p-2.5 rounded-xl bg-[#FEF4E6] border border-[#F79009]/30 flex items-center gap-2 text-[11px] text-[#D97706]">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>Domain audit couldn&apos;t complete ({auditError}) — showing syntax/duplicate results only.</span>
+              </div>
+            )}
+
+            {/* Flagged Row Inspection: typo, no-mail-server, suppressed */}
+            {!isAuditing &&
+              (['likely-typo-domain', 'no-mail-server', 'already-suppressed'] as ContactStatus[]).map(
+                (status) => {
+                  const rows = parseResult.contacts.filter((c) => c.status === status)
+                  if (rows.length === 0) return null
+
+                  const isExpanded = expandedCategory === status
+                  const meta =
+                    status === 'likely-typo-domain'
+                      ? { label: 'Likely typo domain', Icon: AlertTriangle, overridable: true }
+                      : status === 'no-mail-server'
+                      ? { label: 'No mail server found', Icon: Ban, overridable: false }
+                      : { label: 'Already suppressed', Icon: ShieldAlert, overridable: true }
+
+                  return (
+                    <div key={status} className="border border-slate-200/80 rounded-xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedCategory(isExpanded ? null : status)}
+                        className="w-full flex items-center justify-between px-3 py-2 bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
+                          <meta.Icon className="w-3.5 h-3.5 text-slate-400" />
+                          <span>
+                            {meta.label} ({rows.length})
+                          </span>
+                        </div>
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                      </button>
+                      {isExpanded && (
+                        <div className="max-h-32 overflow-y-auto divide-y divide-slate-100">
+                          {rows.map((c) => (
+                            <div
+                              key={c.id}
+                              className="px-3 py-1.5 flex items-center justify-between text-[11px] gap-2"
+                            >
+                              <span className="text-slate-700 truncate">
+                                {c.email}
+                                {c.typoOf && (
+                                  <span className="text-slate-400"> (typo of {c.typoOf})</span>
+                                )}
+                              </span>
+                              {meta.overridable && (
+                                <label className="flex items-center gap-1.5 shrink-0 cursor-pointer text-slate-500">
+                                  <input
+                                    type="checkbox"
+                                    checked={overriddenIncludes.has(c.id)}
+                                    onChange={() => toggleOverride(c.id)}
+                                    className="cursor-pointer"
+                                  />
+                                  Include anyway
+                                </label>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                }
+              )}
 
             {/* Preview Sample List */}
             <div>
               <span className="text-[11px] font-bold text-slate-700 block mb-1">
-                Preview Sample (First 3 Records):
+                Preview Sample (First 3 Valid Records):
               </span>
               <div className="space-y-1 max-h-28 overflow-y-auto">
-                {parseResult.contacts.slice(0, 3).map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-2 rounded-lg bg-slate-50 text-[11px] flex items-center justify-between border border-slate-100"
-                  >
-                    <span className="font-medium text-slate-800 truncate mr-2">{c.email}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#E8F8EE] text-[#2E8B57] shrink-0">
-                      {c.engagementTier} Tier
-                    </span>
-                  </div>
-                ))}
+                {parseResult.contacts
+                  .filter((c) => c.status === 'valid')
+                  .slice(0, 3)
+                  .map((c) => (
+                    <div
+                      key={c.id}
+                      className="p-2 rounded-lg bg-slate-50 text-[11px] flex items-center justify-between border border-slate-100"
+                    >
+                      <span className="font-medium text-slate-800 truncate mr-2">{c.email}</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#E8F8EE] text-[#2E8B57] shrink-0">
+                        {c.engagementTier} Tier
+                      </span>
+                    </div>
+                  ))}
               </div>
             </div>
           </div>
@@ -271,11 +474,11 @@ export function CsvUploadModal({
           {file && parseResult && (
             <button
               type="button"
-              disabled={parseResult.valid === 0 || isSuccess}
+              disabled={importableCount === 0 || isSuccess || isAuditing}
               onClick={handleConfirmImport}
               className="w-full sm:w-auto dispatch-pill-dark px-5 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
-              <span>Confirm &amp; Import ({parseResult.valid})</span>
+              <span>Confirm &amp; Import ({importableCount})</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}

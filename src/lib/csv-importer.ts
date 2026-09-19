@@ -1,5 +1,19 @@
 import * as XLSX from 'xlsx'
 
+/**
+ * `invalid-syntax` and `duplicate` are determined locally (no network needed).
+ * `likely-typo-domain`, `no-mail-server`, and `already-suppressed` require a
+ * server round-trip (DNS resolution, suppression lookup) and are applied by
+ * `applyDomainAudit` after the initial local parse - see design.md.
+ */
+export type ContactStatus =
+  | 'valid'
+  | 'invalid-syntax'
+  | 'duplicate'
+  | 'likely-typo-domain'
+  | 'no-mail-server'
+  | 'already-suppressed'
+
 export interface ContactRecord {
   id: string
   email: string
@@ -8,15 +22,19 @@ export interface ContactRecord {
   phone?: string
   company?: string
   state?: string
-  status: 'valid' | 'invalid' | 'duplicate'
+  status: ContactStatus
+  typoOf?: string
   engagementTier: 'High' | 'Medium' | 'Inactive'
 }
 
 export interface ParseResult {
   total: number
   valid: number
-  invalid: number
+  invalidSyntax: number
   duplicates: number
+  likelyTypoDomain: number
+  noMailServer: number
+  alreadySuppressed: number
   contacts: ContactRecord[]
 }
 
@@ -31,7 +49,7 @@ function buildResultFromRows(rows: string[][]): ParseResult {
   const nonEmptyRows = rows.filter((row) => row.some((cell) => (cell ?? '').toString().trim().length > 0))
 
   if (nonEmptyRows.length === 0) {
-    return { total: 0, valid: 0, invalid: 0, duplicates: 0, contacts: [] }
+    return emptyParseResult()
   }
 
   const headerTokens = nonEmptyRows[0].map((h) => (h ?? '').toString().trim().toLowerCase().replace(/['"]/g, ''))
@@ -63,7 +81,7 @@ function buildResultFromRows(rows: string[][]): ParseResult {
       contacts.push({
         id: `contact-${i}`,
         email: cleanEmail,
-        status: 'invalid',
+        status: 'invalid-syntax',
         engagementTier: 'Inactive',
       })
       continue
@@ -98,9 +116,25 @@ function buildResultFromRows(rows: string[][]): ParseResult {
   return {
     total: nonEmptyRows.length - startIdx,
     valid: validCount,
-    invalid: invalidCount,
+    invalidSyntax: invalidCount,
     duplicates: duplicateCount,
+    likelyTypoDomain: 0,
+    noMailServer: 0,
+    alreadySuppressed: 0,
     contacts,
+  }
+}
+
+function emptyParseResult(): ParseResult {
+  return {
+    total: 0,
+    valid: 0,
+    invalidSyntax: 0,
+    duplicates: 0,
+    likelyTypoDomain: 0,
+    noMailServer: 0,
+    alreadySuppressed: 0,
+    contacts: [],
   }
 }
 
@@ -114,7 +148,7 @@ export function parseAndValidateContacts(rawContent: string): ParseResult {
     .filter(Boolean)
 
   if (lines.length === 0) {
-    return { total: 0, valid: 0, invalid: 0, duplicates: 0, contacts: [] }
+    return emptyParseResult()
   }
 
   const firstLine = lines[0]
@@ -135,7 +169,7 @@ export function parseWorkbook(buffer: ArrayBuffer): ParseResult {
   const workbook = XLSX.read(buffer, { type: 'array' })
   const firstSheetName = workbook.SheetNames[0]
   if (!firstSheetName) {
-    return { total: 0, valid: 0, invalid: 0, duplicates: 0, contacts: [] }
+    return emptyParseResult()
   }
 
   const sheet = workbook.Sheets[firstSheetName]
@@ -185,4 +219,93 @@ export function parseContactsFile(file: File): Promise<ParseResult> {
       reader.readAsText(file)
     }
   })
+}
+
+/**
+ * Runs the server-side domain audit (MX resolution, typo-domain matching,
+ * suppression cross-check - see src/app/api/leads/preflight/route.ts) against
+ * every row a local parse classified 'valid', and reclassifies rows that
+ * fail one of those checks. Domain-level checks run once per distinct
+ * domain, not once per row (spec: "Domain-level checks run once per distinct
+ * domain, not once per row").
+ *
+ * Precedence when a row trips more than one domain-level flag: suppression
+ * wins over no-mail-server wins over typo-domain, matching the spec's
+ * "already-suppressed ... independent of whether it also passes syntax and
+ * domain checks" - a suppressed address is suppressed regardless of what
+ * else is also wrong with its domain.
+ */
+export async function applyDomainAudit(
+  result: ParseResult,
+  suppressionDomain = 'gateways.global'
+): Promise<ParseResult> {
+  const validContacts = result.contacts.filter((c) => c.status === 'valid')
+  if (validContacts.length === 0) {
+    return result
+  }
+
+  const distinctDomains = Array.from(
+    new Set(validContacts.map((c) => c.email.split('@')[1]).filter(Boolean))
+  )
+
+  const res = await fetch('/api/leads/preflight', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      domains: distinctDomains,
+      emails: validContacts.map((c) => c.email),
+      suppressionDomain,
+    }),
+  })
+
+  if (!res.ok) {
+    throw new Error(`Domain audit request failed: ${res.status}`)
+  }
+
+  const data: {
+    results: { domain: string; mailServerStatus: 'ok' | 'no-mail-server'; isTypoDomain: boolean; typoOf?: string }[]
+    suppressed: { email: string; reason: string }[]
+  } = await res.json()
+
+  const domainStatus = new Map(data.results.map((r) => [r.domain, r]))
+  const suppressedEmails = new Set(data.suppressed.map((s) => s.email.toLowerCase()))
+
+  let likelyTypoDomain = 0
+  let noMailServer = 0
+  let alreadySuppressed = 0
+  let stillValid = 0
+
+  const contacts = result.contacts.map((contact) => {
+    if (contact.status !== 'valid') return contact
+
+    const domain = contact.email.split('@')[1]
+    const domainInfo = domainStatus.get(domain)
+
+    if (suppressedEmails.has(contact.email.toLowerCase())) {
+      alreadySuppressed++
+      return { ...contact, status: 'already-suppressed' as const }
+    }
+
+    if (domainInfo?.mailServerStatus === 'no-mail-server') {
+      noMailServer++
+      return { ...contact, status: 'no-mail-server' as const }
+    }
+
+    if (domainInfo?.isTypoDomain) {
+      likelyTypoDomain++
+      return { ...contact, status: 'likely-typo-domain' as const, typoOf: domainInfo.typoOf }
+    }
+
+    stillValid++
+    return contact
+  })
+
+  return {
+    ...result,
+    valid: stillValid,
+    likelyTypoDomain,
+    noMailServer,
+    alreadySuppressed,
+    contacts,
+  }
 }
