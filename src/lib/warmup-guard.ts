@@ -72,6 +72,73 @@ export interface AdvanceWarmupResult {
   detail: Record<string, unknown>
 }
 
+export interface StepBackRampInput {
+  daily_cap: number
+  ramp_day: number
+  target_day?: number
+}
+
+export interface StepBackRampResult {
+  new_cap: number
+  new_ramp_day: number
+}
+
+export interface StepBackWarmupResult {
+  mailbox: string
+  old_cap: number
+  new_cap: number
+  old_ramp_day: number
+  new_ramp_day: number
+  action: 'warmup_step_back'
+  detail: Record<string, unknown>
+}
+
+/**
+ * Calculates reverted daily_cap and ramp_day when stepping back one or more ramp days.
+ */
+export function calculateStepBackRamp(input: StepBackRampInput): StepBackRampResult {
+  const { daily_cap, ramp_day, target_day } = input
+  const new_ramp_day = Math.max(
+    1,
+    Math.min(ramp_day - 1, target_day !== undefined ? Math.floor(target_day) : ramp_day - 1)
+  )
+
+  if (ramp_day <= 1 || new_ramp_day === ramp_day) {
+    return {
+      new_cap: Math.max(50, daily_cap),
+      new_ramp_day: 1,
+    }
+  }
+
+  const steps = ramp_day - new_ramp_day
+  let curr_cap = daily_cap
+
+  for (let i = 0; i < steps; i++) {
+    const dayAtStep = ramp_day - i - 1
+    if (dayAtStep === 1) {
+      curr_cap = 250
+    } else if (dayAtStep === 2) {
+      curr_cap = 500
+    } else if (curr_cap <= 1000) {
+      curr_cap = Math.round(curr_cap / 2.0)
+    } else if (curr_cap <= 4000) {
+      curr_cap = Math.round(curr_cap / 1.5)
+    } else if (curr_cap <= 12000) {
+      curr_cap = Math.round(curr_cap / 1.5)
+    } else if (curr_cap <= 20000) {
+      curr_cap = Math.round(curr_cap / 1.3)
+    } else {
+      curr_cap = Math.round(curr_cap / 1.15)
+    }
+  }
+
+  return {
+    new_cap: Math.max(50, curr_cap),
+    new_ramp_day,
+  }
+}
+
+
 /**
  * B.1a Adaptive Ramp Algorithm:
  * Cap adjusts daily based on the previous day's real metrics.
@@ -717,3 +784,163 @@ export async function advanceDailyWarmup(
 
   return results
 }
+
+/**
+ * Steps back the daily warmup by one or more ramp days.
+ * Used when manually rolling back ramp schedule to recover sender reputation.
+ */
+export async function stepBackDailyWarmup(
+  specificMailbox?: string,
+  targetDay?: number,
+  overrideDate?: string
+): Promise<StepBackWarmupResult[]> {
+  const todayIso = getTodayIso(overrideDate)
+  const results: StepBackWarmupResult[] = []
+
+  if (supabase) {
+    try {
+      let query = supabase.from('mailbox_warmup').select('*')
+      if (specificMailbox) {
+        query = query.eq('mailbox', specificMailbox.toLowerCase().trim())
+      }
+
+      const { data, error } = await query
+      if (!error && data && data.length > 0) {
+        for (const rawRow of data) {
+          const row = rawRow as MailboxWarmupRecord
+          const oldRampDay = row.ramp_day ?? 1
+          const oldCap = row.daily_cap ?? 250
+
+          const stepBackResult = calculateStepBackRamp({
+            daily_cap: oldCap,
+            ramp_day: oldRampDay,
+            target_day: targetDay,
+          })
+
+          const cleanDaysReduction = Math.max(0, oldRampDay - stepBackResult.new_ramp_day)
+          const newCleanDays = Math.max(0, (row.consecutive_clean_days ?? 1) - cleanDaysReduction)
+
+          // Update mailbox_warmup
+          await supabase
+            .from('mailbox_warmup')
+            .update({
+              daily_cap: stepBackResult.new_cap,
+              ramp_day: stepBackResult.new_ramp_day,
+              consecutive_clean_days: newCleanDays,
+              sent_today: 0,
+              bounces_today: 0,
+              complaints_today: 0,
+              last_sent_date: todayIso,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('mailbox', row.mailbox)
+
+          // Sync mailboxes table
+          await supabase
+            .from('mailboxes')
+            .update({
+              warmup_stage: `Day ${stepBackResult.new_ramp_day}`,
+              daily_limit: stepBackResult.new_cap,
+            })
+            .eq('email', row.mailbox)
+
+          // Sync active/paused campaigns ramp_day and daily_target
+          await supabase
+            .from('campaigns')
+            .update({
+              ramp_day: stepBackResult.new_ramp_day,
+              daily_target: stepBackResult.new_cap,
+              updated_at: new Date().toISOString(),
+            })
+            .in('status', ['running', 'paused', 'draft'])
+
+          const auditDetail = {
+            mailbox: row.mailbox,
+            old_cap: oldCap,
+            new_cap: stepBackResult.new_cap,
+            old_ramp_day: oldRampDay,
+            new_ramp_day: stepBackResult.new_ramp_day,
+            action: 'warmup_step_back',
+          }
+
+          await supabase.from('audit_log').insert([
+            {
+              actor: 'operator',
+              action: 'warmup_step_back',
+              detail: auditDetail,
+              created_at: new Date().toISOString(),
+            },
+          ])
+
+          results.push({
+            mailbox: row.mailbox,
+            old_cap: oldCap,
+            new_cap: stepBackResult.new_cap,
+            old_ramp_day: oldRampDay,
+            new_ramp_day: stepBackResult.new_ramp_day,
+            action: 'warmup_step_back',
+            detail: auditDetail,
+          })
+        }
+
+        return results
+      }
+    } catch (err) {
+      console.error('[warmup-guard] Supabase error during stepBackDailyWarmup:', err)
+    }
+  }
+
+  // Fallback in-memory logic
+  const recordsToProcess = specificMailbox
+    ? [fallbackStore.get(specificMailbox.toLowerCase().trim())].filter(Boolean) as MailboxWarmupRecord[]
+    : Array.from(fallbackStore.values())
+
+  for (const record of recordsToProcess) {
+    const oldRampDay = record.ramp_day ?? 1
+    const oldCap = record.daily_cap ?? 250
+
+    const stepBackResult = calculateStepBackRamp({
+      daily_cap: oldCap,
+      ramp_day: oldRampDay,
+      target_day: targetDay,
+    })
+
+    const cleanDaysReduction = Math.max(0, oldRampDay - stepBackResult.new_ramp_day)
+    record.daily_cap = stepBackResult.new_cap
+    record.ramp_day = stepBackResult.new_ramp_day
+    record.consecutive_clean_days = Math.max(0, (record.consecutive_clean_days ?? 1) - cleanDaysReduction)
+    record.sent_today = 0
+    record.bounces_today = 0
+    record.complaints_today = 0
+    record.last_sent_date = todayIso
+    record.updated_at = new Date().toISOString()
+
+    const auditDetail = {
+      mailbox: record.mailbox,
+      old_cap: oldCap,
+      new_cap: stepBackResult.new_cap,
+      old_ramp_day: oldRampDay,
+      new_ramp_day: stepBackResult.new_ramp_day,
+      action: 'warmup_step_back',
+    }
+
+    fallbackAuditLogs.push({
+      actor: 'operator',
+      action: 'warmup_step_back',
+      detail: auditDetail,
+    })
+
+    results.push({
+      mailbox: record.mailbox,
+      old_cap: oldCap,
+      new_cap: stepBackResult.new_cap,
+      old_ramp_day: oldRampDay,
+      new_ramp_day: stepBackResult.new_ramp_day,
+      action: 'warmup_step_back',
+      detail: auditDetail,
+    })
+  }
+
+  return results
+}
+

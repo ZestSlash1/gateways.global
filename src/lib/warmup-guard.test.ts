@@ -6,7 +6,9 @@ import {
   recordWarmupSent,
   recordBounceOrComplaint,
   advanceDailyWarmup,
+  stepBackDailyWarmup,
   calculateAdaptiveRamp,
+  calculateStepBackRamp,
   _resetWarmupStateForTesting,
   _getWarmupStateForTesting,
   _getAuditLogsForTesting,
@@ -387,3 +389,79 @@ test('warmup-guard: two mailboxes warm up independently without interfering with
   assert.equal(stateB?.sent_today, 700)
   assert.equal(stateB?.bounces_today, 0)
 })
+
+test('calculateStepBackRamp: correctly steps back 1 day and scales down daily cap', () => {
+  // Day 5 cap 2625 -> Day 4 cap 1750
+  const back1 = calculateStepBackRamp({
+    daily_cap: 2625,
+    ramp_day: 5,
+  })
+  assert.equal(back1.new_ramp_day, 4)
+  assert.equal(back1.new_cap, 1750)
+
+  // Day 2 cap 500 -> Day 1 cap 250
+  const back2 = calculateStepBackRamp({
+    daily_cap: 500,
+    ramp_day: 2,
+  })
+  assert.equal(back2.new_ramp_day, 1)
+  assert.equal(back2.new_cap, 250)
+
+  // Day 1 clamp: cannot step below Day 1, cap never drops below 50 floor
+  const backFloor = calculateStepBackRamp({
+    daily_cap: 250,
+    ramp_day: 1,
+  })
+  assert.equal(backFloor.new_ramp_day, 1)
+  assert.equal(backFloor.new_cap, 250)
+
+  // Explicit target day: jump from Day 5 to Day 2
+  const jumpBack = calculateStepBackRamp({
+    daily_cap: 2625,
+    ramp_day: 5,
+    target_day: 2,
+  })
+  assert.equal(jumpBack.new_ramp_day, 2)
+  assert.equal(jumpBack.new_cap, 500)
+})
+
+test('warmup-guard: stepBackDailyWarmup rolls back stored mailbox record and writes audit log', async () => {
+  const mailbox = 'dispatch@gateways.global'
+  _resetWarmupStateForTesting([
+    {
+      mailbox,
+      started_at: '2026-09-14T00:00:00Z',
+      ramp_day: 5,
+      daily_cap: 2625,
+      target_cap: 25000,
+      sent_today: 100,
+      bounces_today: 0,
+      complaints_today: 0,
+      bounces_yesterday: 0,
+      complaints_yesterday: 0,
+      sent_yesterday: 1750,
+      consecutive_clean_days: 4,
+      last_sent_date: '2026-09-19',
+    },
+  ])
+
+  const results = await stepBackDailyWarmup(mailbox, undefined, '2026-09-19')
+  assert.equal(results.length, 1)
+  assert.equal(results[0].action, 'warmup_step_back')
+  assert.equal(results[0].old_ramp_day, 5)
+  assert.equal(results[0].new_ramp_day, 4)
+  assert.equal(results[0].new_cap, 1750)
+
+  const stored = _getWarmupStateForTesting(mailbox)
+  assert.equal(stored?.ramp_day, 4)
+  assert.equal(stored?.daily_cap, 1750)
+  assert.equal(stored?.sent_today, 0, 'Resets sent_today for the rolled back day')
+
+  // Verify audit log
+  const auditLogs = _getAuditLogsForTesting()
+  const stepBackLog = auditLogs.find((l) => l.action === 'warmup_step_back')
+  assert.ok(stepBackLog, 'Audit log must record warmup_step_back')
+  assert.equal(stepBackLog?.detail?.mailbox, mailbox)
+  assert.equal(stepBackLog?.detail?.new_ramp_day, 4)
+})
+

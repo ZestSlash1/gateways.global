@@ -21,6 +21,7 @@ import {
   Sparkles,
   Gauge,
   FastForward,
+  Rewind,
   Loader2,
   Check,
   ChevronDown,
@@ -57,8 +58,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     const [emergencyHalted, setEmergencyHalted] = useState(false)
     const [confirmHalt, setConfirmHalt] = useState(false)
 
-    // Manual ramp override (skips waiting for the nightly cron to unlock the next day's cap)
+    // Manual ramp override (advance or rollback)
     const [rampAdvancing, setRampAdvancing] = useState(false)
+    const [rampSteppingBack, setRampSteppingBack] = useState(false)
     const [rampAdvanceMessage, setRampAdvanceMessage] = useState<string | null>(null)
 
     // Inline rate control panel
@@ -164,6 +166,37 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
         setRampAdvancing(false)
       }
     }
+
+    const handleStepBackRamp = async (targetDay?: number) => {
+      setRampSteppingBack(true)
+      setRampAdvanceMessage(null)
+      try {
+        const res = await fetch('/api/cron/warmup-advance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'step_back',
+            targetDay: typeof targetDay === 'number' ? targetDay : undefined,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (res.ok && data.ok) {
+          const firstResult = data.results?.[0]
+          const targetDayStr = firstResult?.new_ramp_day ? `Day ${firstResult.new_ramp_day}` : 'the previous ramp stage'
+          setRampAdvanceMessage(
+            `Rolled back ${data.mailboxesProcessed ?? 0} mailbox${data.mailboxesProcessed === 1 ? '' : 'es'} to ${targetDayStr} — sending cap adjusted down.`
+          )
+          await loadRealData()
+        } else {
+          setRampAdvanceMessage(data.error || 'Ramp rollback failed — check server logs.')
+        }
+      } catch {
+        setRampAdvanceMessage('Network error — could not reach the warmup engine.')
+      } finally {
+        setRampSteppingBack(false)
+      }
+    }
+
 
     const handleApplyRateSettings = async () => {
       if (!activeCampaign) return
@@ -675,11 +708,30 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => handleStepBackRamp()}
+                  disabled={rampAdvancing || rampSteppingBack || rampDay <= 1}
+                  title={
+                    rampDay <= 1
+                      ? 'Already at Ramp Day 1 (base warmup stage)'
+                      : 'Roll back one ramp day to decrease sending limits and protect sender reputation'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {rampSteppingBack ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                  ) : (
+                    <Rewind className="w-3.5 h-3.5 text-amber-600" />
+                  )}
+                  <span>{rampSteppingBack ? 'Rolling back…' : 'Step Back 1 Day'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={handleAdvanceRamp}
-                  disabled={rampAdvancing}
+                  disabled={rampAdvancing || rampSteppingBack}
                   title="Skip waiting for the nightly cron — immediately recalculate and unlock the next ramp stage's sending cap"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
@@ -788,6 +840,53 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                       <span>20/hr (Safe)</span>
                       <span>350/hr (Aggressive)</span>
                     </div>
+                  </div>
+                </div>
+
+                {/* Manual Ramp Day Override */}
+                <div className="pt-2 border-t border-slate-200/70 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                    <span className="text-[11px] text-slate-700 font-semibold">
+                      Ramp Stage Day Override
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Select any previous day to roll back warmup sending limits
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {Array.from({ length: totalRampDays || 14 }, (_, i) => i + 1).map((dayNum) => {
+                      const isCurrent = dayNum === rampDay
+                      const isPast = dayNum < rampDay
+                      return (
+                        <button
+                          key={dayNum}
+                          type="button"
+                          disabled={rampAdvancing || rampSteppingBack || isCurrent}
+                          onClick={() => {
+                            if (dayNum < rampDay) {
+                              handleStepBackRamp(dayNum)
+                            }
+                          }}
+                          title={
+                            isCurrent
+                              ? `Currently on Ramp Day ${dayNum}`
+                              : isPast
+                              ? `Roll back immediately to Ramp Day ${dayNum}`
+                              : `Ramp Day ${dayNum} (future)`
+                          }
+                          className={`px-2.5 py-1 text-xs font-mono font-semibold rounded-lg border transition-all ${
+                            isCurrent
+                              ? 'bg-[#3382F9] text-white border-[#3382F9] shadow-xs'
+                              : isPast
+                              ? 'bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-700 border-slate-300 cursor-pointer'
+                              : 'bg-slate-50 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
+                          }`}
+                        >
+                          {isPast && <span className="text-[9px] mr-1 text-amber-600">↩</span>}
+                          Day {dayNum}
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { advanceDailyWarmup } from '@/lib/warmup-guard'
+import { advanceDailyWarmup, stepBackDailyWarmup } from '@/lib/warmup-guard'
 import { requireRole } from '@/lib/server/auth'
 
 export const runtime = 'nodejs'
@@ -73,11 +73,28 @@ export async function POST(req: NextRequest) {
   const rawBody = await req.json().catch(() => ({}))
   const mailbox = rawBody?.mailbox ? String(rawBody.mailbox).trim() : undefined
   const overrideDate = rawBody?.overrideDate ? String(rawBody.overrideDate).trim() : undefined
+  const action = rawBody?.action ? String(rawBody.action).trim().toLowerCase() : 'advance'
+  const targetDay =
+    rawBody?.targetDay !== undefined && rawBody?.targetDay !== null && !isNaN(Number(rawBody.targetDay))
+      ? Number(rawBody.targetDay)
+      : undefined
 
   try {
+    if (action === 'step_back' || action === 'rollback') {
+      const results = await stepBackDailyWarmup(mailbox, targetDay, overrideDate)
+      return NextResponse.json({
+        ok: true,
+        action: 'step_back',
+        timestamp: new Date().toISOString(),
+        mailboxesProcessed: results.length,
+        results,
+      })
+    }
+
     const results = await advanceDailyWarmup(mailbox, overrideDate)
     return NextResponse.json({
       ok: true,
+      action: 'advance',
       timestamp: new Date().toISOString(),
       mailboxesProcessed: results.length,
       results,
@@ -103,11 +120,26 @@ export async function GET(req: NextRequest) {
   const url = new URL(req.url)
   const mailbox = url.searchParams.get('mailbox') || undefined
   const overrideDate = url.searchParams.get('overrideDate') || undefined
+  const action = url.searchParams.get('action')?.trim().toLowerCase() || 'advance'
+  const targetDayParam = url.searchParams.get('targetDay')
+  const targetDay = targetDayParam && !isNaN(Number(targetDayParam)) ? Number(targetDayParam) : undefined
 
   try {
+    if (action === 'step_back' || action === 'rollback') {
+      const results = await stepBackDailyWarmup(mailbox, targetDay, overrideDate)
+      return NextResponse.json({
+        ok: true,
+        action: 'step_back',
+        timestamp: new Date().toISOString(),
+        mailboxesProcessed: results.length,
+        results,
+      })
+    }
+
     const results = await advanceDailyWarmup(mailbox, overrideDate)
     return NextResponse.json({
       ok: true,
+      action: 'advance',
       timestamp: new Date().toISOString(),
       mailboxesProcessed: results.length,
       results,
