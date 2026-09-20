@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import crypto from 'crypto'
 import { supabase } from '@/lib/supabase'
 import { createMailcowMailbox } from '@/lib/server/mailcow'
+import { requireRole } from '@/lib/server/auth'
 
 function generateStrongPassword(length = 24): string {
   // Generates a cryptographically strong password meeting all complexity checks
@@ -10,6 +11,9 @@ function generateStrongPassword(length = 24): string {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireRole(req, 'operator')
+  if (auth.errorResponse) return auth.errorResponse
+
   try {
     const body = await req.json()
     const rawPrefix = String(body.prefix || '').trim().toLowerCase()
