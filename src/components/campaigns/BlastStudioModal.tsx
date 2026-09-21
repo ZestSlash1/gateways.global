@@ -55,7 +55,7 @@ export function BlastStudioModal() {
     leads: [],
     invalidCount: 0,
   })
-  const [subject, setSubject] = useState('{Quick question|Touching base regarding} {{company}} deliverability')
+  const [subject, setSubject] = useState('')
   const [bodyTemplate, setBodyTemplate] = useState(
     'Hi {{firstName|there}},\n\nNoticed {{company}} is scaling outreach infrastructure. We route through gateways.global to ensure 99%+ inbox placement.\n\nBest,\nAlex\n\nPS: Reply stop to opt out.'
   )

@@ -4,26 +4,15 @@ import {
   fetchMessageTemplates,
   insertMessageTemplate,
   deleteMessageTemplate,
-  getStarterTemplatesForDomain,
-  STARTER_TEMPLATES,
   type MessageTemplate,
 } from '@/lib/supabase'
 import { simulateMessagePreview } from './wizard-helpers'
 
-test('message-templates: starter templates are generated and pre-populated for new domains', async () => {
-  const domain = `test-starter-${Date.now()}.com`
-  const starters = getStarterTemplatesForDomain(domain)
+test('message-templates: a new domain has no canned templates, only ones the operator saved', async () => {
+  const domain = `test-empty-${Date.now()}.com`
 
-  assert.equal(starters.length, 3)
-  assert.ok(starters.some((t) => t.name === 'Executive Enterprise Outreach'))
-  assert.ok(starters.some((t) => t.name === 'SaaS Growth Teardown'))
-  assert.ok(starters.some((t) => t.name === 'Partnership Touchpoint'))
-
-  // Verify fetchMessageTemplates returns the pre-populated starter templates
   const fetched = await fetchMessageTemplates(domain)
-  assert.ok(fetched.length >= 3)
-  assert.equal(fetched[0].domain, domain)
-  assert.ok(fetched.find((t) => t.name === 'Executive Enterprise Outreach'))
+  assert.equal(fetched.length, 0)
 })
 
 test('message-templates: inserting a new template writes with domain scoping', async () => {

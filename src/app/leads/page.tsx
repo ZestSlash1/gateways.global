@@ -123,7 +123,7 @@ export default function LeadsPage() {
       firstName: newContact.firstName.trim() || 'New',
       lastName: newContact.lastName.trim() || 'Contact',
       email: newContact.email.trim().toLowerCase(),
-      phone: newContact.phone.trim() || '+1 (415) 555-0100',
+      phone: newContact.phone.trim(),
       company: newContact.company.trim() || 'Custom Enterprise',
       status: newContact.status,
       score: Math.min(100, Math.max(1, Number(newContact.score) || 85)),

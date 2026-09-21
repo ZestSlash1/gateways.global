@@ -124,7 +124,7 @@ test('Campaign Wizard Data Contract supports 4 distinct campaign architectures',
 test('AI Copilot Response Contract validation', () => {
   const mockResponse: AiCopilotResponse = {
     success: true,
-    source: 'mock-fallback',
+    source: 'ollama',
     model: 'llama3.2',
     mode: 'generate',
     text: '📞 Direct Dispatch Hotline: +1 (800) 555-0199\n🟢 Live Dispatchers Available (9 AM - 6 PM EST)',

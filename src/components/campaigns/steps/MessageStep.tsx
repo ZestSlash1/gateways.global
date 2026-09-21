@@ -265,7 +265,7 @@ export function MessageStep({
             <div>
               <span className="text-xs font-bold text-slate-800 block">Reusable Templates</span>
               <span className="text-[10px] text-slate-500">
-                Load proven starter templates or save your high-converting copy
+                Load a template you saved, or save your copy
               </span>
             </div>
           </div>

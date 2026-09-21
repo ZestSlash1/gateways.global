@@ -67,14 +67,6 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        {/* Global Deliverability Health Badge */}
-        <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-2xl border border-slate-200/80 shadow-xs self-start sm:self-auto">
-          <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-          <span className="text-xs font-bold text-slate-800">Fleet Health:</span>
-          <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-            99.2% Pristine
-          </span>
-        </div>
       </div>
 
       {/* Behance-Styled Glass Pill Navigation Bar */}

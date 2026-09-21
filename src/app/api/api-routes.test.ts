@@ -40,17 +40,19 @@ test('/api/ai/ollama: requires operator role and validates prompt', async () => 
   const resInvalid = await POST(invalidReq)
   assert.equal(resInvalid.status, 400)
 
-  // 3. Valid prompt succeeds with mock fallback
+  // 3. Valid prompt with Ollama unreachable returns an honest error, not canned
+  // copy dressed up as AI output.
   const validReq = new NextRequest('http://localhost:3000/api/ai/ollama', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-test-role': 'operator' },
     body: JSON.stringify({ prompt: 'Generate high converting sales copy' }),
   })
   const resValid = await POST(validReq)
-  assert.equal(resValid.status, 200)
+  assert.equal(resValid.status, 503)
   const json = await resValid.json()
-  assert.equal(json.success, true)
-  assert.ok(json.text.length > 0)
+  assert.equal(json.success, false)
+  assert.equal(json.text, '')
+  assert.ok(json.offlineNotice.length > 0)
 })
 
 test('/api/dns/verify: enforces role, validation, and returns records', async () => {

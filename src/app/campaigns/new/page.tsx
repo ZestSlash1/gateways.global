@@ -121,40 +121,20 @@ export default function NewCampaignPage() {
 
   // Step 1 State: Campaign Type & Objective
   const [campaignType, setCampaignType] = useState<CampaignType>(draft.campaignType ?? 'inbound-callback')
-  const [campaignName, setCampaignName] = useState(draft.campaignName ?? 'Q3 Inbound Callback Outreach')
+  const [campaignName, setCampaignName] = useState(draft.campaignName ?? '')
   const [campaignGoal, setCampaignGoal] = useState(
-    draft.campaignGoal ?? 'Drive 50+ live phone consultations with tech leaders'
+    draft.campaignGoal ?? ''
   )
 
   // Step 2 State: Audience Setup
   const [targetSegment, setTargetSegment] = useState(draft.targetSegment ?? '')
-  const [rawCsv, setRawCsv] = useState(
-    draft.rawCsv ??
-      (`email,firstName,lastName,company,title,phone\n` +
-        `alex.m@stripe-demo.io,Alex,Morgan,Stripe Ecosystem,Head of Growth,+14155550111\n` +
-        `sarah.k@vanguardtech.co,Sarah,Kim,Vanguard Tech,VP Engineering,+14155550122\n` +
-        `marcus.b@linear-dev.app,Marcus,Bell,Linear Labs,CTO,+14155550133\n` +
-        `elena.r@acmecorp.net,Elena,Rostova,Acme Corp,Director of Ops,+14155550144\n` +
-        `dave.p@hypergrowth.org,Dave,Parker,HyperGrowth,Founder & CEO,+14155550155`)
-  )
+  const [rawCsv, setRawCsv] = useState(draft.rawCsv ?? '')
   const [parsedData, setParsedData] = useState<ParsedLeadsResult>({
-    headers: ['email', 'firstName', 'lastName', 'company', 'title', 'phone'],
-    leads: [
-      { email: 'alex.m@stripe-demo.io', firstName: 'Alex', lastName: 'Morgan', company: 'Stripe Ecosystem', title: 'Head of Growth', phone: '+14155550111' },
-      { email: 'sarah.k@vanguardtech.co', firstName: 'Sarah', lastName: 'Kim', company: 'Vanguard Tech', title: 'VP Engineering', phone: '+14155550122' },
-      { email: 'marcus.b@linear-dev.app', firstName: 'Marcus', lastName: 'Bell', company: 'Linear Labs', title: 'CTO', phone: '+14155550133' },
-      { email: 'elena.r@acmecorp.net', firstName: 'Elena', lastName: 'Rostova', company: 'Acme Corp', title: 'Director of Ops', phone: '+14155550144' },
-      { email: 'dave.p@hypergrowth.org', firstName: 'Dave', lastName: 'Parker', company: 'HyperGrowth', title: 'Founder & CEO', phone: '+14155550155' },
-    ],
+    headers: [],
+    leads: [],
     invalidCount: 0,
   })
-  const [sendableEmails, setSendableEmails] = useState<string[]>([
-    'alex.m@stripe-demo.io',
-    'sarah.k@vanguardtech.co',
-    'marcus.b@linear-dev.app',
-    'elena.r@acmecorp.net',
-    'dave.p@hypergrowth.org',
-  ])
+  const [sendableEmails, setSendableEmails] = useState<string[]>([])
   const [suppressedRecipients, setSuppressedRecipients] = useState<SuppressedRecipient[]>([])
 
   // Stable identity: Step2AudienceSetup's suppression-check effect depends on
@@ -171,22 +151,10 @@ export default function NewCampaignPage() {
 
   // Step 3 State: Email Content Studio
   const [subject, setSubject] = useState(
-    draft.subject ?? '{Quick call regarding|Direct question on} {{company}} deliverability'
+    draft.subject ?? ''
   )
   const [blocks, setBlocks] = useState<EmailBlock[]>(draft.blocks ?? INITIAL_EMAIL_BLOCKS)
-  const [rawHtml, setRawHtml] = useState(
-    draft.rawHtml ??
-      (`<div style="font-family:sans-serif;line-height:1.6;color:#0f172a;max-width:600px;margin:auto;">\n` +
-        `  <h2>Scaling Outbound Infrastructure for {{company}}</h2>\n` +
-        `  <p>Hi {{firstName}}, noticed {{company}} is ramping email operations. We route through dedicated gateways to ensure 99.2% inbox placement.</p>\n` +
-        `  <div style="background:#0A041A;color:#fff;padding:20px;border-radius:16px;text-align:center;margin:20px 0;">\n` +
-        `    <p style="margin:0 0 8px 0;font-size:12px;color:#6DC786;">🟢 Live Dispatchers Available (9 AM - 6 PM EST)</p>\n` +
-        `    <a href="tel:+18005550199" style="font-size:24px;font-weight:bold;color:#fff;text-decoration:none;">+1 (800) 555-0199</a>\n` +
-        `    <div style="margin-top:12px;"><a href="tel:+18005550199" style="background:#3382F9;color:#fff;padding:10px 24px;border-radius:12px;text-decoration:none;font-weight:bold;display:inline-block;">Call Live Dispatcher</a></div>\n` +
-        `  </div>\n` +
-        `  <p>Best regards,<br/>Alex Vance<br/>Dispatch Infrastructure</p>\n` +
-        `</div>`)
-  )
+  const [rawHtml, setRawHtml] = useState(draft.rawHtml ?? '')
   const [rawMarkdown, setRawMarkdown] = useState(draft.rawMarkdown ?? '')
   const [callbackPhoneSettings, setCallbackPhoneSettings] = useState<CallbackPhoneSettings>(
     draft.callbackPhoneSettings ?? DEFAULT_CALLBACK_SETTINGS
@@ -553,8 +521,12 @@ Click to call: tel:${number}
             type="button"
             onClick={() => {
               if (window.confirm('Reset all campaign wizard inputs back to defaults?')) {
-                setCampaignName('Q3 Inbound Callback Outreach')
-                setSubject('{Quick call regarding|Direct question on} {{company}} deliverability')
+                setCampaignName('')
+                setCampaignGoal('')
+                setRawCsv('')
+                setParsedData({ headers: [], leads: [], invalidCount: 0 })
+                setSendableEmails([])
+                setSubject('')
                 setBlocks(INITIAL_EMAIL_BLOCKS)
                 setRawHtml('')
                 setCallbackPhoneSettings(DEFAULT_CALLBACK_SETTINGS)

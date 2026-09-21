@@ -23,13 +23,6 @@ interface AudienceStepProps {
   validationError?: string
 }
 
-const DEMO_CSV = `firstName,lastName,email,company,title
-Alex,Mercer,alex.m@vanguardtech.co,Vanguard Tech,VP Engineering
-Elena,Rostova,elena@hypergrowth.io,HyperGrowth,Head of Growth
-Marcus,Vance,marcus.v@acmecorp.io,Acme Corp,Director of Outbound
-Sarah,Jenkins,sarah.j@finscale.org,FinScale,Chief Revenue Officer
-Liam,Chen,liam.c@cloudpeak.dev,CloudPeak,Outreach Lead
-Dave,Kowalski,dave.k@stellarscale.net,StellarScale,Founder & CEO`
 
 export function AudienceStep({
   campaignName,
@@ -92,13 +85,6 @@ export function AudienceStep({
     [handleProcessCsv]
   )
 
-  const handleLoadDemo = () => {
-    handleProcessCsv(DEMO_CSV)
-    if (!campaignName) {
-      setCampaignName('Q3 SaaS Scale Outreach')
-    }
-  }
-
   const handleClear = () => {
     setRawCsv('')
     setParsedData({ headers: [], leads: [], invalidCount: 0 })
@@ -160,14 +146,6 @@ export function AudienceStep({
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-            <button
-              type="button"
-              onClick={handleLoadDemo}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200/60 transition-colors cursor-pointer"
-            >
-              <Sparkles className="w-3 h-3 text-indigo-500" />
-              <span>Load Demo Leads</span>
-            </button>
 
             {rawCsv && (
               <button

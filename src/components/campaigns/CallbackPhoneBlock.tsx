@@ -26,17 +26,17 @@ export interface CallbackPhoneBlockProps {
 }
 
 export const DEFAULT_CALLBACK_SETTINGS: CallbackPhoneSettings = {
-  phoneNumber: '+18005550199',
-  displayFormattedNumber: '+1 (800) 555-0199',
+  phoneNumber: '',
+  displayFormattedNumber: '',
   callCtaText: 'Call Live Dispatcher',
   hoursType: 'us-est',
   hoursText: 'Live Dispatchers Available (9 AM - 6 PM EST)',
   isLiveNow: true,
   qrCodeEnabled: true,
   qrCodeCaption: 'Scan to call on mobile',
-  smsFallbackEnabled: true,
+  smsFallbackEnabled: false,
   smsKeyword: 'DISPATCH',
-  smsInstruction: 'Prefer SMS? Text "DISPATCH" to +1 (800) 555-0199 for priority routing',
+  smsInstruction: '',
   styleTheme: 'dark-behance',
   accentColor: '#3382F9',
 }
@@ -145,7 +145,7 @@ export function CallbackPhoneBlock({
   const isLive = settings.hoursType === 'always-open' ? true : settings.isLiveNow
 
   const cleanTelNumber = useMemo(() => {
-    return (settings.phoneNumber || '+18005550199').replace(/[^\d+]/g, '')
+    return (settings.phoneNumber || '').replace(/[^\d+]/g, '')
   }, [settings.phoneNumber])
 
   const qrMatrix = useMemo(() => {

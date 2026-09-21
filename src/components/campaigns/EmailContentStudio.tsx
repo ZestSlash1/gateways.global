@@ -58,72 +58,7 @@ export interface EmailContentStudioProps {
   }
 }
 
-export const INITIAL_EMAIL_BLOCKS: EmailBlock[] = [
-  {
-    id: 'b-headline',
-    type: 'headline',
-    title: 'Executive Hook',
-    content: 'Scaling outbound deliverability for {{company}}',
-    enabled: true,
-    order: 0,
-    settings: { fontSize: 'xl', fontWeight: 'bold' },
-  },
-  {
-    id: 'b-story',
-    type: 'text',
-    title: 'Core Story & Problem',
-    content:
-      'Hi {{firstName|there}},\n\nNoticed {{company}} is scaling outreach volume. Most outbound teams waste 5+ hours every week troubleshooting mailbox bans and spam placement drops. We route your sending through dedicated gateways to ensure 99.2%+ inbox deliverability.',
-    enabled: true,
-    order: 1,
-    settings: { fontSize: 'base' },
-  },
-  {
-    id: 'b-callback',
-    type: 'callback-phone',
-    title: 'Priority Inbound Callback Desk',
-    content: '+1 (800) 555-0199',
-    enabled: true,
-    order: 2,
-  },
-  {
-    id: 'b-value-props',
-    type: 'value-props',
-    title: 'Key Infrastructure Highlights',
-    content: 'Why enterprise growth leaders dial in directly:',
-    enabled: true,
-    order: 3,
-    settings: {
-      valueProps: [
-        {
-          title: '99.2% Verified Placement',
-          desc: 'Automated SPF/DKIM/DMARC alignment across multi-cloud pools.',
-        },
-        {
-          title: 'Direct Engineer Hotline',
-          desc: 'Instant 3-minute technical triage with zero automated robot menus.',
-        },
-        {
-          title: 'Zero Warmup Degradation',
-          desc: 'Algorithmic jitter ensures continuous high-volume sending safety.',
-        },
-      ],
-    },
-  },
-  {
-    id: 'b-signoff',
-    type: 'sign-off',
-    title: 'Professional Sign-off',
-    content: 'Best regards,\nAlex Vance\nInfrastructure Lead | Dispatch',
-    enabled: true,
-    order: 4,
-    settings: {
-      signOffName: 'Alex Vance',
-      signOffTitle: 'Head of Outbound Infrastructure',
-      signOffCompany: 'Dispatch (gateways.global)',
-    },
-  },
-]
+export const INITIAL_EMAIL_BLOCKS: EmailBlock[] = []
 
 export function EmailContentStudio({
   blocks,
@@ -152,6 +87,7 @@ export function EmailContentStudio({
   const [copilotPrompt, setCopilotPrompt] = useState('')
   const [copilotModel, setCopilotModel] = useState('llama3.2')
   const [copilotResult, setCopilotResult] = useState<AiCopilotResponse | null>(null)
+  const [copilotError, setCopilotError] = useState<string | null>(null)
   const [copiedCode, setCopiedCode] = useState(false)
   const [fileUploadError, setFileUploadError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -333,18 +269,13 @@ export function EmailContentStudio({
       })
 
       const data: AiCopilotResponse = await res.json()
-      setCopilotResult(data)
+      if (!res.ok || !data.success || !data.text) {
+        setCopilotError(data.offlineNotice || 'The AI copilot returned no output.')
+      } else {
+        setCopilotResult(data)
+      }
     } catch {
-      // Offline fallback
-      setCopilotResult({
-        success: true,
-        source: 'mock-fallback',
-        model: copilotModel,
-        mode,
-        offlineNotice:
-          'Local Ollama instance was unreachable. Reverted to built-in high-converting callback template.',
-        text: `Hi {{firstName}},\n\nWanted to share our latest infrastructure analysis for {{company}}.\n\nOur live dispatch engineering desk is open for immediate triage at ${callbackPhoneSettings.displayFormattedNumber}.\n\nBest,\nAlex`,
-      })
+      setCopilotError('Could not reach the AI copilot.')
     } finally {
       setIsCopilotLoading(false)
     }
@@ -386,7 +317,7 @@ export function EmailContentStudio({
         id: 'b-signoff',
         type: 'sign-off',
         title: 'Sign-off',
-        content: 'Best regards,\nAlex Vance\nHead of Deliverability | Dispatch',
+        content: 'Best regards,',
         enabled: true,
         order: 3,
       },
@@ -900,6 +831,12 @@ export function EmailContentStudio({
                 </div>
               </div>
 
+              {copilotError && (
+                <div className="mt-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                  {copilotError}
+                </div>
+              )}
+
               {/* Result Preview Box */}
               {copilotResult && (
                 <div className="mt-4 p-4 rounded-2xl bg-white/5 border border-white/15 space-y-3">
@@ -908,11 +845,6 @@ export function EmailContentStudio({
                       <CheckCircle2 className="w-4 h-4" />
                       <span>Copilot Output Generated</span>
                     </div>
-                    {copilotResult.offlineNotice && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                        Intelligent Mock Fallback
-                      </span>
-                    )}
                   </div>
 
                   <div className="p-3 rounded-xl bg-black/40 text-xs text-slate-200 font-mono whitespace-pre-wrap max-h-56 overflow-y-auto leading-relaxed border border-white/5">
@@ -991,7 +923,7 @@ export function EmailContentStudio({
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-slate-400">From:</span>
                     <span className="text-slate-600 font-medium">
-                      Alex Vance &lt;alex@{companyName}&gt;
+                      Your selected sending mailbox
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px]">

@@ -129,7 +129,7 @@ export interface AiCopilotRequest {
 
 export interface AiCopilotResponse {
   success: boolean
-  source: 'ollama' | 'mock-fallback'
+  source: 'ollama'
   model: string
   mode: string
   text: string
