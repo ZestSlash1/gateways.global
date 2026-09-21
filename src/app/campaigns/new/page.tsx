@@ -372,6 +372,13 @@ export default function NewCampaignPage() {
   // Compose the final email body: raw HTML (Raw Code & Upload tab) takes
   // priority when present, since that's what the live preview renders too.
   // Otherwise fall back to the plain-text synthesis from the visual blocks.
+  const isRealCallbackNumber = (raw: string): boolean => {
+    const digits = raw.replace(/\D/g, '')
+    if (digits.length < 10) return false
+    // Exchange 555 is reserved for fictional numbers (the studio's placeholder).
+    return digits.slice(-7, -4) !== '555'
+  }
+
   const composeBodyTemplate = () => {
     const cleanRawHtml = String(rawHtml || '').trim()
     if (cleanRawHtml.length > 0) {
@@ -382,7 +389,18 @@ export default function NewCampaignPage() {
       .filter((b) => b && b.enabled)
       .map((b) => {
         if (b.type === 'callback-phone') {
-          return `\n---\n📞 Direct Callback Hotline: ${callbackPhoneSettings?.displayFormattedNumber || '+1 (888) 492-7100'}\n🟢 ${callbackPhoneSettings?.hoursText || 'Mon-Fri 9am-6pm EST'}\nClick to call: tel:${callbackPhoneSettings?.phoneNumber || '+18884927100'}\n---`
+          // Only ever emit a hotline the operator actually configured. The
+          // studio ships a fictional 555 placeholder; sending that (or any
+          // hardcoded fallback) in real mail would give recipients a number
+          // that isn't ours.
+          const number = callbackPhoneSettings?.phoneNumber || ''
+          if (!isRealCallbackNumber(number)) return ''
+          return `
+---
+📞 Direct Callback Hotline: ${callbackPhoneSettings?.displayFormattedNumber || number}
+🟢 ${callbackPhoneSettings?.hoursText || ''}
+Click to call: tel:${number}
+---`
         }
         return String(b.content || '')
       })

@@ -30,7 +30,7 @@ export function AiOllamaTab() {
 
   const [testingPing, setTestingPing] = useState(false)
   const [testLeadCompany, setTestLeadCompany] = useState('Acme Logistics')
-  const [testInboundPhone, setTestInboundPhone] = useState('+1 (888) 492-7100')
+  const [testInboundPhone, setTestInboundPhone] = useState('')
   const [testLeadFirstName, setTestLeadFirstName] = useState('Jordan')
   const [generatedOutput, setGeneratedOutput] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
