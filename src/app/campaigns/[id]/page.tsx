@@ -34,7 +34,7 @@ import { CampaignPerformanceChart } from '@/components/dashboard/CampaignPerform
 export default function CampaignDetailPage() {
   const params = useParams()
   const router = useRouter()
-  const { campaigns, loadRealData } = useCampaignStore()
+  const { campaigns, mailboxes, loadRealData } = useCampaignStore()
 
   useEffect(() => {
     loadRealData()
@@ -55,6 +55,12 @@ export default function CampaignDetailPage() {
     status: 'draft' as const,
     createdAt: new Date().toISOString(),
   }
+
+  const poolEmails: string[] =
+    (campaign as { throttling?: { selectedMailboxes?: string[] } }).throttling?.selectedMailboxes ?? []
+  const poolMailboxes = poolEmails.map(
+    (email) => mailboxes.find((m) => m.email === email) ?? { email, warmupStage: 'Unknown', sentToday: 0, dailyLimit: 0 }
+  )
 
   const sentCount = campaign.sentCount || 0
   const deliveredCount = campaign.deliveredCount || 0
@@ -862,17 +868,13 @@ export default function CampaignDetailPage() {
                   Designated sender mailboxes allocated to rotate and balance this campaign.
                 </p>
               </div>
-              <span className="text-xs font-mono font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                100% Fleet Health
-              </span>
             </div>
 
             <div className="space-y-3">
-              {[
-                { email: 'operator@gateways.global', role: 'Primary System Dispatcher', latency: '42ms', score: '99.8%', status: 'Active' },
-                { email: 'alex@gateways.global', role: 'Executive Outreach Node', latency: '68ms', score: '99.4%', status: 'Active' },
-                { email: 'enterprise@gateways.global', role: 'High-Volume Enterprise Relay', latency: '38ms', score: '99.1%', status: 'Active' },
-              ].map((mb) => (
+              {poolMailboxes.length === 0 && (
+                <p className="text-xs text-slate-500">No sender mailboxes are assigned to this campaign.</p>
+              )}
+              {poolMailboxes.map((mb) => (
                 <div key={mb.email} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-3">
                     <div className="w-8 h-8 rounded-xl bg-white border border-slate-200 flex items-center justify-center font-bold text-slate-700 shadow-xs">
@@ -880,17 +882,13 @@ export default function CampaignDetailPage() {
                     </div>
                     <div>
                       <div className="font-bold text-slate-900 font-mono">{mb.email}</div>
-                      <div className="text-[11px] text-slate-400">{mb.role}</div>
+                      <div className="text-[11px] text-slate-400">{mb.warmupStage}</div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-6 text-right font-mono">
-                    <div>
-                      <div className="text-slate-400 text-[10px]">Latency</div>
-                      <div className="font-bold text-slate-700">{mb.latency}</div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400 text-[10px]">Health</div>
-                      <div className="font-bold text-emerald-600">{mb.score}</div>
+                  <div className="text-right font-mono">
+                    <div className="text-slate-400 text-[10px]">Sent today</div>
+                    <div className="font-bold text-slate-700">
+                      {mb.sentToday.toLocaleString()} / {mb.dailyLimit.toLocaleString()}
                     </div>
                   </div>
                 </div>

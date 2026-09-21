@@ -27,12 +27,12 @@ export function WarmupThrottleTab() {
     saveWarmupSettings,
   } = useSettingsStore()
 
-  const { domain, campaigns } = useCampaignStore()
+  const { domain, campaigns, mailboxes } = useCampaignStore()
 
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
 
-  const activeRelayCount = smtpRelays.filter((r) => r.active).length
+  const activeRelayCount = mailboxes.filter((m) => m.status !== 'paused').length
 
   // Load persisted settings on mount
   useEffect(() => {
