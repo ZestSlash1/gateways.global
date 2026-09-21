@@ -48,7 +48,7 @@ export function BlastStudioModal() {
   } = useCampaignStore()
 
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1)
-  const [campaignName, setCampaignName] = useState('Q3 Enterprise Outbound Blast')
+  const [campaignName, setCampaignName] = useState('')
   const [rawCsv, setRawCsv] = useState('')
   const [parsedData, setParsedData] = useState<ParsedLeadsResult>({
     headers: [],
@@ -180,7 +180,7 @@ export function BlastStudioModal() {
         setIsLaunching(false)
         setBlastModalOpen(false)
         setCurrentStep(1)
-        setCampaignName('Q3 Enterprise Outbound Blast')
+        setCampaignName('')
         setRawCsv('')
         setParsedData({ headers: [], leads: [], invalidCount: 0 })
         setSubject('{Quick question|Touching base regarding} {{company}} deliverability')

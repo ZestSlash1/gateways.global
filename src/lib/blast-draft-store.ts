@@ -42,7 +42,7 @@ export interface BlastDraftState {
 
 export const INITIAL_DRAFT_STATE = {
   currentStep: 1 as const,
-  campaignName: 'Q3 Enterprise Outbound Blast',
+  campaignName: '',
   rawCsv: '',
   parsedData: {
     headers: [],

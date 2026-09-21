@@ -323,7 +323,6 @@ export function CampaignsTableView() {
                 <th className="py-3 px-3 font-semibold text-right">Audience</th>
                 <th className="py-3 px-3 font-semibold text-right">Open</th>
                 <th className="py-3 px-3 font-semibold text-right">Click</th>
-                <th className="py-3 px-3 font-semibold text-right">Revenue</th>
                 <th className="py-3 px-4 font-semibold">Progress</th>
                 <th className="py-3 px-3 w-10"></th>
               </tr>
@@ -344,7 +343,6 @@ export function CampaignsTableView() {
                   camp.sentCount > 0
                     ? ((((camp.clickedCount ?? camp.repliedCount) / camp.sentCount) * 100).toFixed(1))
                     : '0.0'
-                const rev = (camp.sentCount * 0.12 + 120).toFixed(0)
 
                 return (
                   <tr
@@ -392,7 +390,7 @@ export function CampaignsTableView() {
                             {camp.name}
                           </span>
                           <span className="block text-[10px] text-slate-400 font-normal">
-                            Direct Callback Ready • {camp.domain}
+                            {camp.domain}
                           </span>
                         </div>
                       </div>
@@ -425,11 +423,6 @@ export function CampaignsTableView() {
                     {/* Click Rate */}
                     <td className="py-3.5 px-3 text-right font-bold text-slate-800">
                       {clickPct}%
-                    </td>
-
-                    {/* Revenue */}
-                    <td className="py-3.5 px-3 text-right font-bold text-slate-800">
-                      ${parseInt(rev, 10).toLocaleString()}
                     </td>
 
                     {/* Progress Bar */}

@@ -30,40 +30,7 @@ export function maskEmail(email: string): string {
   return `${first}***${last}@${domain}`
 }
 
-const fallbackEvents: BlastEvent[] = [
-  {
-    id: 'sim-1',
-    type: 'sent',
-    recipient: 'dave@acmecorp.io',
-    mailbox: 'alex@gateways.global',
-    timestamp: 'Just now',
-    campaignName: 'Q3 Enterprise Outreach',
-  },
-  {
-    id: 'sim-2',
-    type: 'opened',
-    recipient: 'elena@vanguardtech.co',
-    mailbox: 'enterprise@gateways.global',
-    timestamp: '1m ago',
-    campaignName: 'Q3 Enterprise Outreach',
-  },
-  {
-    id: 'sim-3',
-    type: 'replied',
-    recipient: 'marcus@hypergrowth.com',
-    mailbox: 'alex@gateways.global',
-    timestamp: '2m ago',
-    campaignName: 'Q3 Enterprise Outreach',
-  },
-  {
-    id: 'sim-4',
-    type: 'delivered',
-    recipient: 'sarah@finscale.org',
-    mailbox: 'sarah.m@gateways.global',
-    timestamp: '3m ago',
-    campaignName: 'Q3 Enterprise Outreach',
-  },
-]
+const fallbackEvents: BlastEvent[] = []
 
 export const LiveStreamFeed = React.forwardRef<HTMLDivElement, LiveStreamFeedProps>(
   ({ className = '' }, ref) => {

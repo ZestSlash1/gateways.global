@@ -198,71 +198,7 @@ export async function insertMailboxRow(
 
 export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
   if (!supabase) {
-    return [
-      {
-        id: 'camp-q3-enterprise',
-        name: 'Q3 Enterprise Outreach',
-        domain: domain || 'gateways.global',
-        subject: '{Quick question|Touching base regarding} {{company}} deliverability',
-        bodyTemplate: 'Hi {{firstName}},\n\nNoticed {{company}} is scaling outreach infrastructure. We route through gateways.global to ensure 99%+ inbox placement.\n\nBest,\nAlex',
-        status: 'running',
-        totalLeads: 1200,
-        sentCount: 420,
-        deliveredCount: 416,
-        openedCount: 198,
-        repliedCount: 38,
-        bouncedCount: 4,
-        throttling: {
-          minDelaySeconds: 20,
-          maxDelaySeconds: 45,
-          maxPerHour: 180,
-          selectedMailboxes: ['alex@' + (domain || 'gateways.global'), 'enterprise@' + (domain || 'gateways.global')],
-        },
-        createdAt: new Date(Date.now() - 3600000 * 4).toISOString(),
-      },
-      {
-        id: 'camp-saas-founders',
-        name: 'SaaS Founders Cold Ramp',
-        domain: domain || 'gateways.global',
-        subject: '{Scaling outbound|Cold email deliverability} for {{company}}',
-        bodyTemplate: 'Hey {{firstName}},\n\nSaw your product update. Wanted to see how your team handles inbox warmup.',
-        status: 'paused',
-        totalLeads: 850,
-        sentCount: 310,
-        deliveredCount: 308,
-        openedCount: 142,
-        repliedCount: 29,
-        bouncedCount: 2,
-        throttling: {
-          minDelaySeconds: 30,
-          maxDelaySeconds: 60,
-          maxPerHour: 120,
-          selectedMailboxes: ['sarah.m@' + (domain || 'gateways.global')],
-        },
-        createdAt: new Date(Date.now() - 3600000 * 24).toISOString(),
-      },
-      {
-        id: 'camp-fintech-q2',
-        name: 'FinTech Growth Leaders',
-        domain: domain || 'gateways.global',
-        subject: 'Infrastructure benchmark for {{company}}',
-        bodyTemplate: 'Hi {{firstName}}, sharing our latest benchmark on fintech deliverability rates.',
-        status: 'completed',
-        totalLeads: 500,
-        sentCount: 500,
-        deliveredCount: 498,
-        openedCount: 284,
-        repliedCount: 61,
-        bouncedCount: 2,
-        throttling: {
-          minDelaySeconds: 15,
-          maxDelaySeconds: 30,
-          maxPerHour: 200,
-          selectedMailboxes: ['outreach@' + (domain || 'gateways.global')],
-        },
-        createdAt: new Date(Date.now() - 3600000 * 72).toISOString(),
-      },
-    ]
+    return []
   }
 
   try {

@@ -34,44 +34,7 @@ export interface Step2AudienceSetupProps {
   validationError?: string
 }
 
-const AUDIENCE_SEGMENTS = [
-  {
-    id: 'fintech-execs',
-    name: 'FinTech CTOs & VP Eng',
-    description: 'Engineering leaders at high-growth financial technology firms',
-    reach: '3,420 contacts',
-    badge: 'High Intent',
-  },
-  {
-    id: 'saas-founders',
-    name: 'SaaS Founders (Series A-B)',
-    description: 'Funded software companies scaling outbound go-to-market teams',
-    reach: '5,800 contacts',
-    badge: 'Active Ramping',
-  },
-  {
-    id: 'demo-dropoffs',
-    name: 'High-Intent Demo Dropoffs',
-    description: 'Prospects who visited checkout/booking page without completing',
-    reach: '840 contacts',
-    badge: 'Urgent Callback',
-  },
-  {
-    id: 'enterprise-inbound',
-    name: 'Enterprise Inbound Queue',
-    description: 'Form submissions requesting custom deliverability SLAs',
-    reach: '1,250 contacts',
-    badge: 'Direct Routing',
-  },
-]
 
-const SAMPLE_CSV = `email,firstName,lastName,company,title,phone
-alex.m@stripe-demo.io,Alex,Morgan,Stripe Ecosystem,Head of Growth,+14155550111
-sarah.k@vanguardtech.co,Sarah,Kim,Vanguard Tech,VP Engineering,+14155550122
-marcus.b@linear-dev.app,Marcus,Bell,Linear Labs,CTO,+14155550133
-elena.r@acmecorp.net,Elena,Rostova,Acme Corp,Director of Ops,+14155550144
-dave.p@hypergrowth.org,Dave,Parker,HyperGrowth,Founder & CEO,+14155550155
-jordan.t@finscale.io,Jordan,Taylor,FinScale,VP Platform,+14155550166`
 
 export function Step2AudienceSetup({
   targetSegment,
@@ -165,13 +128,8 @@ export function Step2AudienceSetup({
     }
   }
 
-  const loadSampleLeads = () => {
-    setRawCsv(SAMPLE_CSV)
-  }
-
   const totalUploaded = parsedData.leads.length
   const validSendable = sendableEmails.length > 0 ? sendableEmails.length : totalUploaded
-  const projectedCallbacks = Math.round(validSendable * 0.148)
 
   return (
     <div className="space-y-8">
@@ -200,50 +158,6 @@ export function Step2AudienceSetup({
         </div>
       )}
 
-      {/* 1. Target Audience Segments */}
-      <div className="space-y-3">
-        <label className="block text-xs font-bold text-slate-800">
-          Select Primary Market Segment:
-        </label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {AUDIENCE_SEGMENTS.map((seg) => {
-            const isSelected = targetSegment === seg.name
-            return (
-              <div
-                key={seg.id}
-                onClick={() => setTargetSegment(seg.name)}
-                className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between ${
-                  isSelected
-                    ? 'bg-blue-50/40 border-[#3382F9] shadow-sm ring-1 ring-[#3382F9]/30'
-                    : 'bg-white border-slate-200 hover:border-slate-300'
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
-                      {seg.badge}
-                    </span>
-                    {isSelected && (
-                      <CheckCircle2 className="w-4 h-4 text-[#3382F9]" />
-                    )}
-                  </div>
-                  <h4 className="text-xs font-bold text-slate-900 leading-tight">
-                    {seg.name}
-                  </h4>
-                  <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                    {seg.description}
-                  </p>
-                </div>
-
-                <div className="mt-3 pt-2 border-t border-slate-100 text-[10px] font-semibold text-slate-400">
-                  Est. Reach: {seg.reach}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      </div>
-
       {/* 2. CSV Upload & Lead List Management */}
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -255,15 +169,6 @@ export function Step2AudienceSetup({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={loadSampleLeads}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#F79009]" />
-              <span>Load 6 Demo Leads</span>
-            </button>
-
             {rawCsv && (
               <button
                 type="button"
@@ -401,14 +306,6 @@ export function Step2AudienceSetup({
           <span className="text-[10px] text-slate-400">Opt-outs & hard bounces</span>
         </div>
 
-        <div className="space-y-1 bg-white/5 p-3 rounded-2xl border border-white/10">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] text-[#3382F9] font-bold">Projected Callbacks</span>
-            <PhoneCall className="w-3.5 h-3.5 text-[#3382F9]" />
-          </div>
-          <div className="text-2xl font-extrabold text-white">~{projectedCallbacks}</div>
-          <span className="text-[10px] text-slate-300">Based on 14.8% telephone CTR</span>
-        </div>
       </div>
     </div>
   )

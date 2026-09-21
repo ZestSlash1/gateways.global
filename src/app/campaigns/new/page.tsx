@@ -127,7 +127,7 @@ export default function NewCampaignPage() {
   )
 
   // Step 2 State: Audience Setup
-  const [targetSegment, setTargetSegment] = useState(draft.targetSegment ?? 'FinTech CTOs & VP Eng')
+  const [targetSegment, setTargetSegment] = useState(draft.targetSegment ?? '')
   const [rawCsv, setRawCsv] = useState(
     draft.rawCsv ??
       (`email,firstName,lastName,company,title,phone\n` +
