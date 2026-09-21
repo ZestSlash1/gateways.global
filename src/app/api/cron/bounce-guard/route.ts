@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { stripMockOptions } from '@/lib/mock-guard'
 import type {
   BounceGuardResult,
   BounceGuardEvaluation,
@@ -99,8 +100,9 @@ async function verifyCronAuth(req: NextRequest): Promise<{ authorized: boolean; 
  */
 async function runBounceGuard(
   req: NextRequest,
-  options: BounceGuardRequestBody = {}
+  requestedOptions: BounceGuardRequestBody = {}
 ): Promise<NextResponse> {
+  const options = stripMockOptions(requestedOptions)
   const auth = await verifyCronAuth(req)
   if (!auth.authorized && auth.response) {
     return auth.response

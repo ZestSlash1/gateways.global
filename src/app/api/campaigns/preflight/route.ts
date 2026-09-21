@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { stripMockOptions } from '@/lib/mock-guard'
 import { promises as dnsPromises } from 'node:dns'
 import crypto from 'node:crypto'
 import { requireRole } from '@/lib/server/auth'
@@ -518,7 +519,8 @@ async function evaluateTemplateCompliance(
 // ============================================================================
 // Route Handler: Preflight Verification (GET / POST)
 // ============================================================================
-async function handlePreflight(req: NextRequest, body: PreflightRequestBody) {
+async function handlePreflight(req: NextRequest, rawBody: PreflightRequestBody) {
+  const body = stripMockOptions(rawBody)
   // 1. RBAC Check: require 'operator' role
   const auth = await requireRole(req, 'operator')
   if (auth.errorResponse) {
