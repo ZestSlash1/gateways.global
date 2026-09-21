@@ -32,46 +32,9 @@ export default function ManagePage() {
 
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false)
   const [isRefreshingDNS, setIsRefreshingDNS] = useState(false)
-  const [dnsValidated, setDnsValidated] = useState(true)
+  const [dnsValidated, setDnsValidated] = useState(false)
   const [refreshedTimestamp, setRefreshedTimestamp] = useState<string | null>(null)
-  const [dnsRecords, setDnsRecords] = useState<DnsRecordItem[]>([
-    {
-      id: 'rec-spf',
-      type: 'SPF',
-      host: '@',
-      expectedValue: 'v=spf1 mx ~all',
-      currentValue: 'v=spf1 mx ~all',
-      status: 'valid',
-      description: 'SPF record authorized on authoritative nameserver.',
-    },
-    {
-      id: 'rec-dkim',
-      type: 'DKIM',
-      host: 'dkim._domainkey',
-      expectedValue: 'v=DKIM1; k=rsa; p=...',
-      currentValue: 'v=DKIM1;k=rsa;t=s;s=email;p=MIIBIjANBgkq...',
-      status: 'valid',
-      description: 'DKIM 2048-bit RSA key active on nameservers.',
-    },
-    {
-      id: 'rec-dmarc',
-      type: 'DMARC',
-      host: '_dmarc',
-      expectedValue: 'v=DMARC1; p=quarantine; rua=mailto:postmaster@gateways.global',
-      currentValue: 'v=DMARC1; p=quarantine; rua=mailto:postmaster@gateways.global; adkim=r; aspf=r',
-      status: 'valid',
-      description: 'Strict quarantine and reporting policy enforced.',
-    },
-    {
-      id: 'rec-mx',
-      type: 'MX',
-      host: '@',
-      expectedValue: '10 mx.gateways.global',
-      currentValue: '10 mx.gateways.global',
-      status: 'valid',
-      description: 'Inbound MX mail exchanger configured.',
-    },
-  ])
+  const [dnsRecords, setDnsRecords] = useState<DnsRecordItem[]>([])
 
   const activeCount = mailboxes.filter((m) => m.status === 'active' || m.status === 'warming').length
   const totalLimit = mailboxes.reduce((acc, m) => acc + m.dailyLimit, 0)

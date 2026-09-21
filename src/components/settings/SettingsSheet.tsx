@@ -148,26 +148,6 @@ export function SettingsSheet() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/60 border border-white/50 text-xs">
                   <div className="flex items-center gap-2">
-                    <Shield className="w-3.5 h-3.5 text-emerald-600" />
-                    <span className="font-medium text-slate-700">DMARC Policy</span>
-                  </div>
-                  <span className="text-[10px] font-mono font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
-                    p=reject
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/60 border border-white/50 text-xs">
-                  <div className="flex items-center gap-2">
-                    <Server className="w-3.5 h-3.5 text-emerald-600" />
-                    <span className="font-medium text-slate-700">n8n Dispatch Webhook</span>
-                  </div>
-                  <span className="text-[10px] font-mono font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
-                    Connected
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/60 border border-white/50 text-xs">
-                  <div className="flex items-center gap-2">
                     <Zap className="w-3.5 h-3.5 text-indigo-600" />
                     <span className="font-medium text-slate-700">Warmup Reputation Score</span>
                   </div>

@@ -114,7 +114,7 @@ export function generateDefaultDnsRecords(domain: string, selector: string = 'de
       host: '@',
       expectedValue: 'v=spf1 include:_spf.google.com include:relay.gateways.global ~all',
       currentValue: 'v=spf1 include:_spf.google.com include:relay.gateways.global ~all',
-      status: 'valid',
+      status: 'checking',
       description: 'Authorizes designated sending IP addresses and relays to send on behalf of this domain.',
     },
     {
@@ -122,8 +122,8 @@ export function generateDefaultDnsRecords(domain: string, selector: string = 'de
       type: 'DKIM',
       host: `${selector}._domainkey`,
       expectedValue: `v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0K7Z6y${domain.replace(/[^a-zA-Z0-9]/g, '')}`,
-      currentValue: `v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0K7Z6y${domain.replace(/[^a-zA-Z0-9]/g, '')}`,
-      status: 'valid',
+      currentValue: '',
+      status: 'checking',
       description: 'Asymmetric 2048-bit cryptographic key confirming message authenticity.',
     },
     {
@@ -131,8 +131,8 @@ export function generateDefaultDnsRecords(domain: string, selector: string = 'de
       type: 'DMARC',
       host: '_dmarc',
       expectedValue: `v=DMARC1; p=reject; pct=100; rua=mailto:dmarc-reports@${domain}; sp=reject`,
-      currentValue: `v=DMARC1; p=reject; pct=100; rua=mailto:dmarc-reports@${domain}; sp=reject`,
-      status: 'valid',
+      currentValue: '',
+      status: 'checking',
       description: 'Enforces strict quarantine or reject policies against spoofed domain dispatches.',
     },
     {
@@ -141,7 +141,7 @@ export function generateDefaultDnsRecords(domain: string, selector: string = 'de
       host: '@',
       expectedValue: '10 inbound.gateways.global',
       currentValue: '10 inbound.gateways.global',
-      status: 'valid',
+      status: 'checking',
       description: 'Inbound mail routing destination to receive replies and phone callback inquiries.',
     },
   ]
@@ -151,19 +151,19 @@ const initialDomains: DomainItem[] = [
   {
     id: 'dom-1',
     domain: 'gateways.global',
-    status: 'verified',
-    reputationScore: 98,
+    status: 'pending',
+    reputationScore: 0,
     dkimSelector: 'default',
-    lastChecked: '2 minutes ago',
+    lastChecked: 'Not checked yet',
     records: generateDefaultDnsRecords('gateways.global', 'default'),
   },
   {
     id: 'dom-2',
     domain: 'conduit-outbound.net',
-    status: 'verified',
-    reputationScore: 98,
+    status: 'pending',
+    reputationScore: 0,
     dkimSelector: 'k1',
-    lastChecked: 'Just now',
+    lastChecked: 'Not checked yet',
     records: [
       {
         id: 'rec-spf-conduit',
@@ -207,9 +207,9 @@ const initialDomains: DomainItem[] = [
     id: 'dom-3',
     domain: 'dispatch-telemetry.io',
     status: 'pending',
-    reputationScore: 64,
+    reputationScore: 0,
     dkimSelector: 'default',
-    lastChecked: '1 hour ago',
+    lastChecked: 'Not checked yet',
     records: [
       {
         id: 'rec-spf-telemetry',

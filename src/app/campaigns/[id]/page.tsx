@@ -853,69 +853,6 @@ export default function CampaignDetailPage() {
       {/* Deliverability Tab */}
       {activeTab === 'deliverability' && (
         <div className="space-y-6">
-          {/* Domain Authentication Security Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="dispatch-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">SPF Validation</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  PASS
-                </span>
-              </div>
-              <div className="font-mono text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg break-all">
-                v=spf1 include:_spf.google.com include:relay.gateways.global ~all
-              </div>
-              <div className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Relay IP Authorized
-              </div>
-            </div>
-
-            <div className="dispatch-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">DKIM Cryptographic</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  2048-BIT
-                </span>
-              </div>
-              <div className="font-mono text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg break-all">
-                default._domainkey.gateways.global (RSA Signed)
-              </div>
-              <div className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Signature Matches
-              </div>
-            </div>
-
-            <div className="dispatch-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">DMARC Policy</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  ENFORCED
-                </span>
-              </div>
-              <div className="font-mono text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg break-all">
-                p=reject; pct=100; rua=mailto:dmarc-reports@gateways.global
-              </div>
-              <div className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Spoof Protection 100%
-              </div>
-            </div>
-
-            <div className="dispatch-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">MX Inbound Routing</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  ACTIVE
-                </span>
-              </div>
-              <div className="font-mono text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg break-all">
-                10 inbound.gateways.global (Mailcow Engine)
-              </div>
-              <div className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Callbacks &amp; Replies Live
-              </div>
-            </div>
-          </div>
-
           {/* Mailbox Sending Pool Health */}
           <div className="dispatch-card p-6 space-y-4">
             <div className="flex items-center justify-between">
