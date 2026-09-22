@@ -8,6 +8,10 @@ import * as XLSX from 'xlsx'
  */
 export type ContactStatus =
   | 'valid'
+  | 'deliverable'
+  | 'risky'
+  | 'undeliverable'
+  | 'unverifiable'
   | 'invalid-syntax'
   | 'duplicate'
   | 'likely-typo-domain'
@@ -23,6 +27,10 @@ export interface ContactRecord {
   company?: string
   state?: string
   status: ContactStatus
+  bounceReason?: string
+  isCatchAll?: boolean
+  isDisposable?: boolean
+  isRoleAccount?: boolean
   typoOf?: string
   engagementTier: 'High' | 'Medium' | 'Inactive'
 }
@@ -30,11 +38,16 @@ export interface ContactRecord {
 export interface ParseResult {
   total: number
   valid: number
+  deliverable: number
+  risky: number
+  undeliverable: number
+  unverifiable: number
   invalidSyntax: number
   duplicates: number
   likelyTypoDomain: number
   noMailServer: number
   alreadySuppressed: number
+  reacherActive?: boolean
   contacts: ContactRecord[]
 }
 
@@ -116,11 +129,16 @@ function buildResultFromRows(rows: string[][]): ParseResult {
   return {
     total: nonEmptyRows.length - startIdx,
     valid: validCount,
+    deliverable: 0,
+    risky: 0,
+    undeliverable: 0,
+    unverifiable: 0,
     invalidSyntax: invalidCount,
     duplicates: duplicateCount,
     likelyTypoDomain: 0,
     noMailServer: 0,
     alreadySuppressed: 0,
+    reacherActive: false,
     contacts,
   }
 }
@@ -129,14 +147,20 @@ function emptyParseResult(): ParseResult {
   return {
     total: 0,
     valid: 0,
+    deliverable: 0,
+    risky: 0,
+    undeliverable: 0,
+    unverifiable: 0,
     invalidSyntax: 0,
     duplicates: 0,
     likelyTypoDomain: 0,
     noMailServer: 0,
     alreadySuppressed: 0,
+    reacherActive: false,
     contacts: [],
   }
 }
+
 
 /**
  * Parses delimited text content (CSV, TSV, or plain-text one-per-line lists).
@@ -309,3 +333,97 @@ export async function applyDomainAudit(
     contacts,
   }
 }
+
+export function buildCleanedSheetData(contacts: ContactRecord[]): Record<string, string>[] {
+  return contacts.map((c) => {
+    let verificationStatus = 'Valid'
+    let safeToSend: 'YES' | 'NO' | 'RISKY' = 'YES'
+    let bounceReason = c.bounceReason || 'Passed preflight'
+
+    switch (c.status) {
+      case 'deliverable':
+        verificationStatus = 'Deliverable'
+        safeToSend = 'YES'
+        bounceReason = c.bounceReason || 'Mailbox confirmed'
+        break
+      case 'risky':
+        verificationStatus = 'Risky'
+        safeToSend = 'RISKY'
+        bounceReason = c.bounceReason || (c.isCatchAll ? 'Catch-all domain' : 'Role-based account')
+        break
+      case 'undeliverable':
+        verificationStatus = 'Undeliverable'
+        safeToSend = 'NO'
+        bounceReason = c.bounceReason || 'Mailbox does not exist (550)'
+        break
+      case 'unverifiable':
+        verificationStatus = 'Unverifiable'
+        safeToSend = 'RISKY'
+        bounceReason = c.bounceReason || 'Connection timed out or blocked'
+        break
+      case 'invalid-syntax':
+        verificationStatus = 'Invalid Syntax'
+        safeToSend = 'NO'
+        bounceReason = 'Malformed email format'
+        break
+      case 'duplicate':
+        verificationStatus = 'Duplicate'
+        safeToSend = 'NO'
+        bounceReason = 'Duplicate email in file'
+        break
+      case 'likely-typo-domain':
+        verificationStatus = 'Typo Domain'
+        safeToSend = 'NO'
+        bounceReason = c.typoOf ? `Likely typo of ${c.typoOf}` : 'Suspicious domain name'
+        break
+      case 'no-mail-server':
+        verificationStatus = 'No Mail Server'
+        safeToSend = 'NO'
+        bounceReason = 'Domain has no MX records'
+        break
+      case 'already-suppressed':
+        verificationStatus = 'Suppressed'
+        safeToSend = 'NO'
+        bounceReason = 'Previous bounce or unsubscribe'
+        break
+      case 'valid':
+      default:
+        verificationStatus = 'Valid'
+        safeToSend = 'YES'
+        bounceReason = c.bounceReason || 'Passed preflight'
+        break
+    }
+
+    return {
+      'Email': c.email,
+      'First Name': c.firstName || '',
+      'Last Name': c.lastName || '',
+      'Company': c.company || '',
+      'Phone': c.phone || '',
+      'Verification Status': verificationStatus,
+      'Bounce Risk Reason': bounceReason,
+      'Safe to Send': safeToSend,
+      'Engagement Tier': c.engagementTier,
+    }
+  })
+}
+
+export function buildCleanedWorkbook(contacts: ContactRecord[]): XLSX.WorkBook {
+  const data = buildCleanedSheetData(contacts)
+  const worksheet = XLSX.utils.json_to_sheet(data)
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Cleaned Contacts')
+  return workbook
+}
+
+export function exportCleanedWorkbook(contacts: ContactRecord[], originalFilename = 'contacts.xlsx'): void {
+  const workbook = buildCleanedWorkbook(contacts)
+  const baseName = originalFilename.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_')
+  const dateStr = new Date().toISOString().slice(0, 10)
+  const filename = `cleaned_${baseName || 'leads'}_${dateStr}.xlsx`
+
+  if (typeof window !== 'undefined') {
+    XLSX.writeFile(workbook, filename)
+  }
+}
+

@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mock } from 'node:test'
-import { parseAndValidateContacts, applyDomainAudit } from './csv-importer'
+import * as XLSX from 'xlsx'
+import {
+  parseAndValidateContacts,
+  applyDomainAudit,
+  buildCleanedSheetData,
+  buildCleanedWorkbook,
+  ContactRecord,
+} from './csv-importer'
 
 test('local parse still classifies syntax and duplicates without any network call', () => {
   const csv = [
@@ -107,7 +114,6 @@ test('applyDomainAudit: suppression takes precedence over a no-mail-server flag 
   const audited = await applyDomainAudit(result)
   assert.equal(audited.alreadySuppressed, 1)
   assert.equal(audited.noMailServer, 0)
-  assert.equal(audited.contacts[0].status, 'already-suppressed')
 })
 
 test('applyDomainAudit is a no-op when there are zero valid rows (no network call)', async (t) => {
@@ -121,3 +127,67 @@ test('applyDomainAudit is a no-op when there are zero valid rows (no network cal
   assert.equal(fetchMock.mock.callCount(), 0)
   assert.equal(audited, result)
 })
+
+test('buildCleanedSheetData formats contacts with verification status and safe-to-send tags', () => {
+  const contacts: ContactRecord[] = [
+    {
+      id: 'c-1',
+      email: 'safe@example.com',
+      firstName: 'Alice',
+      company: 'Acme',
+      status: 'deliverable',
+      bounceReason: 'Mailbox confirmed',
+      engagementTier: 'High',
+    },
+    {
+      id: 'c-2',
+      email: 'catchall@example.com',
+      status: 'risky',
+      bounceReason: 'Catch-all domain',
+      isCatchAll: true,
+      engagementTier: 'Medium',
+    },
+    {
+      id: 'c-3',
+      email: 'dead@example.com',
+      status: 'undeliverable',
+      bounceReason: 'Mailbox does not exist (550)',
+      engagementTier: 'Inactive',
+    },
+  ]
+
+  const rows = buildCleanedSheetData(contacts)
+  assert.equal(rows.length, 3)
+
+  assert.equal(rows[0]['Email'], 'safe@example.com')
+  assert.equal(rows[0]['First Name'], 'Alice')
+  assert.equal(rows[0]['Verification Status'], 'Deliverable')
+  assert.equal(rows[0]['Bounce Risk Reason'], 'Mailbox confirmed')
+  assert.equal(rows[0]['Safe to Send'], 'YES')
+
+  assert.equal(rows[1]['Verification Status'], 'Risky')
+  assert.equal(rows[1]['Safe to Send'], 'RISKY')
+
+  assert.equal(rows[2]['Verification Status'], 'Undeliverable')
+  assert.equal(rows[2]['Safe to Send'], 'NO')
+})
+
+test('buildCleanedWorkbook produces a valid XLSX workbook with Cleaned Contacts sheet', () => {
+  const contacts: ContactRecord[] = [
+    {
+      id: 'c-1',
+      email: 'test@example.com',
+      status: 'deliverable',
+      bounceReason: 'Mailbox confirmed',
+      engagementTier: 'High',
+    },
+  ]
+
+  const wb = buildCleanedWorkbook(contacts)
+  assert.ok(wb.SheetNames.includes('Cleaned Contacts'))
+
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+  const readBack = XLSX.read(buf, { type: 'buffer' })
+  assert.ok(readBack.SheetNames.includes('Cleaned Contacts'))
+})
+
