@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/server/auth'
 import { checkDomainMailAcceptance } from '@/lib/server/domain-mx-check'
 import { checkTypoDomain } from '@/lib/typo-domain-check'
 import { filterSuppressed } from '@/lib/suppression'
+import { batchVerifyWithReacher, ReacherVerificationResult } from '@/lib/server/reacher-client'
 
 const MAX_DOMAINS_PER_REQUEST = 5000
 const MAX_EMAILS_PER_REQUEST = 20000
@@ -73,7 +74,45 @@ export async function POST(request: NextRequest) {
         : Promise.resolve({ sendable: [], suppressed: [] }),
     ])
 
-    return NextResponse.json({ results, suppressed: suppressionResult.suppressed })
+    let mailboxVerifications: ReacherVerificationResult[] = []
+    let reacherActive = false
+    const reacherUrl = process.env.REACHER_API_URL
+
+    const shouldVerifyMailboxes =
+      Boolean(reacherUrl) && rawBody?.verifyMailboxes !== false
+
+    if (shouldVerifyMailboxes && emails.length > 0) {
+      const suppressedSet = new Set(suppressionResult.suppressed.map((s) => s.email.toLowerCase()))
+      const deadDomains = new Set(
+        results
+          .filter((r) => r.mailServerStatus === 'no-mail-server' || r.isTypoDomain)
+          .map((r) => r.domain.toLowerCase())
+      )
+
+      const candidateEmails = emails.filter((email) => {
+        const clean = email.toLowerCase().trim()
+        if (suppressedSet.has(clean)) return false
+        const domain = clean.split('@')[1]
+        if (domain && deadDomains.has(domain)) return false
+        return true
+      })
+
+      if (candidateEmails.length > 0) {
+        try {
+          mailboxVerifications = await batchVerifyWithReacher(candidateEmails, reacherUrl)
+          reacherActive = true
+        } catch (reacherErr) {
+          console.warn('[leads-preflight] Reacher batch verification failed, continuing without mailbox verification:', reacherErr)
+        }
+      }
+    }
+
+    return NextResponse.json({
+      results,
+      suppressed: suppressionResult.suppressed,
+      mailboxVerifications,
+      reacherActive,
+    })
   } catch (err) {
     console.error('[leads-preflight] Preflight check failed:', err)
     return NextResponse.json(

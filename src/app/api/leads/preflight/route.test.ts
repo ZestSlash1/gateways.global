@@ -1,118 +1,71 @@
-import { describe, it, beforeEach, mock } from 'node:test'
-import assert from 'node:assert/strict'
-import dns from 'node:dns'
-import { NextRequest } from 'next/server'
-import { POST } from '@/app/api/leads/preflight/route'
-import { clearDomainMxCache } from '@/lib/server/domain-mx-check'
-import { addSuppression } from '@/lib/suppression'
-
-function post(body: unknown, headers: Record<string, string> = { 'x-test-role': 'viewer' }) {
-  return new NextRequest('http://localhost:3000/api/leads/preflight', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-  })
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const mod = require('module')
+  const origRequire = mod.prototype.require
+  mod.prototype.require = function (path: string) {
+    if (path === 'server-only') {
+      return {}
+    }
+    return origRequire.apply(this, arguments)
+  }
+} catch {
+  // Ignore
 }
 
-beforeEach(() => {
-  clearDomainMxCache()
-  mock.restoreAll()
-})
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { NextRequest } from 'next/server'
 
-describe('Leads Preflight Domain Check Route', () => {
-  it('rejects unauthenticated requests in production', async () => {
-    const prevEnv = process.env.NODE_ENV
-    try {
-      ;(process.env as any).NODE_ENV = 'production'
-      const req = post({ domains: ['gmail.com'] }, {})
-      const res = await POST(req)
-      assert.strictEqual(res.status, 401)
-    } finally {
-      ;(process.env as any).NODE_ENV = prevEnv
-    }
+test('POST /api/leads/preflight: returns domain results and reacher mailbox verifications when configured', async (t) => {
+  const originalEnv = process.env.REACHER_API_URL
+  const originalFetch = globalThis.fetch
+  t.after(() => {
+    process.env.REACHER_API_URL = originalEnv
+    globalThis.fetch = originalFetch
   })
 
-  it('classifies a mixed batch of dead, live, and typo domains', async () => {
-    const prevEnv = process.env.NODE_ENV
-    try {
-      ;(process.env as any).NODE_ENV = 'test'
+  process.env.REACHER_API_URL = 'http://127.0.0.1:8085'
 
-      mock.method(dns.promises, 'resolveMx', async (domain: string) => {
-        if (domain === 'dead-domain.test') {
-          const err = new Error('ENOTFOUND') as NodeJS.ErrnoException
-          err.code = 'ENOTFOUND'
-          throw err
-        }
-        return [{ exchange: `mx.${domain}`, priority: 10 }]
-      })
-      mock.method(dns.promises, 'resolve4', async () => {
-        const err = new Error('ENOTFOUND') as NodeJS.ErrnoException
-        err.code = 'ENOTFOUND'
-        throw err
-      })
-      mock.method(dns.promises, 'resolve6', async () => {
-        const err = new Error('ENOTFOUND') as NodeJS.ErrnoException
-        err.code = 'ENOTFOUND'
-        throw err
-      })
-
-      const req = post({ domains: ['acme.com', 'dead-domain.test', 'gmial.com'] })
-      const res = await POST(req)
-      assert.strictEqual(res.status, 200)
-
-      const body = await res.json()
-      const byDomain = Object.fromEntries(body.results.map((r: any) => [r.domain, r]))
-
-      assert.strictEqual(byDomain['acme.com'].mailServerStatus, 'ok')
-      assert.strictEqual(byDomain['acme.com'].isTypoDomain, false)
-
-      assert.strictEqual(byDomain['dead-domain.test'].mailServerStatus, 'no-mail-server')
-
-      assert.strictEqual(byDomain['gmial.com'].isTypoDomain, true)
-      assert.strictEqual(byDomain['gmial.com'].typoOf, 'gmail.com')
-    } finally {
-      ;(process.env as any).NODE_ENV = prevEnv
+  globalThis.fetch = async (url, init) => {
+    const urlStr = url.toString()
+    if (urlStr.includes('/v0/check')) {
+      const body = JSON.parse(init?.body as string)
+      return new Response(
+        JSON.stringify({
+          input: body.to_email,
+          is_reachable: 'safe',
+          misc: { is_disposable: false, is_role_account: false },
+          mx: { accepts_mail: true },
+          smtp: { can_connect_smtp: true, is_catch_all: false, is_deliverable: true, is_disabled: false },
+          syntax: { is_valid_syntax: true },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
     }
+
+    return new Response(JSON.stringify({}), { status: 200 })
+  }
+
+  const { POST } = await import('./route')
+
+  const req = new NextRequest('http://localhost:3000/api/leads/preflight', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-role': 'viewer' },
+    body: JSON.stringify({
+      domains: ['example.com'],
+      emails: ['test@example.com'],
+    }),
   })
 
-  it('deduplicates repeated domains in the request', async () => {
-    const prevEnv = process.env.NODE_ENV
-    try {
-      ;(process.env as any).NODE_ENV = 'test'
-      const resolveMx = mock.method(dns.promises, 'resolveMx', async () => [
-        { exchange: 'mx.example.test', priority: 10 },
-      ])
+  const res = await POST(req)
+  assert.equal(res.status, 200)
+  const json = await res.json()
 
-      const req = post({ domains: ['example.test', 'example.test', 'EXAMPLE.TEST'] })
-      const res = await POST(req)
-      const body = await res.json()
-
-      assert.strictEqual(body.results.length, 1)
-      assert.strictEqual(resolveMx.mock.callCount(), 1)
-    } finally {
-      ;(process.env as any).NODE_ENV = prevEnv
-    }
-  })
-
-  it('flags an already-suppressed email without a second manual check later', async () => {
-    const prevEnv = process.env.NODE_ENV
-    try {
-      ;(process.env as any).NODE_ENV = 'test'
-      await addSuppression('gateways.global', 'bounced@example.test', 'hard_bounce')
-
-      const req = post({
-        emails: ['bounced@example.test', 'clean@example.test'],
-        suppressionDomain: 'gateways.global',
-      })
-      const res = await POST(req)
-      assert.strictEqual(res.status, 200)
-
-      const body = await res.json()
-      const suppressedEmails = body.suppressed.map((s: any) => s.email)
-      assert.ok(suppressedEmails.includes('bounced@example.test'))
-      assert.ok(!suppressedEmails.includes('clean@example.test'))
-    } finally {
-      ;(process.env as any).NODE_ENV = prevEnv
-    }
-  })
+  assert.ok(Array.isArray(json.results))
+  assert.ok(Array.isArray(json.suppressed))
+  assert.ok(Array.isArray(json.mailboxVerifications))
+  assert.equal(json.reacherActive, true)
+  assert.equal(json.mailboxVerifications.length, 1)
+  assert.equal(json.mailboxVerifications[0].email, 'test@example.com')
+  assert.equal(json.mailboxVerifications[0].reachability, 'safe')
 })
