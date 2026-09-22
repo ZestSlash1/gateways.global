@@ -9,7 +9,7 @@ test('checkEmailWithReacher maps safe reachability to deliverable', async (t) =>
   })
 
   globalThis.fetch = async (url, init) => {
-    assert.equal(url.toString(), 'http://127.0.0.1:8085/v0/check')
+    assert.equal(url.toString(), 'http://127.0.0.1:8085/v0/check_email')
     const body = JSON.parse(init?.body as string)
     assert.equal(body.to_email, 'user@example.com')
 

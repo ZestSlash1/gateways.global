@@ -59,7 +59,10 @@ export async function checkEmailWithReacher(
     }
   }
 
-  const endpoint = reacherUrl.replace(/\/+$/, '') + '/v0/check'
+  const base = reacherUrl.replace(/\/+$/, '')
+  const endpoint = base.endsWith('/v0/check_email') || base.endsWith('/v0/check')
+    ? base
+    : base + '/v0/check_email'
 
   try {
     const res = await fetch(endpoint, {
