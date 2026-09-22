@@ -31,6 +31,7 @@ Running on it:
 | Caddy | host-level, `/etc/caddy/Caddyfile` | systemd | Reverse proxy + auto Let's Encrypt for all four subdomains below. |
 | conduit-process-bounces.timer | systemd | every 15 min | Scans sending mailboxes for bounce DSNs. |
 | conduit-bounce-guard.timer | systemd | every 15 min | Pauses campaigns exceeding bounce-rate threshold. |
+| Reacher | localhost:8085 | Docker | Email verification engine (live SMTP mailbox & catch-all checking). |
 
 **Public subdomains** (all Porkbun DNS → `2.28.233.244`, all with valid
 Let's Encrypt certs as of 2026-09-17):
@@ -89,6 +90,12 @@ of this is final-state security hygiene, just what's working right now.
 - **CRON_SECRET**: in `.env.local`, used by the two systemd timers to call
   `/api/cron/bounce-guard` and `/api/cron/process-bounces` with
   `Authorization: Bearer <secret>`.
+- **Reacher email verification engine**: runs in Docker bound to `127.0.0.1:8085:8080`,
+  configured in `.env.local` via `REACHER_API_URL="http://127.0.0.1:8085"`.
+  Command:
+  ```bash
+  docker run -d --name reacher --restart unless-stopped -p 127.0.0.1:8085:8080 -e HELLO_NAME=gateways.global reacherhq/backend:latest
+  ```
 
 To verify or reset the dashboard login without knowing the current password
 (Supabase service-role key is in `.env.local` on the server):
