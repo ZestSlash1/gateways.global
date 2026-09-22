@@ -289,14 +289,29 @@ export async function applyDomainAudit(
   const data: {
     results: { domain: string; mailServerStatus: 'ok' | 'no-mail-server'; isTypoDomain: boolean; typoOf?: string }[]
     suppressed: { email: string; reason: string }[]
+    mailboxVerifications?: {
+      email: string
+      reachability: 'safe' | 'risky' | 'invalid' | 'unknown'
+      isDeliverable: boolean
+      isCatchAll: boolean
+      isDisposable: boolean
+      isRoleAccount: boolean
+      bounceReason: string
+    }[]
+    reacherActive?: boolean
   } = await res.json()
 
   const domainStatus = new Map(data.results.map((r) => [r.domain, r]))
   const suppressedEmails = new Set(data.suppressed.map((s) => s.email.toLowerCase()))
+  const mailboxMap = new Map((data.mailboxVerifications || []).map((m) => [m.email.toLowerCase(), m]))
 
   let likelyTypoDomain = 0
   let noMailServer = 0
   let alreadySuppressed = 0
+  let deliverable = 0
+  let risky = 0
+  let undeliverable = 0
+  let unverifiable = 0
   let stillValid = 0
 
   const contacts = result.contacts.map((contact) => {
@@ -307,17 +322,69 @@ export async function applyDomainAudit(
 
     if (suppressedEmails.has(contact.email.toLowerCase())) {
       alreadySuppressed++
-      return { ...contact, status: 'already-suppressed' as const }
+      return { ...contact, status: 'already-suppressed' as const, bounceReason: 'Previously bounced or unsubscribed' }
     }
 
     if (domainInfo?.mailServerStatus === 'no-mail-server') {
       noMailServer++
-      return { ...contact, status: 'no-mail-server' as const }
+      return { ...contact, status: 'no-mail-server' as const, bounceReason: 'Domain has no MX records' }
     }
 
     if (domainInfo?.isTypoDomain) {
       likelyTypoDomain++
-      return { ...contact, status: 'likely-typo-domain' as const, typoOf: domainInfo.typoOf }
+      return {
+        ...contact,
+        status: 'likely-typo-domain' as const,
+        typoOf: domainInfo.typoOf,
+        bounceReason: domainInfo.typoOf ? `Likely typo of ${domainInfo.typoOf}` : 'Typo domain',
+      }
+    }
+
+    const mb = mailboxMap.get(contact.email.toLowerCase())
+    if (mb) {
+      if (mb.reachability === 'safe') {
+        deliverable++
+        stillValid++
+        return {
+          ...contact,
+          status: 'deliverable' as const,
+          bounceReason: mb.bounceReason,
+          isCatchAll: mb.isCatchAll,
+          isDisposable: mb.isDisposable,
+          isRoleAccount: mb.isRoleAccount,
+        }
+      } else if (mb.reachability === 'risky') {
+        risky++
+        return {
+          ...contact,
+          status: 'risky' as const,
+          bounceReason: mb.bounceReason,
+          isCatchAll: mb.isCatchAll,
+          isDisposable: mb.isDisposable,
+          isRoleAccount: mb.isRoleAccount,
+        }
+      } else if (mb.reachability === 'invalid') {
+        undeliverable++
+        return {
+          ...contact,
+          status: 'undeliverable' as const,
+          bounceReason: mb.bounceReason,
+          isCatchAll: mb.isCatchAll,
+          isDisposable: mb.isDisposable,
+          isRoleAccount: mb.isRoleAccount,
+        }
+      } else {
+        unverifiable++
+        stillValid++
+        return {
+          ...contact,
+          status: 'unverifiable' as const,
+          bounceReason: mb.bounceReason,
+          isCatchAll: mb.isCatchAll,
+          isDisposable: mb.isDisposable,
+          isRoleAccount: mb.isRoleAccount,
+        }
+      }
     }
 
     stillValid++
@@ -327,9 +394,14 @@ export async function applyDomainAudit(
   return {
     ...result,
     valid: stillValid,
+    deliverable,
+    risky,
+    undeliverable,
+    unverifiable,
     likelyTypoDomain,
     noMailServer,
     alreadySuppressed,
+    reacherActive: Boolean(data.reacherActive),
     contacts,
   }
 }

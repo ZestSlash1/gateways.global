@@ -191,3 +191,45 @@ test('buildCleanedWorkbook produces a valid XLSX workbook with Cleaned Contacts 
   assert.ok(readBack.SheetNames.includes('Cleaned Contacts'))
 })
 
+test('applyDomainAudit classifies safe mailbox as deliverable and invalid as undeliverable', async () => {
+  const csv = ['email', 'safe@test.com', 'bad@test.com'].join('\n')
+  const result = parseAndValidateContacts(csv)
+
+  mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    json: async () => ({
+      results: [{ domain: 'test.com', mailServerStatus: 'ok', isTypoDomain: false }],
+      suppressed: [],
+      mailboxVerifications: [
+        {
+          email: 'safe@test.com',
+          reachability: 'safe',
+          isDeliverable: true,
+          isCatchAll: false,
+          isDisposable: false,
+          isRoleAccount: false,
+          bounceReason: 'Mailbox confirmed',
+        },
+        {
+          email: 'bad@test.com',
+          reachability: 'invalid',
+          isDeliverable: false,
+          isCatchAll: false,
+          isDisposable: false,
+          isRoleAccount: false,
+          bounceReason: 'Mailbox does not exist (550)',
+        },
+      ],
+      reacherActive: true,
+    }),
+  }) as unknown as Response)
+
+  const audited = await applyDomainAudit(result)
+  assert.equal(audited.deliverable, 1)
+  assert.equal(audited.undeliverable, 1)
+  assert.equal(audited.contacts[0].status, 'deliverable')
+  assert.equal(audited.contacts[1].status, 'undeliverable')
+  assert.equal(audited.reacherActive, true)
+})
+
+
