@@ -1,0 +1,126 @@
+// Stub 'server-only' in the test runner before importing server modules
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const mod = require('module')
+  const origRequire = mod.prototype.require
+  mod.prototype.require = function (path: string) {
+    if (path === 'server-only') {
+      return {}
+    }
+    return origRequire.apply(this, arguments)
+  }
+} catch {
+  // Ignore
+}
+
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { NextRequest } from 'next/server'
+import { clearRateLimitMemoryStore } from '@/app/api/_lib/rate-limit'
+import {
+  buildListUnsubscribeHeaders,
+  buildUnsubscribeUrl,
+  decodeEmailParam,
+  getPublicBaseUrl,
+  verifyUnsubscribeToken,
+} from './unsubscribe-link'
+
+beforeEach(() => {
+  process.env.UNSUBSCRIBE_SECRET = 'test-secret'
+  delete process.env.PUBLIC_BASE_URL
+  clearRateLimitMemoryStore()
+})
+
+test('unsubscribe links point at the host that actually serves the app', () => {
+  assert.equal(getPublicBaseUrl(), 'https://mail.gateways.global')
+  assert.ok(buildUnsubscribeUrl('a@example.com').startsWith('https://mail.gateways.global/api/unsubscribe?'))
+
+  process.env.PUBLIC_BASE_URL = 'https://dash.example.org/'
+  assert.ok(buildUnsubscribeUrl('a@example.com').startsWith('https://dash.example.org/api/unsubscribe?'))
+})
+
+test('signed link round-trips and rejects tampering', () => {
+  const url = new URL(buildUnsubscribeUrl('Lead@Example.com', 'camp-1'))
+  const email = decodeEmailParam(url.searchParams.get('e')!)
+  assert.equal(email, 'lead@example.com')
+  assert.equal(url.searchParams.get('c'), 'camp-1')
+  assert.equal(verifyUnsubscribeToken(email!, url.searchParams.get('t')!), true)
+  assert.equal(verifyUnsubscribeToken('someone-else@example.com', url.searchParams.get('t')!), false)
+  assert.equal(verifyUnsubscribeToken(email!, 'forged'), false)
+})
+
+test('falls back to the legacy ?email= link when no secret is configured', () => {
+  delete process.env.UNSUBSCRIBE_SECRET
+  const prevCron = process.env.CRON_SECRET
+  delete process.env.CRON_SECRET
+  try {
+    const url = new URL(buildUnsubscribeUrl('a@example.com'))
+    assert.equal(url.searchParams.get('email'), 'a@example.com')
+    assert.equal(url.searchParams.get('t'), null)
+  } finally {
+    if (prevCron !== undefined) process.env.CRON_SECRET = prevCron
+  }
+})
+
+test('List-Unsubscribe headers follow RFC 8058 one-click, HTTPS only', () => {
+  const headers = buildListUnsubscribeHeaders('a@example.com', 'camp-1')
+  assert.match(headers['List-Unsubscribe'], /^<https:\/\/mail\.gateways\.global\/api\/unsubscribe\?[^>]+>$/)
+  assert.equal(headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click')
+  assert.ok(!headers['List-Unsubscribe'].includes('mailto:'))
+})
+
+test('/api/unsubscribe: one-click POST with a signed link unsubscribes', async () => {
+  const { POST } = await import('@/app/api/unsubscribe/route')
+  const blocklisted: string[] = []
+  const realFetch = globalThis.fetch
+  // Stand-in for Listmonk's create-subscriber call, which is what actually gates sends.
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/api/subscribers') && init?.method === 'POST') {
+      blocklisted.push(JSON.parse(String(init.body)).email)
+      return new Response('{}', { status: 200 })
+    }
+    return realFetch(input, init)
+  }) as typeof fetch
+  try {
+    const url = buildUnsubscribeUrl('oneclick@example.com', 'camp-1').replace('https://mail.gateways.global', 'http://localhost:3000')
+    const res = await POST(
+      new NextRequest(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'List-Unsubscribe=One-Click',
+      })
+    )
+    assert.equal(res.status, 200)
+    const json = await res.json()
+    assert.equal(json.ok, true)
+    assert.equal(json.email, 'oneclick@example.com')
+    assert.deepEqual(blocklisted, ['oneclick@example.com'])
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('/api/unsubscribe: forged signature is rejected', async () => {
+  const { POST } = await import('@/app/api/unsubscribe/route')
+  const url = new URL(buildUnsubscribeUrl('victim@example.com').replace('https://mail.gateways.global', 'http://localhost:3000'))
+  url.searchParams.set('t', 'forged')
+  const res = await POST(
+    new NextRequest(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    })
+  )
+  assert.equal(res.status, 400)
+})
+
+test('/api/unsubscribe: GET on a signed link only shows a confirm page', async () => {
+  const { GET } = await import('@/app/api/unsubscribe/route')
+  const url = buildUnsubscribeUrl('scanner@example.com').replace('https://mail.gateways.global', 'http://localhost:3000')
+  const res = await GET(new NextRequest(url, { method: 'GET' }))
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-type') || '', /text\/html/)
+  const html = await res.text()
+  assert.match(html, /<form method="post"/)
+  assert.match(html, /scanner@example\.com/)
+})

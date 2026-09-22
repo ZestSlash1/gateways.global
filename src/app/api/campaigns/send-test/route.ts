@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/server/auth'
 import { sendTestEmailRequestSchema } from '@/lib/schemas'
 import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
 import { sendMail, isSmtpConfigured } from '@/lib/server/mailer'
+import { buildListUnsubscribeHeaders, buildUnsubscribeUrl } from '@/lib/server/unsubscribe-link'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
 import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
 
@@ -53,6 +54,8 @@ export async function POST(request: NextRequest) {
     lastName: 'Sample',
     company: 'Example Co',
     email: to,
+    UnsubscribeURL: buildUnsubscribeUrl(to),
+    unsubscribe_url: buildUnsubscribeUrl(to),
   }
 
   const resolvedSubject = interpolateVariables(
@@ -70,7 +73,7 @@ export async function POST(request: NextRequest) {
       subject: resolvedSubject,
       html: resolvedBody.includes('<') ? resolvedBody : undefined,
       text: resolvedBody.includes('<') ? undefined : resolvedBody,
-      headers: { 'X-Dispatch-Test': 'true' },
+      headers: { 'X-Dispatch-Test': 'true', ...buildListUnsubscribeHeaders(to) },
       from: sendingMailbox,
     })
 

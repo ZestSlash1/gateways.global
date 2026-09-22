@@ -81,6 +81,8 @@ export interface CampaignThrottlingSettings {
   maxDelaySeconds: number
   maxPerHour: number
   selectedMailboxes: string[]
+  /** Embed an open-tracking pixel. Off by default: the pixel itself is a spam-filter signal. */
+  trackOpens?: boolean
 }
 
 export interface CampaignWizardData {

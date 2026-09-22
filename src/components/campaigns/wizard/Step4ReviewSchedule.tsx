@@ -280,6 +280,23 @@ export function Step4ReviewSchedule({
             <span className="text-[10px] text-slate-400 mt-1 block">Safe upper throughput limit</span>
           </div>
         </div>
+
+        <label className="flex items-start gap-3 pt-4 border-t border-slate-100 cursor-pointer">
+          <input
+            type="checkbox"
+            data-testid="track-opens-toggle"
+            checked={throttling.trackOpens ?? false}
+            onChange={(e) => setThrottling({ ...throttling, trackOpens: e.target.checked })}
+            className="mt-0.5 w-4 h-4 accent-[#3382F9] cursor-pointer"
+          />
+          <span>
+            <span className="text-xs font-bold text-slate-800 block">Track opens</span>
+            <span className="text-[11px] text-slate-500 block">
+              Adds a hidden tracking pixel. Spam filters treat it as a signal, so leave this off for cold
+              outreach and judge results by replies and clicks instead.
+            </span>
+          </span>
+        </label>
       </div>
 
       {/* 3. Mailbox Selection Checklist */}

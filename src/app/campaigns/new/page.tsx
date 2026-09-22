@@ -406,6 +406,7 @@ Click to call: tel:${number}
           maxDelaySeconds: throttling.maxDelaySeconds,
           maxPerHour: throttling.maxPerHour,
           selectedMailboxes: throttling.selectedMailboxes,
+          trackOpens: throttling.trackOpens ?? false,
         },
       })
 

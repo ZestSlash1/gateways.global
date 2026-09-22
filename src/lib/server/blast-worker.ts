@@ -5,11 +5,14 @@ import { sendMail } from '@/lib/server/mailer'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
 import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
 import { injectSeedProbes } from '@/lib/server/inbox-placement-scanner'
+import { buildListUnsubscribeHeaders, buildUnsubscribeUrl, getPublicBaseUrl } from '@/lib/server/unsubscribe-link'
 
 export interface DirectBlastThrottling {
   minDelaySeconds: number
   maxDelaySeconds: number
   maxPerHour: number
+  /** Stored alongside pacing in campaigns.throttling (like selectedMailboxes) so the resume worker sees it too. */
+  trackOpens?: boolean
 }
 
 export interface DirectBlastRecipient {
@@ -146,6 +149,7 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
       recipientEmail: lead.email,
       mergeData,
       sendingMailbox,
+      trackOpens: throttling.trackOpens,
     })
     if (outcome === 'sent') sent += 1
     else bounced += 1
@@ -176,14 +180,20 @@ async function sendOneTrackedEmail(input: {
   recipientEmail: string
   mergeData: Record<string, string>
   sendingMailbox: string
+  /** Open-tracking pixel. Off unless the campaign opted in -- the pixel is a known spam-filter signal. */
+  trackOpens?: boolean
 }): Promise<'sent' | 'failed'> {
-  const { campaignId, domain, subject, bodyTemplate, recipientEmail, mergeData, sendingMailbox } = input
+  const { campaignId, subject, bodyTemplate, recipientEmail, sendingMailbox, trackOpens = false } = input
+
+  // Templates reference the opt-out link via {{UnsubscribeURL}} (see the
+  // preflight compliance check); give every recipient their own signed link.
+  const unsubscribeUrl = buildUnsubscribeUrl(recipientEmail, campaignId)
+  const mergeData = { ...input.mergeData, UnsubscribeURL: unsubscribeUrl, unsubscribe_url: unsubscribeUrl }
 
   const resolvedSubject = interpolateVariables(resolveSpintax(subject), mergeData)
   const resolvedBody = interpolateVariables(resolveSpintax(bodyTemplate), mergeData)
 
-  const trackingDomain = domain || 'gateways.global'
-  const openPixelUrl = `https://${trackingDomain}/api/track/open?c=${encodeURIComponent(campaignId)}&r=${encodeURIComponent(recipientEmail)}`
+  const trackingBase = getPublicBaseUrl()
 
   let formattedHtml = resolvedBody.includes('<')
     ? resolvedBody
@@ -195,13 +205,16 @@ async function sendOneTrackedEmail(input: {
   formattedHtml = formattedHtml.replace(
     /href="(https?:\/\/[^"]+)"/gi,
     (match, destUrl) => {
-      if (destUrl.includes('/api/track/')) return match
-      const clickUrl = `https://${trackingDomain}/api/track/click?c=${encodeURIComponent(campaignId)}&r=${encodeURIComponent(recipientEmail)}&u=${encodeURIComponent(destUrl)}`
+      if (destUrl.includes('/api/track/') || destUrl.includes('/api/unsubscribe')) return match
+      const clickUrl = `${trackingBase}/api/track/click?c=${encodeURIComponent(campaignId)}&r=${encodeURIComponent(recipientEmail)}&u=${encodeURIComponent(destUrl)}`
       return `href="${clickUrl}"`
     }
   )
 
-  formattedHtml += `<img src="${openPixelUrl}" width="1" height="1" alt="" style="display:none !important; width:1px !important; height:1px !important;" />`
+  if (trackOpens) {
+    const openPixelUrl = `${trackingBase}/api/track/open?c=${encodeURIComponent(campaignId)}&r=${encodeURIComponent(recipientEmail)}`
+    formattedHtml += `<img src="${openPixelUrl}" width="1" height="1" alt="" style="display:none !important; width:1px !important; height:1px !important;" />`
+  }
 
   try {
     await sendMail({
@@ -210,6 +223,7 @@ async function sendOneTrackedEmail(input: {
       html: formattedHtml,
       text: resolvedBody,
       from: sendingMailbox,
+      headers: buildListUnsubscribeHeaders(recipientEmail, campaignId),
     })
     await recordBlastResult(campaignId, recipientEmail, 'sent')
     await recordWarmupSent(sendingMailbox, 1)
@@ -340,6 +354,7 @@ export async function resumeStalledCampaigns(
             recipientEmail: row.recipient_email,
             mergeData,
             sendingMailbox: mailbox,
+            trackOpens: throttling.trackOpens,
           })
           if (outcome === 'sent') totalSent += 1
           else totalFailed += 1
