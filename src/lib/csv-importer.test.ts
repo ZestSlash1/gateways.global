@@ -232,4 +232,50 @@ test('applyDomainAudit classifies safe mailbox as deliverable and invalid as und
   assert.equal(audited.reacherActive, true)
 })
 
+test('applyDomainAudit emits progress updates and remaining time with batching', async () => {
+  const emails = ['e1@test.com', 'e2@test.com', 'e3@test.com', 'e4@test.com', 'e5@test.com']
+  const csv = ['email', ...emails].join('\n')
+  const result = parseAndValidateContacts(csv)
+
+  mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse((init?.body as string) || '{}')
+    const requestedEmails: string[] = body.emails || []
+    return {
+      ok: true,
+      json: async () => ({
+        results: [{ domain: 'test.com', mailServerStatus: 'ok', isTypoDomain: false }],
+        suppressed: [],
+        mailboxVerifications: requestedEmails.map((email) => ({
+          email,
+          reachability: 'safe',
+          isDeliverable: true,
+          isCatchAll: false,
+          isDisposable: false,
+          isRoleAccount: false,
+          bounceReason: 'Mailbox confirmed',
+        })),
+        reacherActive: true,
+      }),
+    }
+  })
+
+  const progressUpdates: any[] = []
+  const audited = await applyDomainAudit(
+    result,
+    'gateways.global',
+    (p) => {
+      progressUpdates.push({ ...p })
+    },
+    2 // batchSize of 2 so 5 items result in 3 batches
+  )
+
+  assert.ok(progressUpdates.length >= 3, `Expected at least 3 progress updates, got ${progressUpdates.length}`)
+  const lastProgress = progressUpdates[progressUpdates.length - 1]
+  assert.equal(lastProgress.completed, 5)
+  assert.equal(lastProgress.total, 5)
+  assert.equal(lastProgress.percent, 100)
+  assert.equal(lastProgress.estimatedSecondsRemaining, 0)
+  assert.equal(audited.deliverable, 5)
+})
+
 

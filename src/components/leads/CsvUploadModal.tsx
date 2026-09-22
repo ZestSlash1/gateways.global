@@ -24,8 +24,18 @@ import {
   exportCleanedWorkbook,
   ParseResult,
   ContactStatus,
+  AuditProgress,
 } from '@/lib/csv-importer'
 import { useModalA11y } from '@/components/ui/modal-trap'
+
+function formatRemainingTime(seconds: number | null): string {
+  if (seconds === null) return 'Estimating time...'
+  if (seconds <= 0) return 'Finishing up...'
+  if (seconds < 60) return `~${seconds}s remaining`
+  const minutes = Math.floor(seconds / 60)
+  const remSec = seconds % 60
+  return remSec > 0 ? `~${minutes}m ${remSec}s remaining` : `~${minutes}m remaining`
+}
 
 interface CsvUploadModalProps {
   isOpen: boolean
@@ -49,6 +59,7 @@ export function CsvUploadModal({
   const [parseResult, setParseResult] = useState<ParseResult | null>(null)
   const [isProcessing, setIsProcessing] = useState(false)
   const [isAuditing, setIsAuditing] = useState(false)
+  const [auditProgress, setAuditProgress] = useState<AuditProgress | null>(null)
   const [auditError, setAuditError] = useState<string | null>(null)
   const [isSuccess, setIsSuccess] = useState(false)
   const [parseError, setParseError] = useState<string | null>(null)
@@ -62,6 +73,7 @@ export function CsvUploadModal({
     setParseResult(null)
     setIsProcessing(false)
     setIsAuditing(false)
+    setAuditProgress(null)
     setAuditError(null)
     setIsSuccess(false)
     setParseError(null)
@@ -89,6 +101,7 @@ export function CsvUploadModal({
     setIsProcessing(true)
     setParseError(null)
     setAuditError(null)
+    setAuditProgress(null)
     setOverriddenIncludes(new Set())
 
     parseContactsFile(selectedFile)
@@ -103,7 +116,13 @@ export function CsvUploadModal({
 
         setIsAuditing(true)
         try {
-          const audited = await applyDomainAudit(localResult)
+          const audited = await applyDomainAudit(
+            localResult,
+            'gateways.global',
+            (progress) => {
+              setAuditProgress(progress)
+            }
+          )
           setParseResult(audited)
           logPreflightAudit(selectedFile.name, audited)
         } catch (err) {
@@ -391,9 +410,47 @@ export function CsvUploadModal({
             </div>
 
             {isAuditing && (
-              <div className="flex items-center gap-2 text-[11px] text-slate-500 px-1">
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>Checking domains and verifying inboxes for zero-bounce delivery...</span>
+              <div className="p-3.5 rounded-2xl bg-gradient-to-br from-slate-50 to-blue-50/30 border border-slate-200/80 shadow-xs space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-800 flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3382F9]" />
+                    {auditProgress && auditProgress.total > 0
+                      ? `Verifying inboxes (${auditProgress.completed.toLocaleString()} of ${auditProgress.total.toLocaleString()})`
+                      : 'Connecting to verification engine...'}
+                  </span>
+                  <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                    <span className="font-bold text-[#3382F9]">
+                      {auditProgress ? `${auditProgress.percent}%` : '0%'}
+                    </span>
+                    {auditProgress && (
+                      <span className="text-slate-400 font-sans font-normal text-[10px]">
+                        • {formatRemainingTime(auditProgress.estimatedSecondsRemaining)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Progress Bar Track & Fill */}
+                <div
+                  className="w-full bg-slate-200/80 rounded-full h-2 overflow-hidden shadow-inner"
+                  role="progressbar"
+                  aria-valuenow={auditProgress?.percent ?? 0}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Email verification audit progress"
+                >
+                  <div
+                    className="bg-gradient-to-r from-[#3382F9] to-[#2E8B57] h-2 rounded-full transition-all duration-300 ease-out"
+                    style={{
+                      width: `${auditProgress ? Math.max(3, auditProgress.percent) : 3}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="flex justify-between items-center text-[10px] text-slate-400 font-medium">
+                  <span>Checking MX records &amp; mailbox ping (RFC 5321)</span>
+                  <span>Batch verification</span>
+                </div>
               </div>
             )}
 

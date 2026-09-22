@@ -51,6 +51,13 @@ export interface ParseResult {
   contacts: ContactRecord[]
 }
 
+export interface AuditProgress {
+  completed: number
+  total: number
+  percent: number
+  estimatedSecondsRemaining: number | null
+}
+
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /**
@@ -261,49 +268,103 @@ export function parseContactsFile(file: File): Promise<ParseResult> {
  */
 export async function applyDomainAudit(
   result: ParseResult,
-  suppressionDomain = 'gateways.global'
+  suppressionDomain = 'gateways.global',
+  onProgress?: (progress: AuditProgress) => void,
+  batchSize = 25
 ): Promise<ParseResult> {
   const validContacts = result.contacts.filter((c) => c.status === 'valid')
   if (validContacts.length === 0) {
+    if (onProgress) {
+      onProgress({ completed: 0, total: 0, percent: 100, estimatedSecondsRemaining: 0 })
+    }
     return result
   }
 
-  const distinctDomains = Array.from(
-    new Set(validContacts.map((c) => c.email.split('@')[1]).filter(Boolean))
-  )
-
-  const res = await fetch('/api/leads/preflight', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      domains: distinctDomains,
-      emails: validContacts.map((c) => c.email),
-      suppressionDomain,
-    }),
-  })
-
-  if (!res.ok) {
-    throw new Error(`Domain audit request failed: ${res.status}`)
+  if (onProgress) {
+    onProgress({ completed: 0, total: validContacts.length, percent: 0, estimatedSecondsRemaining: null })
   }
 
-  const data: {
-    results: { domain: string; mailServerStatus: 'ok' | 'no-mail-server'; isTypoDomain: boolean; typoOf?: string }[]
-    suppressed: { email: string; reason: string }[]
-    mailboxVerifications?: {
-      email: string
-      reachability: 'safe' | 'risky' | 'invalid' | 'unknown'
-      isDeliverable: boolean
-      isCatchAll: boolean
-      isDisposable: boolean
-      isRoleAccount: boolean
-      bounceReason: string
-    }[]
-    reacherActive?: boolean
-  } = await res.json()
+  const allDomainResults: { domain: string; mailServerStatus: 'ok' | 'no-mail-server'; isTypoDomain: boolean; typoOf?: string }[] = []
+  const allSuppressed: { email: string; reason: string }[] = []
+  const allMailboxVerifications: {
+    email: string
+    reachability: 'safe' | 'risky' | 'invalid' | 'unknown'
+    isDeliverable: boolean
+    isCatchAll: boolean
+    isDisposable: boolean
+    isRoleAccount: boolean
+    bounceReason: string
+  }[] = []
+  let reacherActive = false
 
-  const domainStatus = new Map(data.results.map((r) => [r.domain, r]))
-  const suppressedEmails = new Set(data.suppressed.map((s) => s.email.toLowerCase()))
-  const mailboxMap = new Map((data.mailboxVerifications || []).map((m) => [m.email.toLowerCase(), m]))
+  const startTime = Date.now()
+
+  for (let i = 0; i < validContacts.length; i += batchSize) {
+    const chunk = validContacts.slice(i, i + batchSize)
+    const distinctDomains = Array.from(
+      new Set(chunk.map((c) => c.email.split('@')[1]).filter(Boolean))
+    )
+
+    const res = await fetch('/api/leads/preflight', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        domains: distinctDomains,
+        emails: chunk.map((c) => c.email),
+        suppressionDomain,
+      }),
+    })
+
+    if (!res.ok) {
+      throw new Error(`Domain audit request failed: ${res.status}`)
+    }
+
+    const data: {
+      results: { domain: string; mailServerStatus: 'ok' | 'no-mail-server'; isTypoDomain: boolean; typoOf?: string }[]
+      suppressed: { email: string; reason: string }[]
+      mailboxVerifications?: {
+        email: string
+        reachability: 'safe' | 'risky' | 'invalid' | 'unknown'
+        isDeliverable: boolean
+        isCatchAll: boolean
+        isDisposable: boolean
+        isRoleAccount: boolean
+        bounceReason: string
+      }[]
+      reacherActive?: boolean
+    } = await res.json()
+
+    if (data.results) allDomainResults.push(...data.results)
+    if (data.suppressed) allSuppressed.push(...data.suppressed)
+    if (data.mailboxVerifications) allMailboxVerifications.push(...data.mailboxVerifications)
+    if (data.reacherActive) reacherActive = true
+
+    const completed = Math.min(i + chunk.length, validContacts.length)
+    const percent = Math.round((completed / validContacts.length) * 100)
+    const elapsedSeconds = (Date.now() - startTime) / 1000
+    const remaining = validContacts.length - completed
+    let estimatedSecondsRemaining: number | null = null
+
+    if (completed === validContacts.length) {
+      estimatedSecondsRemaining = 0
+    } else if (elapsedSeconds > 0 && completed > 0) {
+      const rate = completed / elapsedSeconds
+      estimatedSecondsRemaining = Math.max(1, Math.ceil(remaining / rate))
+    }
+
+    if (onProgress) {
+      onProgress({
+        completed,
+        total: validContacts.length,
+        percent,
+        estimatedSecondsRemaining,
+      })
+    }
+  }
+
+  const domainStatus = new Map(allDomainResults.map((r) => [r.domain, r]))
+  const suppressedEmails = new Set(allSuppressed.map((s) => s.email.toLowerCase()))
+  const mailboxMap = new Map(allMailboxVerifications.map((m) => [m.email.toLowerCase(), m]))
 
   let likelyTypoDomain = 0
   let noMailServer = 0
@@ -401,7 +462,7 @@ export async function applyDomainAudit(
     likelyTypoDomain,
     noMailServer,
     alreadySuppressed,
-    reacherActive: Boolean(data.reacherActive),
+    reacherActive,
     contacts,
   }
 }
