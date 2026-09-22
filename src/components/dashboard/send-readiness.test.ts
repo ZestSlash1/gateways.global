@@ -1,18 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkBlacklists, clearBlacklistCache, MAJOR_RBL_PROVIDERS } from '../../lib/blacklist-check'
+import { checkBlacklists, clearBlacklistCache, MAJOR_RBL_PROVIDERS, DOMAIN_RBL_PROVIDERS } from '../../lib/blacklist-check'
 import { evaluateSendReadiness } from '../../lib/readiness-check'
 
-test('blacklist-check: returns clean status and all 4 RBL lists in default environment', async () => {
+// Keeps the checks added with the layered view (PTR, bounce rate, placement)
+// passing, so each test below isolates the one check it's about.
+const PASSING_NEW_LAYERS = {
+  simulatedPtrValid: true,
+  simulatedBounceRatePercent: 0.5,
+  simulatedPlacementPercent: 95,
+}
+
+test('blacklist-check: checks IP lists per sending IP plus domain lists for a domain', async () => {
   clearBlacklistCache()
   const res = await checkBlacklists('gateways.global')
   assert.equal(typeof res.listed, 'boolean')
+  assert.equal(typeof res.incomplete, 'boolean')
   assert.equal(res.listed, false)
-  assert.equal(res.listings.length, MAJOR_RBL_PROVIDERS.length)
-  assert.ok(res.listings.some((l) => l.list === 'Spamhaus ZEN'))
-  assert.ok(res.listings.some((l) => l.list === 'MXToolbox RBL'))
-  assert.ok(res.listings.some((l) => l.list === 'Barracuda BRBL'))
-  assert.ok(res.listings.some((l) => l.list === 'SpamCop SCBL'))
+  for (const provider of [...MAJOR_RBL_PROVIDERS, ...DOMAIN_RBL_PROVIDERS]) {
+    assert.ok(res.listings.some((l) => l.list === provider.name), `missing ${provider.name}`)
+  }
+  // Domain lists are queried with the domain; IP lists never with the domain.
+  assert.ok(res.listings.filter((l) => l.list === 'Spamhaus DBL').every((l) => l.target === 'gateways.global'))
+  assert.ok(res.listings.filter((l) => l.list === 'Spamhaus ZEN').every((l) => l.target !== 'gateways.global'))
+  assert.ok(!res.listings.some((l) => l.list === 'MXToolbox RBL'))
+})
+
+test('blacklist-check: a failed lookup is reported as error, never clean', async () => {
+  clearBlacklistCache()
+  const prev = process.env.DNSBL_RESOLVER
+  process.env.DNSBL_RESOLVER = '192.0.2.1' // TEST-NET-1: nothing answers
+  try {
+    const res = await checkBlacklists('198.51.100.7', { bypassCache: true })
+    assert.equal(res.listed, false)
+    assert.equal(res.incomplete, true)
+    assert.ok(res.listings.every((l) => l.status === 'error'))
+  } finally {
+    if (prev === undefined) delete process.env.DNSBL_RESOLVER
+    else process.env.DNSBL_RESOLVER = prev
+  }
 })
 
 test('blacklist-check: accurately identifies simulated listed domain and lists', async () => {
@@ -38,6 +64,7 @@ test('blacklist-check: caches results and respects bypassCache option', async ()
 test('send-readiness: overall status is green when all 4 checks pass', async () => {
   const result = await evaluateSendReadiness('gateways.global', {
     simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
     simulatedBlacklistListed: false,
     simulatedDailyCap: 2500,
     simulatedSentToday: 500, // 2000 remaining, 20% used
@@ -54,6 +81,7 @@ test('send-readiness: overall status is green when all 4 checks pass', async () 
 test('send-readiness: overall status is red when DNS verification fails', async () => {
   const result = await evaluateSendReadiness('gateways.global', {
     simulatedDnsValid: false,
+    ...PASSING_NEW_LAYERS,
     simulatedBlacklistListed: false,
     simulatedDailyCap: 2500,
     simulatedSentToday: 100,
@@ -72,6 +100,7 @@ test('send-readiness: overall status is red when DNS verification fails', async 
 test('send-readiness: overall status is red when domain is blacklisted', async () => {
   const result = await evaluateSendReadiness('gateways.global', {
     simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
     simulatedBlacklistListed: true,
     simulatedBlacklistDetails: 'Listed on Spamhaus SBL',
     simulatedDailyCap: 2500,
@@ -84,12 +113,13 @@ test('send-readiness: overall status is red when domain is blacklisted', async (
   const blacklistItem = result.items.find((i) => i.id === 'blacklist')
   assert.ok(blacklistItem)
   assert.equal(blacklistItem.status, 'red')
-  assert.ok(blacklistItem.reason && blacklistItem.reason.includes('reputation blocklists'))
+  assert.ok(blacklistItem.reason && blacklistItem.reason.includes('Listed on Spamhaus ZEN'))
 })
 
 test('send-readiness: overall status is red when remaining send cap is exhausted (0 remaining)', async () => {
   const result = await evaluateSendReadiness('gateways.global', {
     simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
     simulatedBlacklistListed: false,
     simulatedDailyCap: 2500,
     simulatedSentToday: 2500, // 0 remaining
@@ -108,6 +138,7 @@ test('send-readiness: overall status is red when remaining send cap is exhausted
 test('send-readiness: overall status is red when suppression list sync is stale (>24h)', async () => {
   const result = await evaluateSendReadiness('gateways.global', {
     simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
     simulatedBlacklistListed: false,
     simulatedDailyCap: 2500,
     simulatedSentToday: 200,
@@ -125,6 +156,7 @@ test('send-readiness: overall status is red when suppression list sync is stale 
 test('send-readiness: overall status is yellow warning when cap is approaching threshold (>=80%)', async () => {
   const result = await evaluateSendReadiness('gateways.global', {
     simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
     simulatedBlacklistListed: false,
     simulatedDailyCap: 2500,
     simulatedSentToday: 2100, // 84% utilized
@@ -142,6 +174,7 @@ test('send-readiness: overall status is yellow warning when cap is approaching t
 test('send-readiness: overall status is yellow warning when suppression sync is delayed (18-24h)', async () => {
   const result = await evaluateSendReadiness('gateways.global', {
     simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
     simulatedBlacklistListed: false,
     simulatedDailyCap: 2500,
     simulatedSentToday: 500,
@@ -154,4 +187,68 @@ test('send-readiness: overall status is yellow warning when suppression sync is 
   assert.ok(syncItem)
   assert.equal(syncItem.status, 'yellow')
   assert.ok(syncItem.reason && syncItem.reason.includes('approaching 24h threshold'))
+})
+
+test('send-readiness: every check belongs to one of the four layers', async () => {
+  const result = await evaluateSendReadiness('gateways.global', {
+    simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
+    simulatedBlacklistListed: false,
+    simulatedDailyCap: 2500,
+    simulatedSentToday: 0,
+    simulatedSuppressionSyncAgeHours: 1,
+  })
+  const layers = new Set(result.items.map((i) => i.layer))
+  assert.deepEqual([...layers].sort(), ['domain', 'infra', 'placement', 'sending'])
+})
+
+test('send-readiness: PTR mismatch blocks sending from the infra layer', async () => {
+  const result = await evaluateSendReadiness('gateways.global', {
+    simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
+    simulatedPtrValid: false,
+    simulatedBlacklistListed: false,
+    simulatedDailyCap: 2500,
+    simulatedSentToday: 0,
+    simulatedSuppressionSyncAgeHours: 1,
+  })
+  const ptr = result.items.find((i) => i.id === 'ptr')!
+  assert.equal(ptr.layer, 'infra')
+  assert.equal(ptr.status, 'red')
+  assert.equal(result.status, 'red')
+})
+
+test('send-readiness: bounce rate warns at 1.5% and blocks above 2%', async () => {
+  const base = {
+    simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
+    simulatedBlacklistListed: false,
+    simulatedDailyCap: 2500,
+    simulatedSentToday: 0,
+    simulatedSuppressionSyncAgeHours: 1,
+  }
+  const at = async (pct: number | null) =>
+    (await evaluateSendReadiness('gateways.global', { ...base, simulatedBounceRatePercent: pct })).items.find(
+      (i) => i.id === 'bounce_rate'
+    )!.status
+  assert.equal(await at(null), 'green')
+  assert.equal(await at(1.4), 'green')
+  assert.equal(await at(1.5), 'yellow')
+  assert.equal(await at(2.0), 'yellow')
+  assert.equal(await at(2.1), 'red')
+})
+
+test('send-readiness: no seed inboxes is a warning, not a pass', async () => {
+  const result = await evaluateSendReadiness('gateways.global', {
+    simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
+    simulatedPlacementPercent: null,
+    simulatedBlacklistListed: false,
+    simulatedDailyCap: 2500,
+    simulatedSentToday: 0,
+    simulatedSuppressionSyncAgeHours: 1,
+  })
+  const placement = result.items.find((i) => i.id === 'placement')!
+  assert.equal(placement.status, 'yellow')
+  assert.equal(result.status, 'yellow')
 })

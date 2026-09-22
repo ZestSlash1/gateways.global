@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getAdminReputationOverview } from '@/lib/server/reputation-service'
+import { runReputationScan } from '@/lib/server/reputation-service'
 import { requireRole } from '@/lib/server/auth'
 
 export const runtime = 'nodejs'
@@ -57,19 +57,24 @@ async function handle(req: NextRequest) {
   }
 
   try {
-    const overview = await getAdminReputationOverview()
+    // Always a fresh sweep: the previous version read back the last stored
+    // result per IP, so once a check existed the scheduled "scan" never
+    // queried the blocklists again.
+    const scan = await runReputationScan()
     return NextResponse.json({
       ok: true,
-      timestamp: new Date().toISOString(),
-      ipsChecked: overview.ips.length,
-      mailboxesEvaluated: overview.mailboxes.length,
-      aggregateScore: overview.aggregateScore,
-      ips: overview.ips.map((i) => ({
+      timestamp: scan.checkedAt,
+      domain: scan.domain,
+      listed: scan.listed,
+      incomplete: scan.incomplete,
+      ips: scan.ips.map((i) => ({
         id: i.ipId,
         ip: i.ipAddress,
         label: i.label,
         listed: i.listed,
+        listings: i.listings,
       })),
+      domainListings: scan.domainListings,
     })
   } catch (err) {
     console.error('[reputation-scan] Error running reputation scan:', err)

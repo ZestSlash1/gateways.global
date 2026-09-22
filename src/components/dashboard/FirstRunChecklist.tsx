@@ -6,7 +6,7 @@ import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { useCampaignStore } from '@/lib/campaign-store'
-import { evaluateSendReadiness } from '@/lib/readiness-check'
+import type { SendReadinessResult } from '@/lib/readiness-check'
 import { calculateChecklistSteps } from '@/lib/first-run'
 import { ConnectMailboxModal } from '@/components/manage/ConnectMailboxModal'
 import {
@@ -66,11 +66,12 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
     const checkDns = useCallback(async () => {
       setIsCheckingDns(true)
       try {
-        const res = await evaluateSendReadiness(activeDomain)
-        const dnsItem = res.items.find((i) => i.id === 'dns')
-        setDnsVerified(dnsItem ? dnsItem.status === 'green' : true)
+        const res = await fetch(`/api/readiness?domain=${encodeURIComponent(activeDomain)}`)
+        const body = (await res.json()) as { ok: boolean; readiness?: SendReadinessResult }
+        const dnsItem = body.readiness?.items.find((i) => i.id === 'dns')
+        setDnsVerified(dnsItem?.status === 'green')
       } catch {
-        setDnsVerified(true)
+        setDnsVerified(false)
       } finally {
         setIsCheckingDns(false)
       }

@@ -1,7 +1,12 @@
 import 'server-only'
 
-import { supabase } from '@/lib/supabase'
-import { checkBlacklists, type BlacklistListing, type BlacklistCheckResult } from '@/lib/blacklist-check'
+import { supabase, insertAuditLog } from '@/lib/supabase'
+import {
+  checkBlacklists,
+  resolveSendingIps,
+  type BlacklistListing,
+  type BlacklistCheckResult,
+} from '@/lib/blacklist-check'
 
 export interface SendingIpRecord {
   id: string
@@ -98,51 +103,54 @@ export function getReputationStatus(score: number, ipListed: boolean): 'Good' | 
   return 'Good'
 }
 
+/** Domain whose sending IPs are tracked when sending_ips hasn't been populated. */
+const REPUTATION_DOMAIN = process.env.REPUTATION_DOMAIN?.trim() || 'gateways.global'
+
 /**
- * Fallback sending IPs for development / testing when DB rows aren't populated yet.
+ * The real sending IPs. When the sending_ips table is empty, discovers them
+ * from DNS (SENDING_IPS, else the domain's MX hosts) and registers them, so
+ * reputation checks and their history attach to real rows.
+ *
+ * This replaces a hardcoded fallback of two made-up Hetzner IPs, which meant
+ * every reputation check on an empty table was checking addresses this
+ * system has never sent from.
  */
-export const FALLBACK_SENDING_IPS: SendingIpRecord[] = [
-  {
-    id: 'ip-primary-1',
-    ip_address: '168.119.142.10',
-    label: 'Primary Hetzner Mail Node (EU)',
-  },
-  {
-    id: 'ip-secondary-2',
-    ip_address: '136.243.88.25',
-    label: 'Dedicated Relay Node (Hetzner)',
-  },
-]
+export async function listSendingIps(): Promise<SendingIpRecord[]> {
+  if (supabase) {
+    const { data, error } = await supabase.from('sending_ips').select('*')
+    if (!error && data && data.length > 0) return data as SendingIpRecord[]
+  }
+
+  const discovered = await resolveSendingIps(REPUTATION_DOMAIN)
+  if (discovered.length === 0) return []
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('sending_ips')
+      .upsert(
+        discovered.map((ip) => ({ ip_address: ip, label: `Discovered from ${REPUTATION_DOMAIN} MX` })),
+        { onConflict: 'ip_address' }
+      )
+      .select()
+    if (!error && data && data.length > 0) return data as SendingIpRecord[]
+    if (error) console.warn('[reputation] Could not register discovered sending IPs:', error)
+  }
+
+  // No database: return unsaved records keyed by the IP itself.
+  return discovered.map((ip) => ({ id: ip, ip_address: ip, label: `Discovered from ${REPUTATION_DOMAIN} MX` }))
+}
 
 /**
  * Performs a DNSBL reputation check on a specific sending IP, logs the check to
  * ip_reputation_checks, and returns the result.
  */
 export async function checkIpReputation(ipId: string): Promise<IpReputationCheckResult> {
-  let ipRecord: SendingIpRecord | null = null
-
-  if (supabase) {
-    try {
-      const { data } = await supabase
-        .from('sending_ips')
-        .select('*')
-        .eq('id', ipId)
-        .single()
-      if (data) ipRecord = data as SendingIpRecord
-    } catch {
-      // Fallback
-    }
-  }
-
+  const ipRecord = (await listSendingIps()).find((i) => i.id === ipId)
   if (!ipRecord) {
-    ipRecord = FALLBACK_SENDING_IPS.find((i) => i.id === ipId) || {
-      id: ipId,
-      ip_address: '168.119.142.10',
-      label: 'Primary Node',
-    }
+    throw new Error(`Unknown sending IP id: ${ipId}`)
   }
 
-  const rblResult = await checkBlacklists(ipRecord.ip_address)
+  const rblResult = await checkBlacklists(ipRecord.ip_address, { bypassCache: true })
   const checkedAt = new Date().toISOString()
 
   if (supabase) {
@@ -187,7 +195,7 @@ export async function getLatestIpReputation(ipId: string): Promise<IpReputationC
         return {
           id: data.id,
           ipId: data.ip_id,
-          ipAddress: data.sending_ips?.ip_address || '168.119.142.10',
+          ipAddress: data.sending_ips?.ip_address ?? '',
           label: data.sending_ips?.label,
           listed: data.listed,
           listings: data.listings,
@@ -207,7 +215,7 @@ export async function getLatestIpReputation(ipId: string): Promise<IpReputationC
  */
 export async function getMailboxReputation(mailboxId: string): Promise<MailboxReputationResult> {
   let email = mailboxId
-  let sendingIpId = 'ip-primary-1'
+  let sendingIpId: string | null = null
   let totalSent = 0
   let bounces = 0
   let complaints = 0
@@ -243,7 +251,12 @@ export async function getMailboxReputation(mailboxId: string): Promise<MailboxRe
   const bounceRate = totalSent > 0 ? (bounces / totalSent) * 100 : 0
   const complaintRate = totalSent > 0 ? (complaints / totalSent) * 100 : 0
 
-  const ipCheck = await getLatestIpReputation(sendingIpId)
+  // Single-box setup: a mailbox without an explicit sending_ip_id sends from
+  // the (first) discovered sending IP.
+  const ipId = sendingIpId ?? (await listSendingIps())[0]?.id
+  const ipCheck: Pick<IpReputationCheckResult, 'listed' | 'listings' | 'checkedAt'> = ipId
+    ? await getLatestIpReputation(ipId)
+    : { listed: false, listings: [], checkedAt: new Date().toISOString() }
   const score = calculateCompositeReputationScore({
     bounceRate,
     complaintRate,
@@ -275,20 +288,7 @@ export async function getAdminReputationOverview(): Promise<{
   mailboxes: MailboxReputationResult[]
   aggregateScore: number
 }> {
-  let ips: SendingIpRecord[] = []
-
-  if (supabase) {
-    try {
-      const { data } = await supabase.from('sending_ips').select('*')
-      if (data && data.length > 0) ips = data as SendingIpRecord[]
-    } catch {
-      // Fallback
-    }
-  }
-
-  if (ips.length === 0) {
-    ips = FALLBACK_SENDING_IPS
-  }
+  const ips = await listSendingIps()
 
   const ipResults = await Promise.all(ips.map((i) => getLatestIpReputation(i.id)))
 
@@ -362,4 +362,57 @@ export async function getVisitorReputationSummary(campaignId?: string): Promise<
     score: avgScore,
     mailboxesCount: relevantMailboxes.length,
   }
+}
+
+export interface ReputationScanResult {
+  domain: string
+  checkedAt: string
+  listed: boolean
+  incomplete: boolean
+  ips: IpReputationCheckResult[]
+  domainListings: BlacklistListing[]
+}
+
+/**
+ * Fresh blocklist sweep for the scheduled job: re-checks every sending IP
+ * (bypassing the cache and the last stored result) plus the domain itself
+ * against the domain blocklists, and writes an audit_log entry whenever
+ * anything is listed or a lookup couldn't be completed -- so a listing shows
+ * up in the audit trail the day it happens instead of whenever someone next
+ * opens the dashboard.
+ */
+export async function runReputationScan(domain = REPUTATION_DOMAIN): Promise<ReputationScanResult> {
+  const sendingIps = await listSendingIps()
+  const ips = await Promise.all(sendingIps.map((i) => checkIpReputation(i.id)))
+
+  // Domain lists only (IP lists were just covered above, per IP).
+  const domainCheck = await checkBlacklists(domain, { bypassCache: true })
+  const ipAddresses = new Set(sendingIps.map((i) => i.ip_address))
+  const domainListings = domainCheck.listings.filter((l) => !l.target || !ipAddresses.has(l.target))
+
+  const all = [...ips.flatMap((i) => i.listings), ...domainListings]
+  const result: ReputationScanResult = {
+    domain,
+    checkedAt: new Date().toISOString(),
+    listed: all.some((l) => l.status === 'listed'),
+    incomplete: sendingIps.length === 0 || all.some((l) => l.status === 'error'),
+    ips,
+    domainListings,
+  }
+
+  if (result.listed || result.incomplete) {
+    await insertAuditLog({
+      actor: 'system',
+      action: result.listed ? 'reputation_blocklisted' : 'reputation_scan_incomplete',
+      campaign_id: null,
+      detail: {
+        domain,
+        listed: all.filter((l) => l.status === 'listed'),
+        failed: all.filter((l) => l.status === 'error'),
+        sendingIps: sendingIps.map((i) => i.ip_address),
+      },
+    })
+  }
+
+  return result
 }

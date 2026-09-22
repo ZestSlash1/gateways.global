@@ -10,12 +10,8 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { useCampaignStore } from '@/lib/campaign-store'
-import {
-  evaluateSendReadiness,
-  type SendReadinessResult,
-  type ReadinessCheckItem,
-  type ReadinessColor,
-} from '@/lib/readiness-check'
+import type { SendReadinessResult, ReadinessCheckItem, ReadinessColor } from '@/lib/readiness-check'
+import { READINESS_LAYERS } from '@/lib/readiness-layers'
 import {
   ShieldCheck,
   ShieldAlert,
@@ -30,6 +26,9 @@ import {
   Gauge,
   Users2,
   Info,
+  Server,
+  Inbox,
+  TrendingDown,
 } from 'lucide-react'
 
 interface SendReadinessProps {
@@ -48,8 +47,10 @@ export const SendReadiness = React.forwardRef<HTMLDivElement, SendReadinessProps
     const fetchStatus = useCallback(async () => {
       setIsLoading(true)
       try {
-        const res = await evaluateSendReadiness(activeDomain)
-        setReadiness(res)
+        const res = await fetch(`/api/readiness?domain=${encodeURIComponent(activeDomain)}`)
+        const body = (await res.json()) as { ok: boolean; readiness?: SendReadinessResult; error?: string }
+        if (!res.ok || !body.readiness) throw new Error(body.error || `HTTP ${res.status}`)
+        setReadiness(body.readiness)
         setLastRefreshedTime(
           new Date().toLocaleTimeString([], {
             hour: '2-digit',
@@ -117,8 +118,17 @@ export const SendReadiness = React.forwardRef<HTMLDivElement, SendReadinessProps
           return Gauge
         case 'suppression_sync':
           return Users2
+        case 'ptr':
+          return Server
+        case 'bounce_rate':
+          return TrendingDown
+        case 'placement':
+          return Inbox
       }
     }
+
+    const worstStatus = (items: ReadinessCheckItem[]): ReadinessColor =>
+      items.some((i) => i.status === 'red') ? 'red' : items.some((i) => i.status === 'yellow') ? 'yellow' : 'green'
 
     const currentTheme = getStatusTheme(readiness?.status || 'green')
     const StatusIcon = currentTheme.icon
@@ -162,7 +172,7 @@ export const SendReadiness = React.forwardRef<HTMLDivElement, SendReadinessProps
 
                 <p className="text-xs text-slate-500 mt-0.5">
                   {readiness?.summary ||
-                    'Evaluating DNS cryptography, RBL reputations, quota reserves, and webhook synchronization...'}
+                    'Checking each deliverability layer: domain, infrastructure, sending, and placement...'}
                 </p>
               </div>
             </div>
@@ -189,9 +199,29 @@ export const SendReadiness = React.forwardRef<HTMLDivElement, SendReadinessProps
             </div>
           </div>
 
-          {/* 4-Item Sub-Check Matrix */}
+          {/* One column per deliverability layer, so a failure points at the layer to fix */}
           <div className="relative mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-200/70">
-            {(readiness?.items || []).map((item) => {
+            {READINESS_LAYERS.map((layer) => {
+              const layerItems = (readiness?.items || []).filter((i) => i.layer === layer.id)
+              const layerStatus = worstStatus(layerItems)
+              return (
+                <section key={layer.id} data-testid={`readiness-layer-${layer.id}`} className="space-y-2 min-w-0">
+                  <div className="flex items-center gap-1.5 px-0.5">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        layerItems.length === 0
+                          ? 'bg-slate-300'
+                          : layerStatus === 'green'
+                          ? 'bg-emerald-500'
+                          : layerStatus === 'yellow'
+                          ? 'bg-amber-500'
+                          : 'bg-rose-500'
+                      }`}
+                    />
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-700">{layer.title}</h3>
+                    <span className="text-[10px] text-slate-400 truncate">{layer.description}</span>
+                  </div>
+            {layerItems.map((item) => {
               const ItemIcon = getItemIcon(item.id)
               const isPassing = item.status === 'green'
               const isWarning = item.status === 'yellow'
@@ -299,6 +329,9 @@ export const SendReadiness = React.forwardRef<HTMLDivElement, SendReadinessProps
               }
 
               return <div key={item.id}>{itemBox}</div>
+            })}
+                </section>
+              )
             })}
           </div>
         </Card>

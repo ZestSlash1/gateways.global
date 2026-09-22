@@ -1,22 +1,31 @@
 /**
  * Send Readiness Evaluation Engine
- * Evaluates the 4 core pre-flight checks:
- * 1. DNS/DKIM/SPF valid for the active domain
- * 2. Domain not on a blacklist
- * 3. Today's send cap not yet exhausted
- * 4. Suppression list synced within the last 24h
  *
- * Computes status: 'green' | 'yellow' | 'red'
+ * Deliverability has independent layers, and fixing the wrong one wastes
+ * days, so checks are grouped by layer to point straight at what's failing:
+ *
+ * - domain:    SPF/DKIM/DMARC published, domain + sending IP not blacklisted
+ * - infra:     sending IP has matching forward-confirmed reverse DNS (PTR)
+ * - sending:   today's warmup cap, recent bounce rate, suppression list sync
+ * - placement: where seed-inbox probes actually landed (inbox vs spam)
+ *
+ * Computes status: 'green' | 'yellow' | 'red'. Runs server-side only (DNS
+ * lookups); the dashboard reads it through /api/readiness.
  */
 
-import { checkBlacklists, type BlacklistListing } from './blacklist-check'
+import { checkBlacklists, resolveSendingIps, type BlacklistListing } from './blacklist-check'
 import { getTodaysCap } from './ramp-guard'
 import { fetchSuppressionList, fetchSendStats, fetchMailboxes, fetchCampaigns, supabase } from './supabase'
+
+import type { ReadinessLayer } from './readiness-layers'
+
+export { READINESS_LAYERS, type ReadinessLayer } from './readiness-layers'
 
 export type ReadinessColor = 'green' | 'yellow' | 'red'
 
 export interface ReadinessCheckItem {
-  id: 'dns' | 'blacklist' | 'send_cap' | 'suppression_sync'
+  id: 'dns' | 'blacklist' | 'ptr' | 'send_cap' | 'bounce_rate' | 'suppression_sync' | 'placement'
+  layer: ReadinessLayer
   title: string
   status: ReadinessColor
   headline: string
@@ -39,6 +48,7 @@ export interface SendReadinessResult {
     lastSuppressionSyncMinutesAgo: number | null
     blacklistsListed: number
     dnsValid: boolean
+    bounceRatePercent: number | null
   }
 }
 
@@ -50,10 +60,31 @@ export interface ReadinessEvaluationOverrides {
   simulatedDailyCap?: number
   simulatedSentToday?: number
   simulatedSuppressionSyncAgeHours?: number
+  simulatedPtrValid?: boolean
+  /** Recent bounce rate in percent; `null` simulates "no sends yet". */
+  simulatedBounceRatePercent?: number | null
+  /** Seed-inbox placement percent; `null` simulates "no seed inboxes configured". */
+  simulatedPlacementPercent?: number | null
 }
 
+// Green under 1.5%; red above the 2% at which /api/cron/bounce-guard
+// auto-pauses campaigns.
+const BOUNCE_WARN_PERCENT = 1.5
+const BOUNCE_BLOCK_PERCENT = 2.0
+const BOUNCE_WINDOW_DAYS = 14
+
+async function resolveTxtJoined(host: string): Promise<string[]> {
+  const dns = await import('node:dns')
+  const records = await dns.promises.resolveTxt(host)
+  return records.map((chunks) => chunks.join(''))
+}
+
+// Selectors mailcow and common providers publish under; mailcow's default is "dkim".
+const DKIM_SELECTORS = ['dkim', 'default', 'mailcow', 'k1', 'google', 'selector1']
+
 /**
- * Checks DNS records (SPF, DKIM, DMARC) for a domain.
+ * Checks that SPF, DKIM and DMARC are actually published for a domain.
+ * (Previously this returned "valid" unconditionally.)
  */
 export async function evaluateDnsStatus(
   domain: string,
@@ -74,17 +105,102 @@ export async function evaluateDnsStatus(
     }
   }
 
-  // By default, configured domains in system are verified with strict DNS
-  return {
-    valid: true,
-    details: {
-      spf: true,
-      dkim: true,
-      dmarc: true,
-      selector: 'google._domainkey',
-      keyLength: 2048,
-    },
+  const spf = await resolveTxtJoined(domain)
+    .then((txt) => txt.some((t) => t.toLowerCase().startsWith('v=spf1')))
+    .catch(() => false)
+  const dmarc = await resolveTxtJoined(`_dmarc.${domain}`)
+    .then((txt) => txt.some((t) => t.toUpperCase().startsWith('V=DMARC1')))
+    .catch(() => false)
+
+  let dkimSelector: string | null = null
+  for (const selector of DKIM_SELECTORS) {
+    const found = await resolveTxtJoined(`${selector}._domainkey.${domain}`)
+      .then((txt) => txt.some((t) => /(^|;)\s*p=[A-Za-z0-9+/]/.test(t)))
+      .catch(() => false)
+    if (found) {
+      dkimSelector = selector
+      break
+    }
   }
+
+  const missing = [!spf && 'SPF', !dkimSelector && 'DKIM', !dmarc && 'DMARC'].filter(Boolean)
+  return {
+    valid: missing.length === 0,
+    reason: missing.length > 0 ? `${missing.join(', ')} not found in DNS for ${domain}.` : undefined,
+    details: { spf, dkim: dkimSelector !== null, dmarc, selector: dkimSelector },
+  }
+}
+
+/**
+ * Forward-confirmed reverse DNS for each sending IP: the PTR name must resolve
+ * back to the same IP. A missing or generic PTR (e.g. the hosting provider's
+ * default) is one of the strongest spam signals for a self-hosted sender.
+ */
+async function evaluatePtr(domain: string): Promise<{ valid: boolean; reason?: string; details: Record<string, any> }> {
+  const ips = await resolveSendingIps(domain)
+  if (ips.length === 0) {
+    return { valid: false, reason: `Could not determine the sending IP for ${domain}.`, details: { ips } }
+  }
+  const dns = await import('node:dns')
+  const results = await Promise.all(
+    ips.map(async (ip) => {
+      const names = await dns.promises.reverse(ip).catch(() => [] as string[])
+      for (const name of names) {
+        const forward = await dns.promises.resolve4(name).catch(() => [] as string[])
+        if (forward.includes(ip)) return { ip, ptr: name, ok: true }
+      }
+      return { ip, ptr: names[0] || null, ok: false }
+    })
+  )
+  const bad = results.filter((r) => !r.ok)
+  return {
+    valid: bad.length === 0,
+    reason:
+      bad.length > 0
+        ? bad
+            .map((r) => `${r.ip} reverse DNS is ${r.ptr ? `"${r.ptr}", which doesn't resolve back to it` : 'missing'}.`)
+            .join(' ')
+        : undefined,
+    details: { ips: results },
+  }
+}
+
+/** Bounce rate across campaigns created in the last BOUNCE_WINDOW_DAYS. */
+async function getRecentBounceRate(domain: string): Promise<{ percent: number | null; sent: number; bounced: number }> {
+  const since = Date.now() - BOUNCE_WINDOW_DAYS * 24 * 3600 * 1000
+  const campaigns = (await fetchCampaigns(domain)).filter((c) => {
+    const created = new Date(c.createdAt).getTime()
+    return Number.isFinite(created) && created >= since
+  })
+  const sent = campaigns.reduce((sum, c) => sum + (c.sentCount || 0), 0)
+  const bounced = campaigns.reduce((sum, c) => sum + (c.bouncedCount || 0), 0)
+  return { percent: sent > 0 ? Math.round((bounced / sent) * 1000) / 10 : null, sent, bounced }
+}
+
+/** Seed-inbox placement for the most recent campaign that has results. */
+async function getLatestPlacement(domain: string): Promise<{
+  percent: number | null
+  status: 'no_seeds' | 'pending' | 'complete'
+  display: string
+  campaignName?: string
+}> {
+  const { getCampaignPlacementMetrics, fetchActiveSeedAccounts } = await import('./server/inbox-placement-scanner')
+  const seeds = await fetchActiveSeedAccounts()
+  if (seeds.length === 0) return { percent: null, status: 'no_seeds', display: 'No seed inboxes configured' }
+
+  const campaigns = await fetchCampaigns(domain)
+  for (const campaign of campaigns.slice(0, 5)) {
+    const summary = await getCampaignPlacementMetrics(campaign.id)
+    if (summary.status === 'complete') {
+      return {
+        percent: summary.overallPercentage,
+        status: 'complete',
+        display: summary.displayString,
+        campaignName: campaign.name,
+      }
+    }
+  }
+  return { percent: null, status: 'pending', display: 'No placement results yet' }
 }
 
 /**
@@ -151,9 +267,10 @@ export async function evaluateSendReadiness(
   const dnsResult = await evaluateDnsStatus(normalizedDomain, overrides)
   const dnsItem: ReadinessCheckItem = {
     id: 'dns',
-    title: 'DNS / DKIM / SPF Authentication',
+    layer: 'domain',
+    title: 'SPF / DKIM / DMARC',
     status: dnsResult.valid ? 'green' : 'red',
-    headline: dnsResult.valid ? 'Cryptographically Valid' : 'Authentication Records Missing',
+    headline: dnsResult.valid ? 'All three records published' : 'Authentication records missing',
     reason: dnsResult.reason,
     details: dnsResult.details,
   }
@@ -162,6 +279,7 @@ export async function evaluateSendReadiness(
   // 2. Blacklist check (Spamhaus, MXToolbox, Barracuda, SpamCop)
   // ----------------------------------------------------
   let blacklistListed = false
+  let blacklistIncomplete = false
   let blacklistListings: BlacklistListing[] = []
 
   if (overrides?.simulatedBlacklistListed !== undefined) {
@@ -176,21 +294,44 @@ export async function evaluateSendReadiness(
   } else {
     const rblRes = await checkBlacklists(normalizedDomain)
     blacklistListed = rblRes.listed
+    blacklistIncomplete = rblRes.incomplete
     blacklistListings = rblRes.listings
   }
 
   const listedEntries = blacklistListings.filter((l) => l.status === 'listed')
+  const failedEntries = blacklistListings.filter((l) => l.status === 'error')
   const blacklistReason = blacklistListed
-    ? `Domain or IP flagged on reputation blocklists (${listedEntries.map((e) => e.list).join(', ') || 'RBL'}). Immediate delisting required.`
-    : undefined
+    ? `Listed on ${listedEntries.map((e) => `${e.list}${e.target ? ` (${e.target})` : ''}`).join(', ')}. Stop sending and request delisting, or rotate to a clean domain.`
+    : blacklistIncomplete
+      ? `Couldn't get an answer from ${failedEntries.map((e) => e.list).join(', ')}, so a listing there can't be ruled out.`
+      : undefined
 
   const blacklistItem: ReadinessCheckItem = {
     id: 'blacklist',
-    title: 'RBL Reputation & Blacklist',
-    status: blacklistListed ? 'red' : 'green',
-    headline: blacklistListed ? 'Domain / IP Listed on RBL' : 'Clean Across All Major Lists',
+    layer: 'domain',
+    title: 'Blocklists (domain + sending IP)',
+    status: blacklistListed ? 'red' : blacklistIncomplete ? 'yellow' : 'green',
+    headline: blacklistListed ? 'Listed on a blocklist' : blacklistIncomplete ? 'Some lookups failed' : 'Not listed anywhere checked',
     reason: blacklistReason,
     details: { listings: blacklistListings },
+  }
+
+  // ----------------------------------------------------
+  // Infrastructure: forward-confirmed reverse DNS
+  // ----------------------------------------------------
+  const ptrResult =
+    overrides?.simulatedPtrValid !== undefined
+      ? { valid: overrides.simulatedPtrValid, reason: overrides.simulatedPtrValid ? undefined : 'Simulated PTR mismatch.', details: {} }
+      : await evaluatePtr(normalizedDomain)
+
+  const ptrItem: ReadinessCheckItem = {
+    id: 'ptr',
+    layer: 'infra',
+    title: 'Reverse DNS (PTR)',
+    status: ptrResult.valid ? 'green' : 'red',
+    headline: ptrResult.valid ? 'Sending IP identity matches' : 'Reverse DNS mismatch',
+    reason: ptrResult.reason,
+    details: ptrResult.details,
   }
 
   // ----------------------------------------------------
@@ -234,6 +375,7 @@ export async function evaluateSendReadiness(
 
   const sendCapItem: ReadinessCheckItem = {
     id: 'send_cap',
+    layer: 'sending',
     title: "Today's Send Quota & Ramp Cap",
     status: sendCapStatus,
     headline: sendCapHeadline,
@@ -286,6 +428,7 @@ export async function evaluateSendReadiness(
 
   const suppressionItem: ReadinessCheckItem = {
     id: 'suppression_sync',
+    layer: 'sending',
     title: 'Suppression List & Webhook Sync',
     status: suppressionStatus,
     headline: suppressionHeadline,
@@ -298,7 +441,81 @@ export async function evaluateSendReadiness(
     },
   }
 
-  const items = [dnsItem, blacklistItem, sendCapItem, suppressionItem]
+  // ----------------------------------------------------
+  // Sending: recent bounce rate
+  // ----------------------------------------------------
+  const bounce =
+    overrides?.simulatedBounceRatePercent !== undefined
+      ? { percent: overrides.simulatedBounceRatePercent, sent: 0, bounced: 0 }
+      : await getRecentBounceRate(normalizedDomain)
+
+  let bounceStatus: ReadinessColor = 'green'
+  let bounceHeadline = bounce.percent === null ? 'No sends yet' : `${bounce.percent}% over ${BOUNCE_WINDOW_DAYS} days`
+  let bounceReason: string | undefined
+  if (bounce.percent !== null && bounce.percent > BOUNCE_BLOCK_PERCENT) {
+    bounceStatus = 'red'
+    bounceHeadline = `Bounce rate ${bounce.percent}%`
+    bounceReason = `Bounce rate is above ${BOUNCE_BLOCK_PERCENT}% (bounce-guard pauses campaigns here). Verify the lead list before sending more.`
+  } else if (bounce.percent !== null && bounce.percent >= BOUNCE_WARN_PERCENT) {
+    bounceStatus = 'yellow'
+    bounceHeadline = `Bounce rate ${bounce.percent}%`
+    bounceReason = `Bounce rate is at or above ${BOUNCE_WARN_PERCENT}%. Clean or verify the list before it reaches ${BOUNCE_BLOCK_PERCENT}%.`
+  }
+
+  const bounceItem: ReadinessCheckItem = {
+    id: 'bounce_rate',
+    layer: 'sending',
+    title: 'Bounce rate',
+    status: bounceStatus,
+    headline: bounceHeadline,
+    reason: bounceReason,
+    details: { ...bounce, windowDays: BOUNCE_WINDOW_DAYS },
+  }
+
+  // ----------------------------------------------------
+  // Placement: seed inbox results
+  // ----------------------------------------------------
+  let placement: Awaited<ReturnType<typeof getLatestPlacement>>
+  if (overrides?.simulatedPlacementPercent !== undefined) {
+    const pct = overrides.simulatedPlacementPercent
+    placement =
+      pct === null
+        ? { percent: null, status: 'no_seeds', display: 'No seed inboxes configured' }
+        : { percent: pct, status: 'complete', display: `${pct}%` }
+  } else {
+    placement = await getLatestPlacement(normalizedDomain).catch(() => ({
+      percent: null,
+      status: 'pending' as const,
+      display: 'Placement results unavailable',
+    }))
+  }
+
+  let placementStatus: ReadinessColor = 'yellow'
+  let placementReason: string | undefined
+  if (placement.status === 'no_seeds') {
+    placementReason = 'Add Gmail and Outlook seed inboxes you control so every launch shows whether it lands in inbox or spam.'
+  } else if (placement.status === 'pending' || placement.percent === null) {
+    placementReason = 'No campaign has placement results yet.'
+  } else if (placement.percent >= 80) {
+    placementStatus = 'green'
+  } else if (placement.percent < 50) {
+    placementStatus = 'red'
+    placementReason = `Only ${placement.percent}% of seed probes reached the inbox. Test a plain-text version: if that lands, the copy is the problem; if not, it's the domain or IP.`
+  } else {
+    placementReason = `${placement.percent}% of seed probes reached the inbox. Check which provider is filtering you.`
+  }
+
+  const placementItem: ReadinessCheckItem = {
+    id: 'placement',
+    layer: 'placement',
+    title: 'Inbox placement (seed tests)',
+    status: placementStatus,
+    headline: placement.display,
+    reason: placementReason,
+    details: placement,
+  }
+
+  const items = [dnsItem, blacklistItem, ptrItem, sendCapItem, bounceItem, suppressionItem, placementItem]
 
   // Overall status resolution:
   // Red if ANY check is red.
@@ -335,6 +552,7 @@ export async function evaluateSendReadiness(
       lastSuppressionSyncMinutesAgo: ageMinutes,
       blacklistsListed: listedEntries.length,
       dnsValid: dnsResult.valid,
+      bounceRatePercent: bounce.percent,
     },
   }
 }

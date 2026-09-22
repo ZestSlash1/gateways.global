@@ -16,7 +16,7 @@ import {
 
 interface BlacklistListing {
   list: string
-  status: 'clean' | 'listed'
+  status: 'clean' | 'listed' | 'error'
   details?: string
 }
 
@@ -201,10 +201,13 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                           className={`font-mono font-bold text-[10px] shrink-0 ${
                             list.status === 'listed'
                               ? 'text-rose-600'
+                              : list.status === 'error'
+                              ? 'text-amber-600'
                               : 'text-emerald-600'
                           }`}
+                          title={list.details}
                         >
-                          {list.status === 'listed' ? 'LISTED' : 'CLEAN'}
+                          {list.status === 'listed' ? 'LISTED' : list.status === 'error' ? 'UNKNOWN' : 'CLEAN'}
                         </span>
                       </div>
                     ))}

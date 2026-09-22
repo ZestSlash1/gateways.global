@@ -112,54 +112,33 @@ export function classifyFolder(folderPath: string): 'inbox' | 'spam' | 'other' {
 }
 
 /**
- * Fetches all active seed accounts from Supabase or fallback dev mock pool.
+ * Fetches all active seed accounts from Supabase. Returns an empty list when
+ * none are configured -- callers already treat that as "no seeds" (placement
+ * shows "No seed accounts configured" and no probes go out).
+ *
+ * This used to fall back to three hardcoded addresses (seed-test-1@gmail.com,
+ * seed-test-2@outlook.com, seed-test-3@yahoo.com). Since injectSeedProbes()
+ * runs on every real launch, production mailed each campaign to them: hard
+ * bounces at Gmail and Outlook (hurting reputation with exactly the providers
+ * that matter) and full campaign copies delivered to a stranger's Yahoo inbox.
  */
 export async function fetchActiveSeedAccounts(): Promise<SeedAccount[]> {
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('seed_accounts')
-        .select('*')
-        .eq('active', true)
+  if (!supabase) return []
+  try {
+    const { data, error } = await supabase
+      .from('seed_accounts')
+      .select('*')
+      .eq('active', true)
 
-      if (!error && data && data.length > 0) {
-        return data as SeedAccount[]
-      }
-    } catch (err) {
-      console.warn('[seed-pool] Could not fetch seed_accounts from Supabase:', err)
+    if (error) {
+      console.warn('[seed-pool] Could not fetch seed_accounts from Supabase:', error)
+      return []
     }
+    return (data as SeedAccount[]) || []
+  } catch (err) {
+    console.warn('[seed-pool] Could not fetch seed_accounts from Supabase:', err)
+    return []
   }
-
-  // Fallback default mock pool for testing & development
-  return [
-    {
-      id: 'seed-gmail-1',
-      provider: 'Gmail',
-      email: 'seed-test-1@gmail.com',
-      imap_host: 'imap.gmail.com',
-      imap_port: 993,
-      credential_ref: 'SEED_GMAIL_PASSWORD',
-      active: true,
-    },
-    {
-      id: 'seed-outlook-1',
-      provider: 'Outlook',
-      email: 'seed-test-2@outlook.com',
-      imap_host: 'outlook.office365.com',
-      imap_port: 993,
-      credential_ref: 'SEED_OUTLOOK_PASSWORD',
-      active: true,
-    },
-    {
-      id: 'seed-yahoo-1',
-      provider: 'Yahoo',
-      email: 'seed-test-3@yahoo.com',
-      imap_host: 'imap.mail.yahoo.com',
-      imap_port: 993,
-      credential_ref: 'SEED_YAHOO_PASSWORD',
-      active: true,
-    },
-  ]
 }
 
 /**
