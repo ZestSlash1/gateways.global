@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useId } from 'react'
+import React, { useState, useEffect, useId, useMemo, useRef } from 'react'
 import {
   Users,
   Upload,
@@ -14,11 +14,31 @@ import {
   TrendingUp,
   ShieldCheck,
   Filter,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { parseCsvLeads, type ParsedLeadsResult } from '@/lib/blast-utils'
 import { filterSuppressed } from '@/lib/suppression-client'
 import type { SuppressedRecipient } from '@/lib/suppression'
+import {
+  parseAndValidateContacts,
+  applyDomainAudit,
+  exportCleanedWorkbook,
+  type AuditProgress,
+  type ParseResult,
+  type ContactRecord,
+} from '@/lib/csv-importer'
+import { resolveSendableLeads } from '../wizard-helpers'
+
+function formatRemainingTime(seconds: number | null): string {
+  if (seconds === null) return 'Estimating time...'
+  if (seconds <= 0) return 'Finishing up...'
+  if (seconds < 60) return `~${seconds}s remaining`
+  const minutes = Math.floor(seconds / 60)
+  const remSec = seconds % 60
+  return remSec > 0 ? `~${minutes}m ${remSec}s remaining` : `~${minutes}m remaining`
+}
 
 export interface Step2AudienceSetupProps {
   targetSegment: string
@@ -34,8 +54,6 @@ export interface Step2AudienceSetupProps {
   validationError?: string
 }
 
-
-
 export function Step2AudienceSetup({
   targetSegment,
   setTargetSegment,
@@ -50,16 +68,27 @@ export function Step2AudienceSetup({
   validationError,
 }: Step2AudienceSetupProps) {
   const [isProcessing, setIsProcessing] = useState(false)
+  const [isAuditing, setIsAuditing] = useState(false)
+  const [auditProgress, setAuditProgress] = useState<AuditProgress | null>(null)
+  const [auditError, setAuditError] = useState<string | null>(null)
+  const [auditResult, setAuditResult] = useState<ParseResult | null>(null)
+  const [includeRisky, setIncludeRisky] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const fileInputId = useId()
+  const includeRiskyRef = useRef(includeRisky)
+  includeRiskyRef.current = includeRisky
 
-  // Re-run parser and suppression check whenever rawCsv changes
+  // Re-run parser and deliverability preflight audit whenever rawCsv changes
   useEffect(() => {
     let isCurrent = true
     async function processLeads() {
       if (!rawCsv || !String(rawCsv).trim()) {
         setParsedData({ headers: [], leads: [], invalidCount: 0 })
         setSuppressionResults([], [])
+        setAuditResult(null)
+        setAuditProgress(null)
+        setIsAuditing(false)
+        setIsProcessing(false)
         return
       }
 
@@ -68,17 +97,55 @@ export function Step2AudienceSetup({
       if (!isCurrent) return
       setParsedData(parsed)
 
-      // Collect emails for suppression verification
-      const emails = parsed.leads.map((l) => l.email || Object.values(l)[0]).filter(Boolean)
+      // Run contact syntax validation
+      const localResult = parseAndValidateContacts(rawCsv)
+      if (localResult.valid === 0) {
+        if (!isCurrent) return
+        setAuditResult(localResult)
+        setSuppressionResults([], [])
+        setIsProcessing(false)
+        return
+      }
+
+      setIsProcessing(false)
+      setIsAuditing(true)
+      setAuditProgress(null)
+      setAuditError(null)
+
       try {
-        const suppressionResult = await filterSuppressed(domain, emails)
+        const audited = await applyDomainAudit(
+          localResult,
+          domain,
+          (progress) => {
+            if (isCurrent) setAuditProgress(progress)
+          },
+          50 // 50 items per batch for rapid progress streaming on bulk lists
+        )
+
         if (!isCurrent) return
-        setSuppressionResults(suppressionResult.sendable, suppressionResult.suppressed)
-      } catch {
+        setAuditResult(audited)
+
+        const resolution = resolveSendableLeads(audited.contacts, includeRiskyRef.current)
+        const suppressed = audited.contacts
+          .filter((c) => c.status === 'already-suppressed')
+          .map((c) => ({ email: c.email, reason: c.bounceReason || 'Suppressed' }))
+
+        setSuppressionResults(resolution.sendableEmails, suppressed)
+      } catch (err) {
         if (!isCurrent) return
-        setSuppressionResults(emails, [])
+        setAuditError(err instanceof Error ? err.message : 'Deliverability audit failed')
+        // Graceful fallback to basic suppression check if engine is unreachable
+        const fallbackEmails = parsed.leads.map((l) => l.email || Object.values(l)[0]).filter(Boolean)
+        try {
+          const suppressionResult = await filterSuppressed(domain, fallbackEmails)
+          if (!isCurrent) return
+          setSuppressionResults(suppressionResult.sendable, suppressionResult.suppressed)
+        } catch {
+          if (!isCurrent) return
+          setSuppressionResults(fallbackEmails, [])
+        }
       } finally {
-        if (isCurrent) setIsProcessing(false)
+        if (isCurrent) setIsAuditing(false)
       }
     }
 
@@ -87,6 +154,21 @@ export function Step2AudienceSetup({
       isCurrent = false
     }
   }, [rawCsv, domain, setParsedData, setSuppressionResults])
+
+  const handleToggleRisky = (checked: boolean) => {
+    setIncludeRisky(checked)
+    if (!auditResult) return
+    const resolution = resolveSendableLeads(auditResult.contacts, checked)
+    const suppressed = auditResult.contacts
+      .filter((c) => c.status === 'already-suppressed')
+      .map((c) => ({ email: c.email, reason: c.bounceReason || 'Suppressed' }))
+    setSuppressionResults(resolution.sendableEmails, suppressed)
+  }
+
+  const contactsMap = useMemo(() => {
+    if (!auditResult) return new Map<string, ContactRecord>()
+    return new Map(auditResult.contacts.map((c) => [c.email.toLowerCase(), c]))
+  }, [auditResult])
 
   const EXCEL_EXTENSIONS = /\.(xlsx|xls)$/i
 
@@ -169,10 +251,25 @@ export function Step2AudienceSetup({
           </div>
 
           <div className="flex items-center gap-2">
+            {auditResult && auditResult.contacts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => exportCleanedWorkbook(auditResult.contacts, 'cleaned-campaign-leads.xlsx')}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 hover:text-slate-900 transition-colors flex items-center gap-1.5 cursor-pointer"
+                title="Download cleaned Excel workbook with verification statuses"
+              >
+                <Download className="w-3.5 h-3.5 text-[#3382F9]" />
+                <span>Download Cleaned Excel</span>
+              </button>
+            )}
             {rawCsv && (
               <button
                 type="button"
-                onClick={() => setRawCsv('')}
+                onClick={() => {
+                  setRawCsv('')
+                  setAuditResult(null)
+                  setAuditProgress(null)
+                }}
                 className="px-3 py-1.5 rounded-xl hover:bg-rose-50 text-xs font-bold text-slate-500 hover:text-rose-600 transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -219,18 +316,91 @@ export function Step2AudienceSetup({
           className="w-full p-3 rounded-2xl text-xs font-mono border border-slate-200 focus:outline-none focus:border-[#3382F9] resize-y"
         />
 
+        {/* Verification Progress Bar & Dynamic ETA */}
+        {isAuditing && (
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-50 to-blue-50/40 border border-slate-200 shadow-xs space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-800 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-[#3382F9]" />
+                {auditProgress && auditProgress.total > 0
+                  ? `Verifying inboxes (${auditProgress.completed.toLocaleString()} of ${auditProgress.total.toLocaleString()})`
+                  : 'Connecting to verification engine...'}
+              </span>
+              <div className="flex items-center gap-1.5 font-mono text-xs">
+                <span className="font-bold text-[#3382F9]">
+                  {auditProgress ? `${auditProgress.percent}%` : '0%'}
+                </span>
+                {auditProgress && (
+                  <span className="text-slate-400 font-sans font-normal text-[11px]">
+                    • {formatRemainingTime(auditProgress.estimatedSecondsRemaining)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Progress Bar Track & Fill */}
+            <div
+              className="w-full bg-slate-200/80 rounded-full h-2.5 overflow-hidden shadow-inner"
+              role="progressbar"
+              aria-valuenow={auditProgress?.percent ?? 0}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Email verification progress"
+            >
+              <div
+                className="bg-gradient-to-r from-[#3382F9] to-[#2E8B57] h-2.5 rounded-full transition-all duration-300 ease-out"
+                style={{
+                  width: `${auditProgress ? Math.max(2, auditProgress.percent) : 2}%`,
+                }}
+              />
+            </div>
+
+            <div className="flex justify-between items-center text-[11px] text-slate-500 font-medium">
+              <span>Checking MX records &amp; mailbox ping (RFC 5321)</span>
+              <span>Reacher zero-bounce active</span>
+            </div>
+          </div>
+        )}
+
+        {auditError && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-700 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>Deliverability engine notice ({auditError}) — showing suppression checked results only.</span>
+          </div>
+        )}
+
+        {/* Risky Override Checkbox */}
+        {auditResult && auditResult.risky > 0 && !isAuditing && (
+          <label className="flex items-center gap-2.5 text-xs text-slate-700 bg-amber-50/70 border border-amber-200/80 p-3 rounded-2xl cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeRisky}
+              onChange={(e) => handleToggleRisky(e.target.checked)}
+              className="rounded border-slate-300 text-[#3382F9] focus:ring-[#3382F9] w-4 h-4"
+            />
+            <span>
+              Include <strong>{auditResult.risky.toLocaleString()}</strong> risky / catch-all domain contacts in this campaign (unverified inboxes may have higher bounce risk).
+            </span>
+          </label>
+        )}
+
         {/* 3. Lead Preview Table */}
         {totalUploaded > 0 && (
           <div className="space-y-3 pt-2">
             <div className="flex items-center justify-between text-xs font-bold text-slate-800">
               <div className="flex items-center gap-2">
-                <span>Parsed Leads ({totalUploaded})</span>
+                <span>Parsed Leads ({totalUploaded.toLocaleString()})</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  {validSendable} sendable
+                  {validSendable.toLocaleString()} sendable
                 </span>
                 {suppressedRecipients.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] bg-rose-50 text-rose-700 border border-rose-200">
-                    {suppressedRecipients.length} suppressed
+                    {suppressedRecipients.length.toLocaleString()} suppressed
+                  </span>
+                )}
+                {auditResult && auditResult.undeliverable > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-rose-50 text-rose-700 border border-rose-200">
+                    {auditResult.undeliverable.toLocaleString()} undeliverable
                   </span>
                 )}
               </div>
@@ -247,15 +417,17 @@ export function Step2AudienceSetup({
                     <th className="p-3">Email</th>
                     <th className="p-3">First Name</th>
                     <th className="p-3">Company</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">Deliverability Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {parsedData.leads.slice(0, 5).map((lead, idx) => {
                     const email = lead.email || Object.values(lead)[0] || 'unknown'
+                    const cleanEmail = email.toLowerCase().trim()
                     const isSuppressed = suppressedRecipients.some(
-                      (s) => s.email.toLowerCase() === email.toLowerCase()
+                      (s) => s.email.toLowerCase() === cleanEmail
                     )
+                    const contact = contactsMap.get(cleanEmail)
 
                     return (
                       <tr key={idx} className="hover:bg-slate-50/70">
@@ -267,6 +439,38 @@ export function Step2AudienceSetup({
                           {isSuppressed ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full">
                               Suppressed
+                            </span>
+                          ) : contact?.status === 'undeliverable' ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full"
+                              title={contact.bounceReason || 'Mailbox invalid'}
+                            >
+                              Undeliverable ({contact.bounceReason || '550'})
+                            </span>
+                          ) : contact?.status === 'risky' ? (
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                includeRisky ? 'text-amber-800 bg-amber-100' : 'text-amber-700 bg-amber-50'
+                              }`}
+                              title={contact.bounceReason || 'Catch-all domain'}
+                            >
+                              {includeRisky ? 'Included (Risky Catch-all)' : 'Risky (Catch-all)'}
+                            </span>
+                          ) : contact?.status === 'no-mail-server' ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full">
+                              No Mail Server
+                            </span>
+                          ) : contact?.status === 'likely-typo-domain' ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
+                              Typo Domain
+                            </span>
+                          ) : contact?.status === 'deliverable' ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                              Ready to Blast (Deliverable)
+                            </span>
+                          ) : isAuditing ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" /> Verifying...
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
@@ -284,28 +488,53 @@ export function Step2AudienceSetup({
         )}
       </div>
 
-      {/* 4. Estimated Reach & Callbacks Widget */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-5 rounded-3xl bg-[#0A041A] text-white border border-indigo-950/60 shadow-xl">
+      {/* 4. Estimated Reach & Hygiene Summary Widget */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-5 rounded-3xl bg-[#0A041A] text-white border border-indigo-950/60 shadow-xl">
         <div className="space-y-1">
           <span className="text-[11px] text-slate-400 font-semibold">Total Uploaded</span>
-          <div className="text-2xl font-extrabold">{totalUploaded}</div>
+          <div className="text-2xl font-extrabold">{totalUploaded.toLocaleString()}</div>
           <span className="text-[10px] text-slate-400">Raw contacts parsed</span>
         </div>
 
         <div className="space-y-1">
           <span className="text-[11px] text-slate-400 font-semibold">Clean Deliverable</span>
-          <div className="text-2xl font-extrabold text-[#6DC786]">{validSendable}</div>
-          <span className="text-[10px] text-slate-400">100% suppression cleared</span>
+          <div className="text-2xl font-extrabold text-[#6DC786]">
+            {auditResult
+              ? (includeRisky
+                  ? auditResult.deliverable + auditResult.risky
+                  : auditResult.deliverable
+                ).toLocaleString()
+              : validSendable.toLocaleString()}
+          </div>
+          <span className="text-[10px] text-slate-400">
+            {auditResult?.reacherActive ? "Won't bounce (verified)" : '100% suppression cleared'}
+          </span>
         </div>
 
         <div className="space-y-1">
-          <span className="text-[11px] text-slate-400 font-semibold">Suppressed Out</span>
-          <div className="text-2xl font-extrabold text-rose-400">
-            {suppressedRecipients.length}
+          <span className="text-[11px] text-slate-400 font-semibold">Risky / Catch-All</span>
+          <div className="text-2xl font-extrabold text-[#F59E0B]">
+            {auditResult ? auditResult.risky.toLocaleString() : '0'}
           </div>
-          <span className="text-[10px] text-slate-400">Opt-outs & hard bounces</span>
+          <span className="text-[10px] text-slate-400">
+            {includeRisky ? 'Included in blast' : 'Excluded by default'}
+          </span>
         </div>
 
+        <div className="space-y-1">
+          <span className="text-[11px] text-slate-400 font-semibold">Bounces Blocked</span>
+          <div className="text-2xl font-extrabold text-rose-400">
+            {auditResult
+              ? (
+                  auditResult.undeliverable +
+                  auditResult.noMailServer +
+                  auditResult.invalidSyntax +
+                  suppressedRecipients.length
+                ).toLocaleString()
+              : suppressedRecipients.length.toLocaleString()}
+          </div>
+          <span className="text-[10px] text-slate-400">Dead / suppressed addresses</span>
+        </div>
       </div>
     </div>
   )

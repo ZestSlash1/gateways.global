@@ -180,3 +180,45 @@ export function simulateMessagePreview(
     body: finalBody,
   }
 }
+
+export interface SendableLeadsResolution {
+  sendableEmails: string[]
+  undeliverableCount: number
+  riskyCount: number
+  deliverableCount: number
+}
+
+/**
+ * Filters contacts from the deliverability audit to ensure campaigns
+ * only send to verified mailboxes, protecting sender reputation and preventing bounces.
+ */
+export function resolveSendableLeads(
+  contacts: Array<{ email: string; status: string }>,
+  includeRisky = false
+): SendableLeadsResolution {
+  let deliverableCount = 0
+  let riskyCount = 0
+  let undeliverableCount = 0
+  const sendableEmails: string[] = []
+
+  for (const c of contacts) {
+    if (c.status === 'deliverable' || c.status === 'valid') {
+      deliverableCount++
+      sendableEmails.push(c.email)
+    } else if (c.status === 'risky') {
+      riskyCount++
+      if (includeRisky) {
+        sendableEmails.push(c.email)
+      }
+    } else if (
+      c.status === 'undeliverable' ||
+      c.status === 'no-mail-server' ||
+      c.status === 'invalid-syntax'
+    ) {
+      undeliverableCount++
+    }
+  }
+
+  return { sendableEmails, undeliverableCount, riskyCount, deliverableCount }
+}
+

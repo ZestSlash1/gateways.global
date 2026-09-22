@@ -7,6 +7,7 @@ import {
   calculateFleetCapacity,
   calculateDeliverabilityConfidence,
   simulateMessagePreview,
+  resolveSendableLeads,
 } from './wizard-helpers'
 
 test('validateAudienceStep validates campaign name and parsed leads', () => {
@@ -91,3 +92,25 @@ test('simulateMessagePreview spins spintax and interpolates lead data', () => {
   assert.ok(preview.subject === 'Hello Linear' || preview.subject === 'Hi Linear')
   assert.ok(preview.body.includes('Taylor'))
 })
+
+test('resolveSendableLeads strictly includes deliverable leads and conditionally includes risky leads', () => {
+  const contacts = [
+    { email: 'safe@test.com', status: 'deliverable' },
+    { email: 'catchall@test.com', status: 'risky' },
+    { email: 'dead@test.com', status: 'undeliverable' },
+    { email: 'nomx@test.com', status: 'no-mail-server' },
+    { email: 'bad@', status: 'invalid-syntax' },
+  ]
+
+  // Default: exclude risky to guarantee zero bounces
+  const defaultResult = resolveSendableLeads(contacts, false)
+  assert.deepEqual(defaultResult.sendableEmails, ['safe@test.com'])
+  assert.equal(defaultResult.deliverableCount, 1)
+  assert.equal(defaultResult.riskyCount, 1)
+  assert.equal(defaultResult.undeliverableCount, 3)
+
+  // With risky included by operator override
+  const withRisky = resolveSendableLeads(contacts, true)
+  assert.deepEqual(withRisky.sendableEmails, ['safe@test.com', 'catchall@test.com'])
+})
+
