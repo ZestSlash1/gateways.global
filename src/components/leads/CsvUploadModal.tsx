@@ -15,8 +15,16 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Download,
+  ShieldCheck,
 } from 'lucide-react'
-import { parseContactsFile, applyDomainAudit, ParseResult, ContactStatus } from '@/lib/csv-importer'
+import {
+  parseContactsFile,
+  applyDomainAudit,
+  exportCleanedWorkbook,
+  ParseResult,
+  ContactStatus,
+} from '@/lib/csv-importer'
 import { useModalA11y } from '@/components/ui/modal-trap'
 
 interface CsvUploadModalProps {
@@ -25,7 +33,12 @@ interface CsvUploadModalProps {
   onImportComplete?: (result: ParseResult) => void
 }
 
-const OVERRIDABLE_STATUSES: ReadonlySet<ContactStatus> = new Set(['likely-typo-domain', 'already-suppressed'])
+const OVERRIDABLE_STATUSES: ReadonlySet<ContactStatus> = new Set([
+  'likely-typo-domain',
+  'already-suppressed',
+  'risky',
+  'unverifiable',
+])
 
 export function CsvUploadModal({
   isOpen,
@@ -145,23 +158,28 @@ export function CsvUploadModal({
     })
   }
 
+  const isContactImportable = (c: { id: string; status: ContactStatus }) => {
+    if (overriddenIncludes.has(c.id)) return true
+    if (parseResult?.reacherActive) {
+      return c.status === 'deliverable'
+    }
+    return c.status === 'valid' || c.status === 'deliverable'
+  }
+
   const importableCount = parseResult
-    ? parseResult.contacts.filter(
-        (c) => c.status === 'valid' || overriddenIncludes.has(c.id)
-      ).length
+    ? parseResult.contacts.filter(isContactImportable).length
     : 0
 
   const handleConfirmImport = () => {
     if (!parseResult) return
     setIsSuccess(true)
 
-    // Normalize any explicitly-overridden row to 'valid' at hand-off time so
-    // the leads store's existing `status === 'valid'` import filter picks it
-    // up without needing to know about advisory categories.
+    // Normalize any deliverable or explicitly-overridden row to 'valid' at hand-off time
+    // so the leads store's existing `status === 'valid'` import filter picks it up.
     const finalResult: ParseResult = {
       ...parseResult,
       contacts: parseResult.contacts.map((c) =>
-        overriddenIncludes.has(c.id) ? { ...c, status: 'valid' as const } : c
+        isContactImportable(c) ? { ...c, status: 'valid' as const } : c
       ),
     }
 
@@ -170,6 +188,7 @@ export function CsvUploadModal({
       handleClose()
     }, 1200)
   }
+
 
   return (
     <div
@@ -294,30 +313,54 @@ export function CsvUploadModal({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 text-center">
               <div className="p-3 rounded-xl bg-[#E8F8EE] border border-[#6DC786]/20">
                 <div className="text-base sm:text-lg font-bold text-[#2E8B57]">
-                  {parseResult.valid.toLocaleString()}
+                  {parseResult.reacherActive
+                    ? parseResult.deliverable.toLocaleString()
+                    : parseResult.valid.toLocaleString()}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
-                  Valid Leads
+                  {parseResult.reacherActive ? "Deliverable (Won't Bounce)" : 'Valid Leads'}
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
-                <div className="text-base sm:text-lg font-bold text-[#E11D48]">
-                  {parseResult.invalidSyntax}
+              {parseResult.reacherActive ? (
+                <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
+                  <div className="text-base sm:text-lg font-bold text-[#D97706]">
+                    {parseResult.risky}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-600">
+                    Risky / Catch-All
+                  </div>
                 </div>
-                <div className="text-[10px] font-semibold text-slate-600">
-                  Invalid Syntax
+              ) : (
+                <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
+                  <div className="text-base sm:text-lg font-bold text-[#E11D48]">
+                    {parseResult.invalidSyntax}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-600">
+                    Invalid Syntax
+                  </div>
                 </div>
-              </div>
+              )}
 
-              <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
-                <div className="text-base sm:text-lg font-bold text-[#D97706]">
-                  {parseResult.duplicates}
+              {parseResult.reacherActive ? (
+                <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
+                  <div className="text-base sm:text-lg font-bold text-[#E11D48]">
+                    {parseResult.undeliverable + parseResult.noMailServer + parseResult.invalidSyntax}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-600">
+                    Undeliverable (Bounces)
+                  </div>
                 </div>
-                <div className="text-[10px] font-semibold text-slate-600">
-                  Duplicates Stripped
+              ) : (
+                <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
+                  <div className="text-base sm:text-lg font-bold text-[#D97706]">
+                    {parseResult.duplicates}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-600">
+                    Duplicates Stripped
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
                 <div className="text-base sm:text-lg font-bold text-[#D97706] flex items-center justify-center gap-1">
@@ -350,7 +393,7 @@ export function CsvUploadModal({
             {isAuditing && (
               <div className="flex items-center gap-2 text-[11px] text-slate-500 px-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>Checking domains for typos, dead mail servers, and suppression matches...</span>
+                <span>Checking domains and verifying inboxes for zero-bounce delivery...</span>
               </div>
             )}
 
@@ -361,16 +404,20 @@ export function CsvUploadModal({
               </div>
             )}
 
-            {/* Flagged Row Inspection: typo, no-mail-server, suppressed */}
+            {/* Flagged Row Inspection */}
             {!isAuditing &&
-              (['likely-typo-domain', 'no-mail-server', 'already-suppressed'] as ContactStatus[]).map(
+              (['risky', 'undeliverable', 'likely-typo-domain', 'no-mail-server', 'already-suppressed'] as ContactStatus[]).map(
                 (status) => {
                   const rows = parseResult.contacts.filter((c) => c.status === status)
                   if (rows.length === 0) return null
 
                   const isExpanded = expandedCategory === status
                   const meta =
-                    status === 'likely-typo-domain'
+                    status === 'risky'
+                      ? { label: 'Risky / Catch-all domain', Icon: AlertTriangle, overridable: true }
+                      : status === 'undeliverable'
+                      ? { label: 'Undeliverable (Dead mailbox)', Icon: Ban, overridable: false }
+                      : status === 'likely-typo-domain'
                       ? { label: 'Likely typo domain', Icon: AlertTriangle, overridable: true }
                       : status === 'no-mail-server'
                       ? { label: 'No mail server found', Icon: Ban, overridable: false }
@@ -404,7 +451,10 @@ export function CsvUploadModal({
                             >
                               <span className="text-slate-700 truncate">
                                 {c.email}
-                                {c.typoOf && (
+                                {c.bounceReason && (
+                                  <span className="text-slate-400"> ({c.bounceReason})</span>
+                                )}
+                                {!c.bounceReason && c.typoOf && (
                                   <span className="text-slate-400"> (typo of {c.typoOf})</span>
                                 )}
                               </span>
@@ -435,7 +485,7 @@ export function CsvUploadModal({
               </span>
               <div className="space-y-1 max-h-28 overflow-y-auto">
                 {parseResult.contacts
-                  .filter((c) => c.status === 'valid')
+                  .filter((c) => c.status === 'deliverable' || c.status === 'valid')
                   .slice(0, 3)
                   .map((c) => (
                     <div
@@ -462,28 +512,46 @@ export function CsvUploadModal({
         )}
 
         {/* Action Buttons */}
-        <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-slate-100">
-          <button
-            type="button"
-            onClick={handleClose}
-            className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-full hover:bg-slate-100 transition-colors text-center cursor-pointer"
-          >
-            Cancel
-          </button>
+        <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div>
+            {file && parseResult && parseResult.contacts.length > 0 && (
+              <button
+                type="button"
+                disabled={isAuditing}
+                onClick={() => exportCleanedWorkbook(parseResult.contacts, file.name)}
+                className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                title="Download verified and cleaned spreadsheet with bounce-risk reasons"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500" />
+                <span>Download Cleaned Excel</span>
+              </button>
+            )}
+          </div>
 
-          {file && parseResult && (
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
             <button
               type="button"
-              disabled={importableCount === 0 || isSuccess || isAuditing}
-              onClick={handleConfirmImport}
-              className="w-full sm:w-auto dispatch-pill-dark px-5 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              onClick={handleClose}
+              className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-full hover:bg-slate-100 transition-colors text-center cursor-pointer"
             >
-              <span>Confirm &amp; Import ({importableCount})</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              Cancel
             </button>
-          )}
+
+            {file && parseResult && (
+              <button
+                type="button"
+                disabled={importableCount === 0 || isSuccess || isAuditing}
+                onClick={handleConfirmImport}
+                className="w-full sm:w-auto dispatch-pill-dark px-5 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                <span>Confirm &amp; Import ({importableCount})</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
   )
 }
+

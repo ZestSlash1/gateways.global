@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
       )
     : []
 
-  const emails = Array.isArray(rawBody?.emails)
+  const emails: string[] = Array.isArray(rawBody?.emails)
     ? rawBody.emails.filter((e: unknown): e is string => typeof e === 'string')
     : []
 
@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
           .map((r) => r.domain.toLowerCase())
       )
 
-      const candidateEmails = emails.filter((email) => {
+      const candidateEmails = emails.filter((email: string) => {
         const clean = email.toLowerCase().trim()
         if (suppressedSet.has(clean)) return false
         const domain = clean.split('@')[1]
