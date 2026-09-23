@@ -33,6 +33,8 @@ export interface DirectBlastInput {
   leadCount?: number
   /** Mailbox to send from (e.g. payments@gateways.global). Falls back to the default SMTP_USER identity. */
   fromMailbox?: string
+  /** Sending pool: recipients are assigned round-robin and each mailbox drains its share under its own warmup cap. */
+  fromMailboxes?: string[]
   recipients?: DirectBlastRecipient[] | LeadRow[]
 }
 
@@ -66,7 +68,15 @@ function leadToRecord(lead: LeadRow): Record<string, string> {
  */
 export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void> {
   const { campaignId, domain, subject, bodyTemplate, throttling } = input
-  const sendingMailbox = input.fromMailbox || process.env.SMTP_USER || `dispatch@${domain}`
+  const pool = Array.from(
+    new Set(
+      [...(input.fromMailboxes || []), input.fromMailbox]
+        .filter((m): m is string => Boolean(m))
+        .map((m) => m.toLowerCase().trim())
+    )
+  )
+  if (pool.length === 0) pool.push(process.env.SMTP_USER || `dispatch@${domain}`)
+  const sendingMailbox = pool[0]
 
   let targetLeads: LeadRow[] = []
 
@@ -108,16 +118,15 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
     return
   }
 
-  // Queue all intended recipients in blast_queue
-  await insertBlastQueue(
-    targetLeads.map((lead) => ({
-      campaign_id: campaignId,
-      recipient_email: lead.email,
-      recipient_data: leadToRecord(lead),
-      status: 'pending' as const,
-      assigned_mailbox: sendingMailbox,
-    }))
-  )
+  // Queue all intended recipients in blast_queue, spread round-robin across the pool
+  const queued = targetLeads.map((lead, i) => ({
+    campaign_id: campaignId,
+    recipient_email: lead.email,
+    recipient_data: leadToRecord(lead),
+    status: 'pending' as const,
+    assigned_mailbox: pool[i % pool.length],
+  }))
+  await insertBlastQueue(queued)
 
   // Inject parallel infrastructure probes to active seed accounts for real inbox placement testing
   try {
@@ -132,39 +141,88 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
     console.warn('[blast-worker] Seed probe injection failed non-blockingly:', err)
   }
 
-  // Enforce warmup cap for today
-  const warmupCheck = await checkWarmupAllowed(sendingMailbox, targetLeads.length)
-  const leadsToSend = targetLeads.slice(0, warmupCheck.allowed)
+  // Each mailbox drains its own share under its own warmup cap, concurrently.
+  const byMailbox = new Map<string, typeof queued>()
+  for (const row of queued) {
+    const bucket = byMailbox.get(row.assigned_mailbox)
+    if (bucket) bucket.push(row)
+    else byMailbox.set(row.assigned_mailbox, [row])
+  }
+  await Promise.all(
+    Array.from(byMailbox.entries()).map(([mailbox, rows]) =>
+      drainMailbox({ campaignId, domain, subject, bodyTemplate, throttling, mailbox, rows })
+    )
+  )
 
+  await markCampaignStatus(campaignId, await nextCampaignStatus(campaignId))
+}
+
+/**
+ * After a drain pass: 'completed' once nothing is pending, otherwise stay
+ * 'running' so /api/cron/resume-blasts keeps dripping the remainder out as
+ * each mailbox's warmup allowance refreshes. (This used to set 'paused'
+ * when the day's cap was hit -- and the resume job only picks up 'running'
+ * campaigns, so a warmup-limited campaign never sent another email.) A
+ * campaign paused by the user or bounce-guard mid-drain stays paused.
+ */
+async function nextCampaignStatus(campaignId: string): Promise<'completed' | 'running' | 'paused'> {
+  if (!supabase || !isValidUuid(campaignId)) return 'completed'
+  const { data: campaign } = await supabase.from('campaigns').select('status').eq('id', campaignId).maybeSingle()
+  if (campaign && campaign.status !== 'running') return campaign.status === 'completed' ? 'completed' : 'paused'
+  const { count } = await supabase
+    .from('blast_queue')
+    .select('id', { count: 'exact', head: true })
+    .eq('campaign_id', campaignId)
+    .eq('status', 'pending')
+  return (count ?? 0) > 0 ? 'running' : 'completed'
+}
+
+async function isCampaignRunning(campaignId: string): Promise<boolean> {
+  if (!supabase || !isValidUuid(campaignId)) return true
+  const { data } = await supabase.from('campaigns').select('status').eq('id', campaignId).maybeSingle()
+  return !data || data.status === 'running'
+}
+
+/**
+ * Sends one mailbox's share of a campaign's pending rows, up to today's
+ * warmup allowance, pacing with jitter. Stops early if the campaign is paused
+ * (by the user or bounce-guard) while it runs.
+ */
+async function drainMailbox(input: {
+  campaignId: string
+  domain: string
+  subject: string
+  bodyTemplate: string
+  throttling: DirectBlastThrottling
+  mailbox: string
+  rows: { recipient_email: string; recipient_data: unknown }[]
+}): Promise<{ sent: number; failed: number; blocked: number }> {
+  const { campaignId, throttling, mailbox, rows } = input
+  const warmupCheck = await checkWarmupAllowed(mailbox, rows.length)
+  const rowsToSend = rows.slice(0, warmupCheck.allowed)
   let sent = 0
-  let bounced = 0
+  let failed = 0
 
-  for (const lead of leadsToSend) {
-    const mergeData = leadToRecord(lead)
+  for (const row of rowsToSend) {
+    if (!(await isCampaignRunning(campaignId))) break
     const outcome = await sendOneTrackedEmail({
       campaignId,
-      domain,
-      subject,
-      bodyTemplate,
-      recipientEmail: lead.email,
-      mergeData,
-      sendingMailbox,
+      domain: input.domain,
+      subject: input.subject,
+      bodyTemplate: input.bodyTemplate,
+      recipientEmail: row.recipient_email,
+      mergeData: (row.recipient_data as Record<string, string>) || {},
+      sendingMailbox: mailbox,
       trackOpens: throttling.trackOpens,
     })
     if (outcome === 'sent') sent += 1
-    else bounced += 1
+    else failed += 1
 
-    await updateCampaignCounts(campaignId, sent, bounced)
+    await updateCampaignCounts(campaignId)
     await new Promise((resolve) => setTimeout(resolve, jitterDelayMs(throttling)))
   }
 
-  // If there are leads that were blocked by today's warmup cap, keep campaign
-  // in paused/queue state so they can drip out over subsequent days.
-  if (warmupCheck.blocked > 0) {
-    await markCampaignStatus(campaignId, 'paused')
-  } else {
-    await markCampaignStatus(campaignId, 'completed')
-  }
+  return { sent, failed, blocked: rows.length - sent - failed }
 }
 
 /**
@@ -187,13 +245,13 @@ async function sendOneTrackedEmail(input: {
 
   // Templates reference the opt-out link via {{UnsubscribeURL}} (see the
   // preflight compliance check); give every recipient their own signed link.
-  const unsubscribeUrl = buildUnsubscribeUrl(recipientEmail, campaignId)
+  const unsubscribeUrl = buildUnsubscribeUrl(recipientEmail, campaignId, sendingMailbox)
   const mergeData = { ...input.mergeData, UnsubscribeURL: unsubscribeUrl, unsubscribe_url: unsubscribeUrl }
 
   const resolvedSubject = interpolateVariables(resolveSpintax(subject), mergeData)
   const resolvedBody = interpolateVariables(resolveSpintax(bodyTemplate), mergeData)
 
-  const trackingBase = getPublicBaseUrl()
+  const trackingBase = getPublicBaseUrl(sendingMailbox)
 
   let formattedHtml = resolvedBody.includes('<')
     ? resolvedBody
@@ -223,7 +281,7 @@ async function sendOneTrackedEmail(input: {
       html: formattedHtml,
       text: resolvedBody,
       from: sendingMailbox,
-      headers: buildListUnsubscribeHeaders(recipientEmail, campaignId),
+      headers: buildListUnsubscribeHeaders(recipientEmail, campaignId, sendingMailbox),
     })
     await recordBlastResult(campaignId, recipientEmail, 'sent')
     await recordWarmupSent(sendingMailbox, 1)
@@ -334,38 +392,24 @@ export async function resumeStalledCampaigns(
       else rowsByMailbox.set(mailbox, [row])
     }
 
-    let totalSent = 0
-    let totalFailed = 0
-    let totalBlocked = 0
-
-    await Promise.all(
-      Array.from(rowsByMailbox.entries()).map(async ([mailbox, rows]) => {
-        const warmupCheck = await checkWarmupAllowed(mailbox, rows.length)
-        const rowsToSend = rows.slice(0, warmupCheck.allowed)
-        totalBlocked += warmupCheck.blocked + (rows.length - rowsToSend.length)
-
-        for (const row of rowsToSend) {
-          const mergeData = (row.recipient_data as Record<string, string>) || {}
-          const outcome = await sendOneTrackedEmail({
-            campaignId: campaign.id,
-            domain: campaign.domain,
-            subject: campaign.subject,
-            bodyTemplate: campaign.body_template,
-            recipientEmail: row.recipient_email,
-            mergeData,
-            sendingMailbox: mailbox,
-            trackOpens: throttling.trackOpens,
-          })
-          if (outcome === 'sent') totalSent += 1
-          else totalFailed += 1
-
-          await updateCampaignCounts(campaign.id, totalSent, totalFailed)
-          await new Promise((resolve) => setTimeout(resolve, jitterDelayMs(throttling)))
-        }
-      })
+    const outcomes = await Promise.all(
+      Array.from(rowsByMailbox.entries()).map(([mailbox, rows]) =>
+        drainMailbox({
+          campaignId: campaign.id,
+          domain: campaign.domain,
+          subject: campaign.subject,
+          bodyTemplate: campaign.body_template,
+          throttling,
+          mailbox,
+          rows,
+        })
+      )
     )
+    const totalSent = outcomes.reduce((n, o) => n + o.sent, 0)
+    const totalFailed = outcomes.reduce((n, o) => n + o.failed, 0)
+    const totalBlocked = outcomes.reduce((n, o) => n + o.blocked, 0)
 
-    const finalStatus = totalBlocked > 0 ? 'paused' : 'completed'
+    const finalStatus = await nextCampaignStatus(campaign.id)
     await markCampaignStatus(campaign.id, finalStatus)
 
     results.push({
@@ -421,14 +465,27 @@ export async function redistributeMailboxPool(
     })
     .eq('id', campaignId)
 
-  const { data: pendingRows, error } = await supabase
-    .from('blast_queue')
-    .select('id')
-    .eq('campaign_id', campaignId)
-    .eq('status', 'pending')
-    .order('created_at', { ascending: true })
+  // Page through all pending rows: a single select is capped at 1,000 rows,
+  // which left everything past the first 1,000 on the old mailbox.
+  const pendingRows: { id: string }[] = []
+  let error: unknown = null
+  for (let from = 0; ; from += 1000) {
+    const page = await supabase
+      .from('blast_queue')
+      .select('id')
+      .eq('campaign_id', campaignId)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: true })
+      .range(from, from + 999)
+    if (page.error) {
+      error = page.error
+      break
+    }
+    pendingRows.push(...(page.data || []))
+    if (!page.data || page.data.length < 1000) break
+  }
 
-  if (error || !pendingRows || pendingRows.length === 0) {
+  if (error || pendingRows.length === 0) {
     return { ok: true, reassigned: 0, perMailbox: Object.fromEntries(pool.map((m) => [m, 0])) }
   }
 
@@ -479,40 +536,33 @@ async function recordBlastResult(
   }
 }
 
-async function updateCampaignCounts(campaignId: string, sentCount: number, bouncedCount: number): Promise<void> {
+async function updateCampaignCounts(campaignId: string): Promise<void> {
   if (!supabase || !isValidUuid(campaignId)) return
+  const countWhere = async (statuses: string[]) => {
+    const { count } = await supabase!
+      .from('blast_queue')
+      .select('id', { count: 'exact', head: true })
+      .eq('campaign_id', campaignId)
+      .in('status', statuses)
+    return count ?? 0
+  }
   try {
-    const { count: totalSent } = await supabase
-      .from('blast_queue')
-      .select('*', { count: 'exact', head: true })
-      .eq('campaign_id', campaignId)
-      .in('status', ['sent', 'opened', 'clicked'])
-
-    const { count: totalFailed } = await supabase
-      .from('blast_queue')
-      .select('*', { count: 'exact', head: true })
-      .eq('campaign_id', campaignId)
-      .eq('status', 'failed')
-
-    const { count: totalOpened } = await supabase
-      .from('blast_queue')
-      .select('*', { count: 'exact', head: true })
-      .eq('campaign_id', campaignId)
-      .in('status', ['opened', 'clicked'])
-
+    // 'bounced' rows were accepted for delivery and later bounced (found by
+    // bounce-scanner); 'failed' were rejected at submission. Both count as
+    // bounces. Previously only 'failed' was counted, and since this overwrites
+    // the column, it erased every bounce the scanner had recorded.
+    const [delivered, opened, bounced] = await Promise.all([
+      countWhere(['sent', 'opened', 'clicked']),
+      countWhere(['opened', 'clicked']),
+      countWhere(['bounced', 'failed']),
+    ])
     await supabase
       .from('campaigns')
       .update({
-        sent_count: totalSent ?? sentCount,
-        // A successful sendMail() call means the recipient's mail server accepted the
-        // message — the closest signal this direct-SMTP pipeline has to "delivered."
-        // This was never being written before, so the dashboard's delivered/inboxed
-        // count sat at 0 regardless of how many sends actually succeeded. Any later
-        // hard bounce is reconciled separately by the async bounce-scanner into
-        // bounced_count, not retroactively subtracted here.
-        delivered_count: totalSent ?? sentCount,
-        bounced_count: totalFailed ?? bouncedCount,
-        opened_count: totalOpened ?? 0,
+        sent_count: delivered + bounced,
+        delivered_count: delivered,
+        bounced_count: bounced,
+        opened_count: opened,
         updated_at: new Date().toISOString(),
       })
       .eq('id', campaignId)

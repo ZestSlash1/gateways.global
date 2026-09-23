@@ -124,3 +124,18 @@ test('/api/unsubscribe: GET on a signed link only shows a confirm page', async (
   assert.match(html, /<form method="post"/)
   assert.match(html, /scanner@example\.com/)
 })
+
+test('sending domains in LINK_DOMAINS get links on their own links.<domain> host', () => {
+  process.env.LINK_DOMAINS = 'getgatewaysglobal.com, getgatewaysglobal.net'
+  try {
+    assert.equal(getPublicBaseUrl('hello@getgatewaysglobal.com'), 'https://links.getgatewaysglobal.com')
+    assert.equal(getPublicBaseUrl('team@GetGatewaysGlobal.net'), 'https://links.getgatewaysglobal.net')
+    // Unlisted domains (and no mailbox) keep the dashboard host
+    assert.equal(getPublicBaseUrl('dispatch@gateways.global'), 'https://mail.gateways.global')
+    assert.equal(getPublicBaseUrl(), 'https://mail.gateways.global')
+    const headers = buildListUnsubscribeHeaders('a@example.com', 'c1', 'hello@getgatewaysglobal.com')
+    assert.match(headers['List-Unsubscribe'], /^<https:\/\/links\.getgatewaysglobal\.com\/api\/unsubscribe\?/)
+  } finally {
+    delete process.env.LINK_DOMAINS
+  }
+})

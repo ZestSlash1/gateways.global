@@ -604,6 +604,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
               subject: campaign?.subject,
               bodyTemplate: campaign?.bodyTemplate,
               from_email: campaign?.throttling?.selectedMailboxes?.[0],
+              fromMailboxes: campaign?.throttling?.selectedMailboxes,
               trackOpens: campaign?.throttling?.trackOpens ?? false,
               leads: options?.leads,
               recipients: options?.recipients,

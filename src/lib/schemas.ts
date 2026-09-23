@@ -62,6 +62,7 @@ export const blastRequestSchema = z.object({
   lists: z.array(z.number().int().positive()).optional(),
   template_id: z.number().int().positive().optional(),
   from_email: z.string().email().optional(),
+  fromMailboxes: z.array(z.string().email()).optional(),
   trackOpens: z.boolean().optional(),
   actor: z.string().optional(),
 })

@@ -46,6 +46,7 @@ export async function POST(req: NextRequest) {
     lists = [1],
     template_id,
     from_email,
+    fromMailboxes,
     trackOpens,
     leadCount,
     leads: inputLeads,
@@ -76,12 +77,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, campaignId: id, status: 'modified' })
     }
 
+    // Resume continues the existing queue (the resume-blasts job drains it
+    // under each mailbox's warmup cap). It used to fall through to the start
+    // path below, which re-queued every active lead -- duplicate sends.
+    if (action === 'resume') {
+      await updateCampaignStatus(id, 'running')
+      return NextResponse.json({ ok: true, campaignId: id, status: 'running' })
+    }
+
     if (action === 'pause' || action === 'cancel') {
       await updateCampaignStatus(id, action === 'pause' ? 'paused' : 'completed')
       return NextResponse.json({ ok: true, campaignId: id, status: action === 'pause' ? 'paused' : 'completed' })
     }
 
-    const sendingMailbox = from_email || process.env.SMTP_USER || `dispatch@${domain}`
+    // The whole selected pool sends, each mailbox under its own warmup cap
+    // (previously only the first selected mailbox was ever used).
+    const pool = Array.from(
+      new Set([...(fromMailboxes || []), from_email].filter((m): m is string => Boolean(m)).map((m) => m.toLowerCase()))
+    )
+    if (pool.length === 0) pool.push(process.env.SMTP_USER || `dispatch@${domain}`)
 
     // Normalize any provided recipients/leads
     const explicitRecipients: Array<{
@@ -124,20 +138,16 @@ export async function POST(req: NextRequest) {
       ? (leadCount ? Math.min(leadCount, explicitRecipients.length) : explicitRecipients.length)
       : (leadCount || activeDbLeadsCount || 1)
 
-    // Check warmup quota for sending mailbox
-    const warmupCheck = await checkWarmupAllowed(sendingMailbox, requestedCount)
-    if (warmupCheck.remaining === 0) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: warmupCheck.reason || `Today's warmup cap for ${sendingMailbox} is completely exhausted.`,
-          allowed: 0,
-          blocked: requestedCount,
-          warmup: warmupCheck,
-        },
-        { status: 429 }
-      )
-    }
+    // Today's allowance across the pool. Anything beyond it stays queued and
+    // drips out on later days via the resume job, so a spent allowance is
+    // reported, not refused.
+    const perMailboxShare = Math.ceil(requestedCount / pool.length)
+    const poolChecks = await Promise.all(pool.map((m) => checkWarmupAllowed(m, perMailboxShare)))
+    const allowedToday = Math.min(
+      requestedCount,
+      poolChecks.reduce((n, c) => n + c.allowed, 0)
+    )
+    const queuedRemainder = requestedCount - allowedToday
 
     await updateCampaignStatus(id, 'running')
 
@@ -156,7 +166,7 @@ export async function POST(req: NextRequest) {
         trackOpens: trackOpens ?? false,
       },
       leadCount: requestedCount,
-      fromMailbox: sendingMailbox,
+      fromMailboxes: pool,
       recipients: explicitRecipients.length > 0 ? explicitRecipients : undefined,
     }).catch((err) => {
       console.error('[Blast Route] Direct SMTP dispatch failed:', err)
@@ -166,14 +176,22 @@ export async function POST(req: NextRequest) {
       ok: true,
       campaignId: id,
       status: 'running',
-      allowed: warmupCheck.allowed,
-      queuedRemainder: warmupCheck.blocked,
-      warning: warmupCheck.blocked > 0 ? warmupCheck.reason : undefined,
+      allowed: allowedToday,
+      queuedRemainder,
+      warning:
+        queuedRemainder > 0
+          ? `${allowedToday} of ${requestedCount} can send today across ${pool.length} mailbox(es); the remaining ${queuedRemainder} are queued and will send as warmup allowances refresh.`
+          : undefined,
+      mailboxes: pool,
       warmup: {
-        cap: warmupCheck.cap,
-        rampDay: warmupCheck.rampDay,
-        sentToday: warmupCheck.sentToday,
-        remainingToday: warmupCheck.allowed,
+        remainingToday: allowedToday,
+        perMailbox: pool.map((mailbox, i) => ({
+          mailbox,
+          cap: poolChecks[i].cap,
+          rampDay: poolChecks[i].rampDay,
+          sentToday: poolChecks[i].sentToday,
+          allowedToday: poolChecks[i].allowed,
+        })),
       },
     })
   }

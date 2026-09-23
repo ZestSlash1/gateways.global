@@ -54,8 +54,8 @@ export async function POST(request: NextRequest) {
     lastName: 'Sample',
     company: 'Example Co',
     email: to,
-    UnsubscribeURL: buildUnsubscribeUrl(to),
-    unsubscribe_url: buildUnsubscribeUrl(to),
+    UnsubscribeURL: buildUnsubscribeUrl(to, undefined, sendingMailbox),
+    unsubscribe_url: buildUnsubscribeUrl(to, undefined, sendingMailbox),
   }
 
   const resolvedSubject = interpolateVariables(
@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
       subject: resolvedSubject,
       html: resolvedBody.includes('<') ? resolvedBody : undefined,
       text: resolvedBody.includes('<') ? undefined : resolvedBody,
-      headers: { 'X-Dispatch-Test': 'true', ...buildListUnsubscribeHeaders(to) },
+      headers: { 'X-Dispatch-Test': 'true', ...buildListUnsubscribeHeaders(to, undefined, sendingMailbox) },
       from: sendingMailbox,
     })
 

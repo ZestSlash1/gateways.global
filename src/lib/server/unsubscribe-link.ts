@@ -9,9 +9,24 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
  * mail.gateways.global is -- so every tracked link and unsubscribe link in
  * sent mail pointed at a dead host.
  */
-export function getPublicBaseUrl(): string {
+export function getPublicBaseUrl(sendingMailbox?: string): string {
+  const domain = sendingMailbox?.split('@')[1]?.toLowerCase().trim()
+  if (domain && getLinkDomains().includes(domain)) return `https://links.${domain}`
   const configured = process.env.PUBLIC_BASE_URL?.trim()
   return (configured || 'https://mail.gateways.global').replace(/\/+$/, '')
+}
+
+/**
+ * Sending domains that serve their own links.<domain> host (Caddy proxies
+ * only /api/unsubscribe and /api/track/* there). Mail from these domains
+ * links to its own domain instead of mail.gateways.global, so a sending
+ * domain's reputation isn't tied to another domain's through its links.
+ */
+function getLinkDomains(): string[] {
+  return (process.env.LINK_DOMAINS || '')
+    .split(',')
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean)
 }
 
 function getSigningSecret(): string | null {
@@ -54,8 +69,8 @@ export function verifyUnsubscribeToken(email: string, token: string): boolean {
  * falls back to the legacy `?email=` form otherwise, which the route still
  * accepts, rather than sending mail with no working opt-out at all.
  */
-export function buildUnsubscribeUrl(email: string, campaignId?: string): string {
-  const url = new URL('/api/unsubscribe', getPublicBaseUrl())
+export function buildUnsubscribeUrl(email: string, campaignId?: string, sendingMailbox?: string): string {
+  const url = new URL('/api/unsubscribe', getPublicBaseUrl(sendingMailbox))
   const secret = getSigningSecret()
   if (secret) {
     url.searchParams.set('e', encodeEmailParam(email))
@@ -76,9 +91,13 @@ export function buildUnsubscribeUrl(email: string, campaignId?: string): string 
  * to the sending mailbox (bounce-scanner only parses DSNs), so advertising one
  * would be an opt-out that silently does nothing.
  */
-export function buildListUnsubscribeHeaders(email: string, campaignId?: string): Record<string, string> {
+export function buildListUnsubscribeHeaders(
+  email: string,
+  campaignId?: string,
+  sendingMailbox?: string
+): Record<string, string> {
   return {
-    'List-Unsubscribe': `<${buildUnsubscribeUrl(email, campaignId)}>`,
+    'List-Unsubscribe': `<${buildUnsubscribeUrl(email, campaignId, sendingMailbox)}>`,
     'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
   }
 }

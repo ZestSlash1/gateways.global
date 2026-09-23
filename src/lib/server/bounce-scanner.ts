@@ -10,7 +10,16 @@ import { recordBounceOrComplaint } from '@/lib/warmup-guard'
 export interface BounceHit {
   mailbox: string
   recipient: string
-  type: 'hard' | 'soft'
+  /**
+   * hard:  the address itself is bad (5.1.x unknown user, 5.2.1 disabled,
+   *        5.5.0 mailbox unavailable) -- suppress the recipient.
+   * block: rejected for policy/reputation (5.7.x, e.g. Gmail's "very low
+   *        reputation of the sending domain") -- a sender problem, not a bad
+   *        address. Counts against the campaign and mailbox, but the
+   *        recipient is not suppressed.
+   * soft:  temporary (4.x.x / delayed).
+   */
+  type: 'hard' | 'block' | 'soft'
   statusCode?: string
   subject?: string
 }
@@ -19,6 +28,7 @@ export interface BounceScanResult {
   mailboxesScanned: string[]
   messagesSeen: number
   hardBounces: BounceHit[]
+  blockBounces: BounceHit[]
   softBounces: BounceHit[]
   errors: Array<{ mailbox: string; message: string }>
 }
@@ -32,17 +42,40 @@ export interface BounceScanResult {
  * so bounces naturally land back in the mailbox that sent the original
  * message, not a centralized inbox.
  */
-function listMailboxCredentials(): Array<{ email: string; password: string }> {
+async function listMailboxCredentials(): Promise<Array<{ email: string; password: string }>> {
   const config = getSmtpConfig()
   const accounts = getSmtpAccounts()
   const seen = new Set<string>([config.user])
   const creds = [{ email: config.user, password: config.password }]
-  for (const [email, password] of Object.entries(accounts)) {
-    if (seen.has(email)) continue
-    seen.add(email)
-    creds.push({ email, password })
+  const add = (email: string, password: string) => {
+    const key = email.toLowerCase().trim()
+    if (!password || seen.has(key)) return
+    seen.add(key)
+    creds.push({ email: key, password })
+  }
+  for (const [email, password] of Object.entries(accounts)) add(email, password)
+
+  // Mailboxes created from the dashboard live only in the mailboxes table
+  // (the mailer already sends from them via the same lookup); without this
+  // their bounces were never read.
+  if (supabase) {
+    const { data, error } = await supabase.from('mailboxes').select('email, smtp_password')
+    if (error) console.error('[bounce-scanner] Could not load dashboard mailboxes:', error)
+    for (const row of data || []) add(row.email, row.smtp_password)
   }
   return creds
+}
+
+/** See BounceHit.type. */
+export function classifyDsn(action: string | undefined, status: string | undefined): BounceHit['type'] | null {
+  if (!status) return action === 'failed' ? 'hard' : action === 'delayed' ? 'soft' : null
+  const [major, subject, detail] = status.split('.').map(Number)
+  if (major === 4 || action === 'delayed') return 'soft'
+  if (action !== 'failed' && major !== 5) return null
+  if (subject === 1) return 'hard'
+  if (subject === 2 && detail === 1) return 'hard'
+  if (subject === 5 && detail === 0) return 'hard'
+  return 'block'
 }
 
 const DSN_CONTENT_TYPES = new Set(['message/delivery-status', 'text/rfc822-headers'])
@@ -119,15 +152,8 @@ async function scanMailbox(
         const { recipient, status, action } = extractDsnFields(dsnText)
         if (!recipient) continue
 
-        const statusMajor = status ? Number(status.split('.')[0]) : undefined
-        const isHard = action === 'failed' && (statusMajor === 5 || statusMajor === undefined)
-        const isSoft = statusMajor === 4 || action === 'delayed'
-
-        if (isHard) {
-          hits.push({ mailbox: email, recipient, type: 'hard', statusCode: status, subject: parsed.subject })
-        } else if (isSoft) {
-          hits.push({ mailbox: email, recipient, type: 'soft', statusCode: status, subject: parsed.subject })
-        }
+        const type = classifyDsn(action, status)
+        if (type) hits.push({ mailbox: email, recipient, type, statusCode: status, subject: parsed.subject })
       }
 
       if (uids && uids.length > 0) {
@@ -190,12 +216,13 @@ async function recordCampaignBounce(recipient: string): Promise<void> {
 export async function scanForBounces(domain: string): Promise<BounceScanResult> {
   const config = getSmtpConfig()
   const imapPort = Number(process.env.BOUNCE_IMAP_PORT?.trim() || '993')
-  const credentials = listMailboxCredentials()
+  const credentials = await listMailboxCredentials()
 
   const result: BounceScanResult = {
     mailboxesScanned: [],
     messagesSeen: 0,
     hardBounces: [],
+    blockBounces: [],
     softBounces: [],
     errors: [],
   }
@@ -207,6 +234,7 @@ export async function scanForBounces(domain: string): Promise<BounceScanResult> 
       result.messagesSeen += messagesSeen
       for (const hit of hits) {
         if (hit.type === 'hard') result.hardBounces.push(hit)
+        else if (hit.type === 'block') result.blockBounces.push(hit)
         else result.softBounces.push(hit)
       }
     } catch (err) {
@@ -244,7 +272,17 @@ export async function scanForBounces(domain: string): Promise<BounceScanResult> 
     }
   }
 
-  for (const hit of result.hardBounces) {
+  // Policy/reputation blocks: the message didn't land, so the campaign and
+  // the sending mailbox's warmup both see it -- but the address is fine.
+  for (const recipient of Array.from(new Set(result.blockBounces.map((h) => h.recipient)))) {
+    try {
+      await recordCampaignBounce(recipient)
+    } catch (err) {
+      console.error('[bounce-scanner] Failed to correlate block to a campaign:', err)
+    }
+  }
+
+  for (const hit of [...result.hardBounces, ...result.blockBounces]) {
     try {
       await recordBounceOrComplaint(hit.mailbox, 'bounce')
     } catch (err) {
