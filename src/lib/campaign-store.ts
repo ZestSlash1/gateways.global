@@ -396,7 +396,6 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     },
 
     fireBlast: async (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => {
-      if (typeof window === 'undefined') return {}
       const campaign = get().campaigns.find((c) => c.id === campaignId)
       const previousStatus = campaign?.status
 
@@ -406,6 +405,8 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         ),
         activeCampaignId: campaignId,
       }))
+
+      if (typeof window === 'undefined') return {}
 
       // A failed launch used to be swallowed, leaving the campaign shown as
       // running while nothing was sent.

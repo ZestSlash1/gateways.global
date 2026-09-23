@@ -4,8 +4,9 @@ import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
 
 test('useCampaignStore cancelCampaign and deleteCampaign work correctly', () => {
   const store = useCampaignStore.getState()
+  const campId = '11111111-1111-4111-8111-111111111111'
   const testCamp = store.createCampaign({
-    id: 'test-cancel-camp',
+    id: campId,
     name: 'Cancel Test Campaign',
     subject: 'Special offer for {{company}}',
     domain: 'gateways.global',
@@ -14,21 +15,21 @@ test('useCampaignStore cancelCampaign and deleteCampaign work correctly', () => 
     status: 'running',
   })
 
-  assert.equal(testCamp.id, 'test-cancel-camp')
+  assert.equal(testCamp.id, campId)
   assert.equal(testCamp.status, 'running')
 
   // Cancel campaign: marks status cleanly as completed
-  store.cancelCampaign('test-cancel-camp')
+  store.cancelCampaign(campId)
   const afterCancel = useCampaignStore
     .getState()
-    .campaigns.find((c) => c.id === 'test-cancel-camp')
+    .campaigns.find((c) => c.id === campId)
   assert.equal(afterCancel?.status, 'completed')
 
   // Delete campaign: removes campaign from store
-  store.deleteCampaign('test-cancel-camp')
+  store.deleteCampaign(campId)
   const afterDelete = useCampaignStore
     .getState()
-    .campaigns.find((c) => c.id === 'test-cancel-camp')
+    .campaigns.find((c) => c.id === campId)
   assert.equal(afterDelete, undefined)
 })
 

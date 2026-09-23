@@ -4,8 +4,9 @@ import { useCampaignStore, type BlastEvent } from '@/lib/campaign-store'
 
 test('useCampaignStore pauseCampaign and resumeCampaign update campaign status', () => {
   const store = useCampaignStore.getState()
+  const campId = '22222222-2222-4222-8222-222222222222'
   const testCamp = store.createCampaign({
-    id: 'test-telemetry-camp',
+    id: campId,
     name: 'Telemetry Test Blast',
     totalLeads: 500,
     sentCount: 100,
@@ -13,14 +14,14 @@ test('useCampaignStore pauseCampaign and resumeCampaign update campaign status',
   })
 
   assert.equal(testCamp.status, 'running')
-  store.setActiveCampaignId('test-telemetry-camp')
+  store.setActiveCampaignId(campId)
 
-  store.pauseCampaign('test-telemetry-camp')
-  const paused = useCampaignStore.getState().campaigns.find((c) => c.id === 'test-telemetry-camp')
+  store.pauseCampaign(campId)
+  const paused = useCampaignStore.getState().campaigns.find((c) => c.id === campId)
   assert.equal(paused?.status, 'paused')
 
-  store.resumeCampaign('test-telemetry-camp')
-  const resumed = useCampaignStore.getState().campaigns.find((c) => c.id === 'test-telemetry-camp')
+  store.resumeCampaign(campId)
+  const resumed = useCampaignStore.getState().campaigns.find((c) => c.id === campId)
   assert.equal(resumed?.status, 'running')
 })
 
@@ -38,7 +39,7 @@ test('BlastEvent type supports delivered, sent, opened, replied, bounced', () =>
 
 test('end-to-end campaign lifecycle transitions from Draft -> Ignition -> Running -> Banner -> Feed -> Completion', async () => {
   const store = useCampaignStore.getState()
-  const campId = `e2e-blast-${Date.now()}`
+  const campId = '33333333-3333-4333-8333-333333333333'
 
   // 1. Draft creation
   const draft = store.createCampaign({
