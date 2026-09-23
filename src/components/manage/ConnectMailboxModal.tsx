@@ -22,6 +22,8 @@ import {
   Lock,
   Sparkles,
   Globe,
+  CheckSquare,
+  Square,
 } from 'lucide-react'
 
 export interface ConnectMailboxModalProps {
@@ -33,20 +35,15 @@ export interface ConnectMailboxModalProps {
 type DomainOption = { domain: string; state: 'active' | 'resting' | 'no_mailboxes' }
 
 /**
- * Creates a real mailbox on the mail server (mailcow) on one of the sending
- * domains and registers it for sending with a day-1 warmup cap.
- *
- * Previously this could only create mailboxes on the workspace domain
- * (gateways.global, now resting), and its "External account" mode saved a
- * mailbox row without credentials after showing scripted "verifying SMTP
- * AUTH" steps -- such a mailbox could never send.
+ * Creates real mailboxes on the mail server (mailcow) across selected sending
+ * domains and registers them for sending with day-1 warmup caps.
  */
 export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: ConnectMailboxModalProps) {
   const { createGatewayMailbox } = useCampaignStore()
 
   const [domains, setDomains] = useState<DomainOption[]>([])
   const [domainsError, setDomainsError] = useState<string | null>(null)
-  const [sendingDomain, setSendingDomain] = useState('')
+  const [selectedDomains, setSelectedDomains] = useState<string[]>([])
   const [prefix, setPrefix] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [isCreating, setIsCreating] = useState(false)
@@ -66,8 +63,13 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
       .then((list) => {
         if (cancelled) return
         setDomains(list)
-        // Default to a domain that is sending, never a resting one.
-        setSendingDomain((current) => current || list.find((d) => d.state !== 'resting')?.domain || '')
+        // Default to all active (non-resting) domains
+        const activeDomains = list.filter((d) => d.state !== 'resting').map((d) => d.domain)
+        setSelectedDomains((current) => {
+          if (current.length > 0) return current
+          if (activeDomains.length > 0) return activeDomains
+          return list[0]?.domain ? [list[0].domain] : []
+        })
       })
       .catch((err) => !cancelled && setDomainsError(err instanceof Error ? err.message : String(err)))
     return () => {
@@ -89,39 +91,77 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
     onOpenChange(false)
   }
 
-  const selected = domains.find((d) => d.domain === sendingDomain)
+  const toggleDomain = (domain: string) => {
+    setSelectedDomains((prev) =>
+      prev.includes(domain) ? prev.filter((d) => d !== domain) : [...prev, domain]
+    )
+  }
+
+  const selectAllActive = () => {
+    const active = domains.filter((d) => d.state !== 'resting').map((d) => d.domain)
+    setSelectedDomains(active)
+  }
+
+  const deselectAll = () => {
+    setSelectedDomains([])
+  }
+
+  const cleanPrefix = prefix.trim().toLowerCase().replace(/^@+/, '').replace(/@.*$/, '')
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMessage(null)
     setSuccessMessage(null)
 
-    const cleanPrefix = prefix.trim().toLowerCase().replace(/^@+/, '').replace(/@.*$/, '')
     if (!cleanPrefix) {
       setErrorMessage('Enter the part before the @ (e.g. hello, team, sales).')
       return
     }
-    if (!sendingDomain) {
-      setErrorMessage('Choose a sending domain.')
+    if (selectedDomains.length === 0) {
+      setErrorMessage('Select at least one sending domain.')
       return
     }
 
-    const fullEmail = `${cleanPrefix}@${sendingDomain}`
     setIsCreating(true)
-    const res = await createGatewayMailbox(cleanPrefix, displayName.trim() || cleanPrefix, sendingDomain)
+    const res = await createGatewayMailbox(
+      cleanPrefix,
+      displayName.trim() || cleanPrefix,
+      selectedDomains
+    )
     setIsCreating(false)
+
     if (!res.success) {
-      setErrorMessage(res.error || 'The mail server did not create the mailbox.')
+      let errText = res.error || 'The mail server did not create the mailbox.'
+      if (res.failed && res.failed.length > 0) {
+        errText = res.failed.map((f) => `${f.domain}: ${f.error}`).join('; ')
+      }
+      setErrorMessage(errText)
       return
     }
 
-    setSuccessMessage(`${fullEmail} created. It starts warming at ${WARMUP_START_CAP} emails/day.`)
-    onMailboxCreated?.(fullEmail)
+    const createdEmails = res.mailboxes?.map((m) => m.email) || []
+    const createdCount = res.count || createdEmails.length
+    let successText = `${createdCount} mailbox${createdCount > 1 ? 'es' : ''} created (${createdEmails.join(', ')}). Warming starts at ${WARMUP_START_CAP} emails/day.`
+
+    if (res.skipped && res.skipped.length > 0) {
+      const skippedNote = res.skipped.map((s) => `${s.domain} (already exists)`).join(', ')
+      successText += ` Note: skipped ${skippedNote}.`
+    }
+
+    setSuccessMessage(successText)
+    if (createdEmails[0]) {
+      onMailboxCreated?.(createdEmails[0])
+    }
+
     setTimeout(() => {
       resetForm()
       onOpenChange(false)
-    }, 1200)
+    }, 1500)
   }
+
+  const hasRestingSelected = selectedDomains.some(
+    (dom) => domains.find((d) => d.domain === dom)?.state === 'resting'
+  )
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -141,7 +181,7 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
                   Create sending mailbox
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-500">
-                  Created on the mail server with a generated password; it signs with its domain&apos;s DKIM key.
+                  Provision across selected sending domains on Mailcow with pooled 10 GB quota and DKIM keys.
                 </DialogDescription>
               </div>
             </div>
@@ -158,38 +198,93 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
         </DialogHeader>
 
         <form onSubmit={handleCreate} className="space-y-4 pt-3">
-          <div className="space-y-1.5">
-            <label htmlFor="mailbox-domain" className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5 text-slate-400" />
-              <span>Sending domain</span>
-            </label>
-            <select
-              id="mailbox-domain"
-              value={sendingDomain}
-              onChange={(e) => setSendingDomain(e.target.value)}
-              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl h-10 px-3 font-mono text-slate-800 focus:outline-none focus:border-blue-500"
-            >
-              {domains.length === 0 && <option value="">{domainsError ? 'Could not load domains' : 'Loading…'}</option>}
-              {domains.map((d) => (
-                <option key={d.domain} value={d.domain}>
-                  {d.domain}
-                  {d.state === 'resting' ? ' — resting (all mailboxes paused)' : d.state === 'no_mailboxes' ? ' — no mailboxes yet' : ''}
-                </option>
-              ))}
-            </select>
-            {selected?.state === 'resting' && (
-              <p className="text-[11px] text-amber-700">
-                This domain is resting after a reputation problem. A new mailbox here shares that reputation.
+          {/* Sending Domains Multi-Select */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-slate-400" />
+                <span>Sending domains ({selectedDomains.length} selected)</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={selectAllActive}
+                  className="text-[11px] font-medium text-blue-600 hover:text-blue-800 transition-colors cursor-pointer"
+                >
+                  Select all active
+                </button>
+                <span className="text-slate-300 text-xs">|</span>
+                <button
+                  type="button"
+                  onClick={deselectAll}
+                  className="text-[11px] font-medium text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 max-h-40 overflow-y-auto p-2 bg-slate-50 border border-slate-200 rounded-xl">
+              {domains.length === 0 && (
+                <div className="text-xs text-slate-400 p-2">
+                  {domainsError ? 'Could not load domains' : 'Loading sending domains…'}
+                </div>
+              )}
+              {domains.map((d) => {
+                const isSelected = selectedDomains.includes(d.domain)
+                const isResting = d.state === 'resting'
+                return (
+                  <div
+                    key={d.domain}
+                    onClick={() => toggleDomain(d.domain)}
+                    className={`flex items-center justify-between p-2 rounded-lg border transition-all cursor-pointer select-none text-xs ${
+                      isSelected
+                        ? 'bg-blue-50/80 border-blue-200 text-blue-950 font-medium'
+                        : 'bg-white border-slate-200/70 text-slate-700 hover:bg-slate-100/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {isSelected ? (
+                        <CheckSquare className="w-4 h-4 text-blue-600 shrink-0" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                      <span className="font-mono">{d.domain}</span>
+                    </div>
+                    <div>
+                      {isResting ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                          Resting
+                        </span>
+                      ) : d.state === 'no_mailboxes' ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                          No mailboxes
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            {hasRestingSelected && (
+              <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                A resting domain is selected. New mailboxes created on a resting domain inherit its burned reputation.
               </p>
             )}
             {domainsError && <p className="text-[11px] text-rose-700">{domainsError}</p>}
           </div>
 
+          {/* Mailbox Prefix */}
           <div className="space-y-1.5">
             <label htmlFor="mailbox-prefix" className="text-xs font-semibold text-slate-700 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Mail className="w-3.5 h-3.5 text-slate-400" />
-                <span>Mailbox address</span>
+                <span>Mailbox prefix</span>
               </span>
               <span className="text-[10px] text-slate-400">Letters, numbers, dots &amp; hyphens</span>
             </label>
@@ -198,17 +293,37 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
                 id="mailbox-prefix"
                 type="text"
                 required
-                placeholder="e.g. hello or sales"
+                placeholder="e.g. hello, invoicing, team"
                 value={prefix}
                 onChange={(e) => setPrefix(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
-                className="text-xs bg-slate-50 border-slate-200 rounded-r-none rounded-l-xl h-10 font-mono focus:border-blue-500 focus:bg-white"
+                className="text-xs bg-slate-50 border-slate-200 rounded-xl h-10 font-mono focus:border-blue-500 focus:bg-white"
               />
-              <div className="h-10 px-3.5 flex items-center bg-slate-100 border border-l-0 border-slate-200 rounded-r-xl text-xs font-mono font-bold text-slate-700 shrink-0">
-                @{sendingDomain || '…'}
-              </div>
             </div>
           </div>
 
+          {/* Live Recipient Badges */}
+          {cleanPrefix && selectedDomains.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-semibold text-slate-600">
+                Mailboxes to create ({selectedDomains.length}):
+              </span>
+              <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2 bg-slate-50 border border-slate-200/80 rounded-xl">
+                {selectedDomains.map((dom) => (
+                  <span
+                    key={dom}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200/60 text-indigo-900 text-xs font-mono font-medium"
+                  >
+                    <Mail className="w-3 h-3 text-indigo-500" />
+                    <span>
+                      {cleanPrefix}@{dom}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Display Name */}
           <div className="space-y-1.5">
             <label htmlFor="mailbox-name" className="text-xs font-semibold text-slate-700 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
@@ -220,7 +335,7 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
             <Input
               id="mailbox-name"
               type="text"
-              placeholder="e.g. Gateways Global"
+              placeholder="e.g. Gateways Global Support"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               className="text-xs bg-slate-50 border-slate-200 rounded-xl h-10"
@@ -242,7 +357,7 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
                 <Lock className="w-3.5 h-3.5 text-indigo-600" />
                 <span>Credentials</span>
               </div>
-              <div className="text-[10px] text-slate-500">Password generated and stored server-side only</div>
+              <div className="text-[10px] text-slate-500">10 GB pooled quota per box, passwords stored server-side</div>
             </div>
           </div>
 
@@ -271,7 +386,7 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
             </button>
             <button
               type="submit"
-              disabled={isCreating || !prefix.trim() || !sendingDomain}
+              disabled={isCreating || !cleanPrefix || selectedDomains.length === 0}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#0A041A] via-[#1E1238] to-[#3382F9] hover:brightness-110 text-white text-xs font-bold shadow-md transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isCreating ? (
@@ -282,7 +397,10 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
               ) : (
                 <>
                   <Sparkles className="w-3.5 h-3.5 text-blue-300" />
-                  <span>Create mailbox</span>
+                  <span>
+                    Create {selectedDomains.length > 0 ? selectedDomains.length : ''} mailbox
+                    {selectedDomains.length > 1 ? 'es' : ''}
+                  </span>
                 </>
               )}
             </button>

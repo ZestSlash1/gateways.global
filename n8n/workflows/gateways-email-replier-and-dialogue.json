@@ -1,0 +1,393 @@
+{
+  "id": "A8nR3pLi3rLo0p1",
+  "name": "Gateways Global — Autonomous Email Replier & Dialogue Loop",
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "poll-schedule-trigger",
+      "name": "Inbound Poll Schedule (10m)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 4
+            }
+          ]
+        }
+      },
+      "id": "warmup-dialogue-trigger",
+      "name": "Peer Warmup Loop Trigger (4h)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -200,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Define active mailboxes on getgatewaysglobal sending fleet\nconst mailboxes = [\n  { email: 'hello@getgatewaysglobal.com', domain: 'getgatewaysglobal.com', role: 'Support & Inquiries' },\n  { email: 'team@getgatewaysglobal.com', domain: 'getgatewaysglobal.com', role: 'Operations & Settlement' },\n  { email: 'billing@getgatewaysglobal.com', domain: 'getgatewaysglobal.com', role: 'Billing & Invoicing' },\n  { email: 'payments@getgatewaysglobal.com', domain: 'getgatewaysglobal.com', role: 'Payment Settlement' },\n  { email: 'transactions@getgatewaysglobal.com', domain: 'getgatewaysglobal.com', role: 'Transaction Processing' },\n  { email: 'hello@getgatewaysglobal.net', domain: 'getgatewaysglobal.net', role: 'Merchant Services' },\n  { email: 'team@getgatewaysglobal.net', domain: 'getgatewaysglobal.net', role: 'Payment Gateway Delivery' },\n  { email: 'billings@getgatewaysglobal.net', domain: 'getgatewaysglobal.net', role: 'Merchant Accounts' },\n  { email: 'invoicing@getgatewaysglobal.net', domain: 'getgatewaysglobal.net', role: 'Accounts Receivable' },\n  { email: 'transactions@getgatewaysglobal.net', domain: 'getgatewaysglobal.net', role: 'Cross-Border Clearing' }\n];\n\nreturn mailboxes.map(mb => ({ json: mb }));"
+      },
+      "id": "active-mailboxes-config",
+      "name": "Active Mailbox Fleet Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "postProcessAction": "read",
+        "format": "resolved",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "customEmailConfig": "={{ { host: 'mx.gateways.global', port: 993, secure: true, user: $json.email } }}"
+        }
+      },
+      "id": "read-inbox-imap",
+      "name": "Fetch Unread Emails (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        260,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst validEmails = [];\n\nfor (const item of items) {\n  const data = item.json;\n  const from = String(data.from || data.sender || '').toLowerCase();\n  const subject = String(data.subject || '').trim();\n  const headers = data.headers || {};\n  \n  // 1. Loop Prevention & Automated Mailer Filtering\n  const isAutoReply = \n    headers['auto-submitted'] ||\n    headers['x-autoreply'] ||\n    headers['precedence'] === 'bulk' ||\n    headers['precedence'] === 'junk' ||\n    from.includes('mailer-daemon') ||\n    from.includes('postmaster') ||\n    from.includes('noreply') ||\n    from.includes('no-reply');\n    \n  if (isAutoReply) {\n    continue; // Drop automated bounce/loop triggers\n  }\n  \n  // 2. Prevent infinite ping-pong between internal addresses (> 4 turns)\n  const reCount = (subject.match(/\\b(re|fwd):/gi) || []).length;\n  if (reCount >= 4) {\n    continue; // Thread depth ceiling reached\n  }\n  \n  // 3. RFC 5322 Thread Formatting\n  const cleanSubject = subject.replace(/^(re:\\s*)+/i, '').trim();\n  const inReplyTo = data.messageId || headers['message-id'] || '';\n  const existingRefs = headers['references'] || '';\n  const references = existingRefs ? `${existingRefs} ${inReplyTo}`.trim() : inReplyTo;\n  \n  const rawBody = String(data.text || data.html || '').trim();\n  const cleanBody = rawBody.replace(/<[^>]*>?/gm, '').slice(0, 1500);\n  \n  validEmails.push({\n    json: {\n      to: data.from,\n      from: data.to || $node['Active Mailbox Fleet Config']?.json?.email || 'hello@getgatewaysglobal.com',\n      subject: `Re: ${cleanSubject}`,\n      cleanSubject,\n      inReplyTo,\n      references,\n      originalMessageId: inReplyTo,\n      body: cleanBody,\n      date: new Date().toISOString()\n    }\n  });\n}\n\nreturn validEmails;"
+      },
+      "id": "thread-sanitizer-and-loop-guard",
+      "name": "Thread Sanitizer & Loop Guard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:20128/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer omniroute-local"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"temperature\": 0.6,\n  \"max_tokens\": 300,\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a professional business representative for Gateway Global Services (payments, global merchant acquiring, automated billing, and cross-border settlement infrastructure).\\nDraft a natural, concise, human email reply to the incoming message.\\nStrict Rules:\\n- Output ONLY the email body text without pleasantry filler.\\n- Length: 2-3 sentences max. Be clear, courteous, and commercially competent.\\n- Do not use typical AI tropes (e.g. 'I hope this email finds you well', 'As an AI language model', 'Please let me know if you need anything else').\\n- Directly address the topic mentioned in the thread.\\n- Sign off naturally as Gateway Global Support or Gateway Global Accounts (no placeholders like [Your Name]).\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Subject: \" + $json.cleanSubject + \"\\n\\nMessage: \" + $json.body\n    }\n  ]\n}"
+      },
+      "id": "omniroute-ai-generate",
+      "name": "OmniRoute AI Generation (LLM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.item;\nconst generatedText = item.json.choices?.[0]?.message?.content || \n  \"Thank you for reaching out. We have received your inquiry and our operations team is reviewing the details. We will provide an update shortly.\\n\\nGateway Global Support\";\n\nconst original = $node['Thread Sanitizer & Loop Guard'].json;\n\nreturn {\n  json: {\n    to: original.to,\n    from: original.from,\n    subject: original.subject,\n    replyBody: generatedText.trim(),\n    inReplyTo: original.inReplyTo,\n    references: original.references,\n    sentAt: new Date().toISOString()\n  }\n};"
+      },
+      "id": "format-reply-payload",
+      "name": "Format Reply Payload & RFC Headers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $json.from }}",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "text": "={{ $json.replyBody }}",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "customHeaders": "In-Reply-To: {{ $json.inReplyTo }}\nReferences: {{ $json.references }}"
+        }
+      },
+      "id": "send-reply-smtp",
+      "name": "Send Reply via SMTP (mx.gateways.global)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1140,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8020/rest/v1/audit_log",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoic3VwYWJhc2UiLCJpYXQiOjE3ODg5MDU0NzAsImV4cCI6MTk0NjU4NTQ3MH0.C2yOq1Qyqllri4HAVjzZvoe2-QD4dJnDFZ11TFJtUI0"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"ai_email_reply_sent\",\n  \"actor\": \"n8n_autonomous_agent\",\n  \"detail\": {\n    \"from\": $json.from,\n    \"to\": $json.to,\n    \"subject\": $json.subject,\n    \"in_reply_to\": $json.inReplyTo,\n    \"timestamp\": $json.sentAt\n  }\n}"
+      },
+      "id": "log-audit-supabase",
+      "name": "Log to Supabase audit_log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:8020/rest/v1/seed_accounts?active=eq.true&select=*",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoic3VwYWJhc2UiLCJpYXQiOjE3ODg5MDU0NzAsImV4cCI6MTk0NjU4NTQ3MH0.C2yOq1Qyqllri4HAVjzZvoe2-QD4dJnDFZ11TFJtUI0"
+            }
+          ]
+        }
+      },
+      "id": "fetch-seed-accounts",
+      "name": "Fetch Active External Seed Inboxes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        40,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const seedAccounts = $input.all().map(i => i.json);\n\n// Contextual business topics for natural dialogue\nconst topics = [\n  { subject: 'Updated Q3 Merchant Settlement Schedule', body: 'Please confirm the settlement processing cutoff window for this Friday\\'s disbursement cycle.' },\n  { subject: 'API Webhook Payload Verification for Transaction Routing', body: 'The secondary payment gateway endpoint has been configured. Can you verify sample event receipts?' },\n  { subject: 'Cross-Border Invoicing Clearance Notice', body: 'Cross-border merchant billing batches have been reconciled. Attached ledger summaries are ready for audit.' },\n  { subject: 'Billing Reconciliation Inquiry for Merchant ID #4819', body: 'We have processed the batch reconciliation for the recent settlement cycle. Please verify if credit adjustments are reflected.' },\n  { subject: 'Updated Interchange Fee Matrix & Routing Guide', body: 'The updated card scheme fee schedules have been synchronized. Please review the updated routing tiers at your earliest convenience.' }\n];\n\nconst sendingFleet = [\n  'hello@getgatewaysglobal.com',\n  'team@getgatewaysglobal.com',\n  'billing@getgatewaysglobal.com',\n  'payments@getgatewaysglobal.com',\n  'invoicing@getgatewaysglobal.net',\n  'team@getgatewaysglobal.net'\n];\n\nconst sender = sendingFleet[Math.floor(Math.random() * sendingFleet.length)];\nconst chosenTopic = topics[Math.floor(Math.random() * topics.length)];\n\n// Rotate to external seed if available, fallback to internal if pool empty\nlet recipient = 'team@getgatewaysglobal.net';\nlet isExternalSeed = false;\nlet seedInfo = null;\n\nif (seedAccounts && seedAccounts.length > 0) {\n  const chosenSeed = seedAccounts[Math.floor(Math.random() * seedAccounts.length)];\n  if (chosenSeed && chosenSeed.email) {\n    recipient = chosenSeed.email;\n    isExternalSeed = true;\n    seedInfo = {\n      id: chosenSeed.id,\n      provider: chosenSeed.provider,\n      imapHost: chosenSeed.imap_host\n    };\n  }\n}\n\nreturn [{\n  json: {\n    sender,\n    recipient,\n    isExternalSeed,\n    seedInfo,\n    subject: chosenTopic.subject,\n    body: chosenTopic.body,\n    generatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "warmup-dialogue-generator",
+      "name": "Warmup Dialogue Topic Generator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $json.sender }}",
+        "toEmail": "={{ $json.recipient }}",
+        "subject": "={{ $json.subject }}",
+        "text": "={{ $json.body }}",
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      },
+      "id": "send-warmup-inquiry",
+      "name": "Send Warmup Dialogue Inquiry",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        480,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8020/rest/v1/audit_log",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoic3VwYWJhc2UiLCJpYXQiOjE3ODg5MDU0NzAsImV4cCI6MTk0NjU4NTQ3MH0.C2yOq1Qyqllri4HAVjzZvoe2-QD4dJnDFZ11TFJtUI0"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"warmup_dialogue_inquiry_sent\",\n  \"actor\": \"n8n_warmup_loop\",\n  \"detail\": {\n    \"from\": $json.sender,\n    \"to\": $json.recipient,\n    \"is_external_seed\": $json.isExternalSeed,\n    \"seed_info\": $json.seedInfo,\n    \"subject\": $json.subject,\n    \"timestamp\": $json.generatedAt\n  }\n}"
+      },
+      "id": "log-warmup-send-audit",
+      "name": "Log Warmup Send to Supabase audit_log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        360
+      ]
+    }
+  ],
+  "connections": {
+    "Inbound Poll Schedule (10m)": {
+      "main": [
+        [
+          {
+            "node": "Active Mailbox Fleet Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Active Mailbox Fleet Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch Unread Emails (IMAP)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Unread Emails (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "Thread Sanitizer & Loop Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thread Sanitizer & Loop Guard": {
+      "main": [
+        [
+          {
+            "node": "OmniRoute AI Generation (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OmniRoute AI Generation (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Format Reply Payload & RFC Headers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Reply Payload & RFC Headers": {
+      "main": [
+        [
+          {
+            "node": "Send Reply via SMTP (mx.gateways.global)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reply via SMTP (mx.gateways.global)": {
+      "main": [
+        [
+          {
+            "node": "Log to Supabase audit_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Peer Warmup Loop Trigger (4h)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Active External Seed Inboxes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Active External Seed Inboxes": {
+      "main": [
+        [
+          {
+            "node": "Warmup Dialogue Topic Generator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warmup Dialogue Topic Generator": {
+      "main": [
+        [
+          {
+            "node": "Send Warmup Dialogue Inquiry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Warmup Dialogue Inquiry": {
+      "main": [
+        [
+          {
+            "node": "Log Warmup Send to Supabase audit_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

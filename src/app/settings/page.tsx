@@ -1,25 +1,31 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
-import { Globe, Server, Gauge, Bot, Settings as SettingsIcon } from 'lucide-react'
+import { Globe, Server, Gauge, Bot, Inbox, Settings as SettingsIcon } from 'lucide-react'
 import { DomainsDnsTab } from '@/components/settings/DomainsDnsTab'
 import { SmtpRelaysTab } from '@/components/settings/SmtpRelaysTab'
 import { WarmupThrottleTab } from '@/components/settings/WarmupThrottleTab'
+import { SeedInboxesTab } from '@/components/settings/SeedInboxesTab'
 import { AiOllamaTab } from '@/components/settings/AiOllamaTab'
 import { useCampaignStore } from '@/lib/campaign-store'
 
-type SettingsTab = 'domains' | 'relays' | 'warmup' | 'ai'
+type SettingsTab = 'domains' | 'relays' | 'warmup' | 'seeds' | 'ai'
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>('domains')
   const { mailboxes, totalWarmupCap, loadRealData } = useCampaignStore()
   const [domainCount, setDomainCount] = useState<number | null>(null)
+  const [seedCount, setSeedCount] = useState<number | null>(null)
 
   useEffect(() => {
     loadRealData().catch((err) => console.warn('[settings] load failed:', err))
     fetch('/api/domains?view=names', { cache: 'no-store' })
       .then((res) => res.json())
       .then((body) => body?.ok && setDomainCount(body.domains.length))
+      .catch(() => {})
+    fetch('/api/seeds', { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((body) => body?.ok && setSeedCount(body.seeds.length))
       .catch(() => {})
   }, [loadRealData])
 
@@ -46,6 +52,12 @@ export default function SettingsPage() {
       badge: mailboxes.length > 0 ? `${totalWarmupCap}/day` : undefined,
     },
     {
+      id: 'seeds',
+      label: 'Seed Inboxes',
+      icon: Inbox,
+      badge: seedCount === null ? undefined : `${seedCount} seed${seedCount === 1 ? '' : 's'}`,
+    },
+    {
       id: 'ai',
       label: 'AI Copilot',
       icon: Bot,
@@ -61,7 +73,7 @@ export default function SettingsPage() {
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Sending Infrastructure</h1>
           <p className="text-xs sm:text-sm text-slate-500">
-            Sending domains and their DNS, mailboxes, warmup limits, and the AI copilot.
+            Sending domains and their DNS, mailboxes, warmup limits, external seed inboxes, and the AI copilot.
           </p>
         </div>
       </div>
@@ -100,6 +112,7 @@ export default function SettingsPage() {
         {activeTab === 'domains' && <DomainsDnsTab />}
         {activeTab === 'relays' && <SmtpRelaysTab />}
         {activeTab === 'warmup' && <WarmupThrottleTab />}
+        {activeTab === 'seeds' && <SeedInboxesTab />}
         {activeTab === 'ai' && <AiOllamaTab />}
       </div>
     </div>

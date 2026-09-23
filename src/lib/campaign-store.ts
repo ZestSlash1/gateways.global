@@ -159,8 +159,16 @@ export interface CampaignStore {
   createGatewayMailbox: (
     prefix: string,
     displayName?: string,
-    sendingDomain?: string
-  ) => Promise<{ success: boolean; mailbox?: MailboxStatus; error?: string }>
+    domains?: string | string[]
+  ) => Promise<{
+    success: boolean
+    mailbox?: MailboxStatus
+    mailboxes?: MailboxStatus[]
+    count?: number
+    skipped?: Array<{ domain: string; email: string; reason: string }>
+    failed?: Array<{ domain: string; email: string; error: string }>
+    error?: string
+  }>
   /** Pauses or resumes a mailbox on the server; throws with the server's error. */
   setMailboxPaused: (email: string, paused: boolean) => Promise<void>
   /** Sets today's warmup cap on the server (clamped to the ramp's floor/target); returns the saved cap. */
@@ -495,40 +503,78 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }))
     },
 
-    createGatewayMailbox: async (prefix: string, displayName?: string, sendingDomain?: string) => {
+    createGatewayMailbox: async (prefix: string, displayName?: string, domains?: string | string[]) => {
       try {
-        const domain = sendingDomain || get().domain || 'gateways.global'
+        let domainPayload: { domain?: string; domains?: string[] } = {}
+        if (Array.isArray(domains)) {
+          domainPayload = { domains }
+        } else if (domains) {
+          domainPayload = { domain: domains }
+        } else {
+          domainPayload = { domain: get().domain || 'gateways.global' }
+        }
+
         const res = await fetch('/api/mailboxes/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prefix, displayName, domain }),
+          body: JSON.stringify({ prefix, displayName, ...domainPayload }),
         })
 
         const data = await res.json()
         if (!res.ok || !data.ok) {
-          return { success: false, error: data.error || 'Failed to create mailbox' }
+          return {
+            success: false,
+            error: data.error || 'Failed to create mailbox',
+            skipped: data.skipped,
+            failed: data.failed,
+          }
         }
 
-        const mb = data.mailbox
-        const newMailbox: MailboxStatus = {
+        const rawList: Array<{
+          id: string
+          email: string
+          domain?: string
+          provider?: string
+          warmup_stage?: string
+          daily_limit?: number
+          sent_today?: number
+          health_score?: number
+          status?: 'active' | 'warming' | 'paused'
+        }> = Array.isArray(data.mailboxes)
+          ? data.mailboxes
+          : data.mailbox
+            ? [data.mailbox]
+            : []
+
+        const createdList: MailboxStatus[] = rawList.map((mb) => ({
           id: mb.id,
           email: mb.email,
-          provider: mb.provider || 'Custom SMTP',
+          provider: (mb.provider as 'Custom SMTP' | 'Google Workspace' | 'Microsoft 365') || 'Custom SMTP',
           warmupStage: mb.warmup_stage || 'Day 1',
           dailyLimit: mb.daily_limit || 0,
           sentToday: mb.sent_today || 0,
           healthScore: mb.health_score || 100,
           status: mb.status || 'warming',
-        }
-
-        set((state) => ({
-          mailboxes: [newMailbox, ...state.mailboxes.filter((m) => m.email !== newMailbox.email)],
         }))
+
+        if (createdList.length > 0) {
+          const newEmails = new Set(createdList.map((m) => m.email))
+          set((state) => ({
+            mailboxes: [...createdList, ...state.mailboxes.filter((m) => !newEmails.has(m.email))],
+          }))
+        }
 
         // Reload warmup metrics in background
         get().loadRealData().catch((err) => console.warn('[store] loadRealData failed:', err))
 
-        return { success: true, mailbox: newMailbox }
+        return {
+          success: true,
+          mailbox: createdList[0],
+          mailboxes: createdList,
+          count: createdList.length,
+          skipped: data.skipped,
+          failed: data.failed,
+        }
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : 'Network error' }
       }

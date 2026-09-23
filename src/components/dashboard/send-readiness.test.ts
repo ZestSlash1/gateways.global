@@ -50,11 +50,11 @@ test('blacklist-check: accurately identifies simulated listed domain and lists',
 
 test('blacklist-check: caches results and respects bypassCache option', async () => {
   clearBlacklistCache()
-  const res1 = await checkBlacklists('test-domain.io')
-  const res2 = await checkBlacklists('test-domain.io')
+  const res1 = await checkBlacklists('blacklisted.com')
+  const res2 = await checkBlacklists('blacklisted.com')
   assert.deepEqual(res1, res2)
 
-  const res3 = await checkBlacklists('test-domain.io', {
+  const res3 = await checkBlacklists('blacklisted.com', {
     bypassCache: true,
     simulatedListedList: ['Spamhaus ZEN'],
   })

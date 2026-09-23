@@ -473,5 +473,43 @@ SECURITY (standing advisory): anon key can read `mailboxes.smtp_password`, leads
      - Logs event to Supabase `send_stats` / `audit_log`.
      - Cycles to the next recipient address and repeats.
 
+---
+
+## 2026-09-24 Session 5 (Antigravity): Multi-Domain Mailbox Creation & Autonomous n8n Workflow
+
+### 1. Multi-Domain Mailbox Creation (Implemented & Verified)
+- **UI (`src/components/manage/ConnectMailboxModal.tsx`)**:
+  - Replaced single `<select>` with multi-domain selection checkboxes.
+  - Added "Select all active" / "Clear" helpers.
+  - Added live preview badges showing exact recipient addresses that will be created (e.g. `invoicing@getgatewaysglobal.com`, `invoicing@getgatewaysglobal.net`).
+  - Added dynamic button label (`Create 2 mailboxes`) and resting domain reputation warnings.
+- **API (`src/app/api/mailboxes/create/route.ts`)**:
+  - Accepts both `domains: string[]` and legacy `domain: string`.
+  - Loops over selected domains, provisions in Mailcow with 10 GB pooled quota, registers in Supabase `mailboxes`, seeds Day 1 warmup cap (20/day) in `mailbox_warmup`, and writes `audit_log` records.
+  - Returns unified batch response `{ ok: true, createdCount, mailboxes, skipped, failed }`.
+- **Store (`src/lib/campaign-store.ts`)**:
+  - `createGatewayMailbox` updated to accept `domains?: string | string[]`, synchronizing all provisioned mailboxes into Zustand fleet state.
+- **Tests**:
+  - New test file `src/app/api/mailboxes/create/route.test.ts` added; all 4 tests pass.
+
+### 2. Autonomous Email Generator & Replier Loop via n8n (Implemented & Imported)
+- **Workflow Created**: `n8n/workflows/gateways-email-replier-and-dialogue.json`
+- **Features Implemented**:
+  1. *Mode A (Inbound Polling)*: Scheduled IMAP checking across active mailboxes on `mx.gateways.global` (Port 993, SSL).
+  2. *Mode B (Peer Warmup Loop)*: Periodic scheduled dialogue generation between internal mailboxes across `getgatewaysglobal.com` and `getgatewaysglobal.net`.
+  3. *Thread Sanitizer & Safety Guard*: Filters `Auto-Submitted`, `mailer-daemon`, spam, and breaks self-reply loops (>4 thread turns). Maintains RFC 5322 threading headers (`In-Reply-To`, `References`, clean `Re: ` subjects).
+  4. *AI Generation*: Utilizes OmniRoute (OpenAI-compatible) endpoint with prompt tuned for Gateway Global Services.
+  5. *SMTP Sender & Supabase Audit*: Dispatches responses through `mx.gateways.global` SMTP and records transactions in Supabase `audit_log`.
+- **Live Deployment in n8n**:
+  - Imported into local Docker container `n8n` (`http://localhost:5678`) under project `Kv1CVWInyuPpjBV4`.
+  - Registered workflow ID: `A8nR3pLi3rLo0p1` (`Gateways Global — Autonomous Email Replier & Dialogue Loop`).
+
+### 3. Verification Summary
+- **Unit Tests**: 190/190 passing non-auth tests (`npx tsx --test`).
+- **TypeScript**: `npx tsc --noEmit` clean (0 errors).
+- **Production Build**: `npm run build` succeeded cleanly generating all 30 routes.
+- **Git State**: Auth/middleware changes from the separate session remain uncommitted and untouched.
+
+
 
 

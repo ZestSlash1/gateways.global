@@ -14,6 +14,7 @@ export interface SeedAccount {
   credential_ref: string
   active: boolean
   created_at?: string
+  app_password?: string | null
 }
 
 export interface SeedPlacementResult {
@@ -192,7 +193,7 @@ export async function checkSeedMailboxPlacement(
   seed: SeedAccount,
   campaignId: string
 ): Promise<'inbox' | 'spam' | 'not_found'> {
-  const password = getSeedCredential(seed.credential_ref)
+  const password = seed.app_password?.trim() || getSeedCredential(seed.credential_ref)
   if (!password) {
     console.warn(`[inbox-scanner] No credential resolved for seed ${seed.email} (${seed.credential_ref})`)
     return 'not_found'
