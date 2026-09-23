@@ -412,3 +412,56 @@ Run in PowerShell:
 
 SECURITY (standing advisory): anon key can read `mailboxes.smtp_password`, leads, and suppression_list -> needs PostgreSQL RLS policies or column grants applied directly in Supabase.
 
+## 2026-09-24 Session 4: Mailbox Quota Fix & Autonomous Email Generator (n8n) Spec
+
+### 1. Mailbox Quota Exceeded Bug (Fixed Live)
+- **Error encountered**: `Mailcow error: mailbox_quota_left_exceeded 0` when attempting to create `invoicing@getgatewaysglobal.com`.
+- **Root cause**:
+  - `getgatewaysglobal.com` and `.net` were created with `max_num_mboxes_for_domain = 10` and `max_quota_for_domain = 51200 MB` (50 GB).
+  - Every mailbox created reserves `quotaMb: 10240` (10 GB allocated).
+  - 5 existing mailboxes (`hello@`, `team@`, `billing@`, `payments@`, `transactions@`) reserved 50 GB.
+  - Remaining domain quota was 0 MB. Creating a 6th mailbox failed with `mailbox_quota_left_exceeded 0`.
+- **Fix applied live on server**:
+  - Used Mailcow API `POST /api/v1/edit/domain` to update both `getgatewaysglobal.com` and `getgatewaysglobal.net`:
+    - `max_num_mboxes_for_domain`: 20 (up to 20 mailboxes per domain).
+    - `quota`: 204800 MB (200 GB domain quota pool, allowing 20 x 10 GB mailboxes).
+  - Updated `src/lib/server/mailcow.ts` `addMailcowSendingDomain` default to 20 mailboxes / 200 GB.
+  - Live state now: 15 mailboxes left per domain; quota block resolved.
+
+### 2. Multi-Domain Mailbox Creation (Handed off for implementation)
+- **User requirement**: When adding a mailbox prefix in the dashboard (e.g., `invoicing`), allow selecting multiple domains (or "all active sending domains") so `invoicing@getgatewaysglobal.com` and `invoicing@getgatewaysglobal.net` are created together.
+- **Specification**:
+  - UI (`src/components/manage/ConnectMailboxModal.tsx`): Replace single `<select>` with domain toggle checkboxes, "Select all active" helper, live recipient address badges, and dynamic button text (`Create 2 mailboxes`).
+  - API (`src/app/api/mailboxes/create/route.ts`): Accept `domains: string[]` or `domain: string`, loop over domains, provision in Mailcow, register in Supabase (`mailboxes`, `mailbox_warmup`, `audit_log`), and return aggregate status `{ ok: true, createdCount, mailboxes, skipped }`.
+  - Store (`src/lib/campaign-store.ts`): `createGatewayMailbox` accepts multiple domains and updates fleet state.
+
+### 3. Autonomous Email Generator & Replier Loop via n8n (Specification for New Session)
+- **Goal**: Autonomous email generation and response loop to:
+  1. Poll/receive emails from mailboxes across `getgatewaysglobal.com` and `getgatewaysglobal.net`.
+  2. Parse the email thread and generate context-aware, human-like replies using an LLM.
+  3. Send the reply via SMTP matching the receiving mailbox credentials.
+  4. Once replied, loop, regenerate, and repeat (handling continuous inbound engagement and/or simulated warmup dialogue).
+- **Environment & Infrastructure**:
+  - **n8n Instance**: Running locally on Docker at `http://localhost:5678` (`0.0.0.0:5678`, image `docker.n8n.io/n8nio/n8n:latest`, container name `n8n`).
+  - **Mail Server**: `mx.gateways.global` (Hetzner VPS `2.28.233.244`).
+    - IMAP: Port 993 (SSL/TLS).
+    - SMTP: Port 587 (STARTTLS) or Port 465 (SSL).
+    - Mailbox Passwords: Stored in Supabase `mailboxes.smtp_password`.
+  - **LLM Engine**:
+    - Ollama container / local LLM (or Gemini API / OpenAI API configured in n8n AI agent nodes).
+- **Workflow Architecture for n8n**:
+  1. **Trigger**:
+     - *Mode A (Inbound Lead Replier)*: n8n `Email Trigger (IMAP)` or scheduled polling every 5–15 minutes across active mailboxes.
+     - *Mode B (Peer Warmup Dialogue Loop)*: Scheduled cron trigger in n8n that pairs two mailboxes (e.g. `billing@getgatewaysglobal.com` <-> `invoicing@getgatewaysglobal.net`), generates a business thread topic, sends an initial message, and triggers a delayed response from the counterparty.
+  2. **Thread Processing**:
+     - Read `Subject`, `From`, `To`, `Message-ID`, `Body` (text/plain).
+     - Maintain RFC 5322 threading headers: `In-Reply-To: <Message-ID>`, `References: <Message-ID>`, `Subject: Re: <Original Subject>`.
+  3. **AI Generation Node**:
+     - System prompt: Context-aware persona representing Gateway Global Services.
+     - Output: Natural plaintext response without AI leakage or typical canned sales phrases.
+  4. **Send Node**:
+     - `Send Email` node via SMTP with authenticated sender matching recipient mailbox.
+  5. **State / Loop Control**:
+     - Log activity to Supabase `audit_log` or dedicated n8n state table to prevent infinite self-reply loops between bot addresses.
+
+
