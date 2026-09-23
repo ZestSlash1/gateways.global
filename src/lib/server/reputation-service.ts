@@ -233,16 +233,22 @@ export async function getMailboxReputation(mailboxId: string): Promise<MailboxRe
         if (mb.sending_ip_id) sendingIpId = mb.sending_ip_id
       }
 
-      // Query send history / counts from campaigns or blast_queue
-      const { data: bq } = await supabase
-        .from('blast_queue')
-        .select('status')
-        .eq('assigned_mailbox', email)
-
-      if (bq && bq.length > 0) {
-        totalSent = bq.filter((r) => r.status === 'sent' || r.status === 'failed').length
-        bounces = bq.filter((r) => r.status === 'failed').length
+      // Exact counts, not a row fetch: PostgREST caps selects at 1,000 rows,
+      // which silently undercounted any mailbox with a real send history.
+      // Bounces are 'bounced' (DSN found by bounce-scanner) or 'failed'
+      // (rejected at SMTP time); this previously counted only 'failed', which
+      // nothing writes for async bounces, so every mailbox showed 0%.
+      const countByStatus = async (statuses: string[]) => {
+        const { count } = await supabase!
+          .from('blast_queue')
+          .select('id', { count: 'exact', head: true })
+          .eq('assigned_mailbox', email)
+          .in('status', statuses)
+        return count ?? 0
       }
+      const [delivered, bounced] = await Promise.all([countByStatus(['sent']), countByStatus(['bounced', 'failed'])])
+      totalSent = delivered + bounced
+      bounces = bounced
     } catch {
       // ignore
     }
