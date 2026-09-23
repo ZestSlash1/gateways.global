@@ -21,7 +21,7 @@ const JOBS: BackgroundJob[] = [
     id: 'warmup-advance',
     name: 'Adaptive warmup ramp',
     description:
-      'Rolls each mailbox forward one ramp day, raises its daily cap when the previous day was clean, and cuts the cap by 50% on a bounce or complaint breach.',
+      'Rolls each mailbox forward one day: raises its cap ~20% after a clean day of sending, holds it after a day without sends, and halves it on a bounce or complaint breach.',
     schedule: 'Daily at 00:05 UTC',
     Icon: Flame,
     auditActions: ['warmup_advance', 'warmup_rollback'],
@@ -38,7 +38,7 @@ const JOBS: BackgroundJob[] = [
     id: 'process-bounces',
     name: 'Bounce scanner',
     description:
-      'Reads returned mail in each sending mailbox, and blocklists hard bounces so they are never mailed again.',
+      'Reads returned mail in each sending mailbox, suppresses hard bounces so they are never mailed again, and counts policy blocks against the campaign and mailbox.',
     schedule: 'Every 15 minutes',
     Icon: MailWarning,
   },
@@ -49,6 +49,14 @@ const JOBS: BackgroundJob[] = [
       'Picks up a running campaign whose dispatch stopped mid-send and continues sending its remaining queue.',
     schedule: 'Every 5 minutes',
     Icon: Send,
+  },
+  {
+    id: 'reputation-scan',
+    name: 'Blocklist scan',
+    description:
+      'Looks up the sending IP on Spamhaus ZEN, Barracuda and SpamCop, and each sending domain on Spamhaus DBL and SURBL. Logs an entry when anything is listed or a lookup fails.',
+    schedule: 'Daily at 06:15 UTC',
+    Icon: ShieldCheck,
   },
   {
     id: 'suppression-sync',

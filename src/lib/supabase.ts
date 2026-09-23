@@ -53,6 +53,8 @@ export async function fetchSendStats(domain: string): Promise<SendStat[]> {
 
 export interface MailboxRow {
   id: string
+  /** The mailbox's own sending domain (e.g. getgatewaysglobal.com). */
+  domain: string
   email: string
   provider: 'Google Workspace' | 'Microsoft 365' | 'Custom SMTP'
   warmup_stage: string
@@ -60,9 +62,17 @@ export interface MailboxRow {
   sent_today: number
   health_score: number
   status: 'active' | 'warming' | 'paused'
+  created_at?: string
 }
 
-export async function fetchMailboxes(domain: string): Promise<MailboxRow[]> {
+/**
+ * Every sending mailbox in the workspace. mailboxes.domain is the mailbox's
+ * own sending domain, while the `domain` passed around the rest of the app is
+ * the workspace key (gateways.global) -- filtering one by the other hid every
+ * mailbox on getgatewaysglobal.com/.net from the dashboard and the campaign
+ * wizard, which then had no sender to select.
+ */
+export async function fetchMailboxes(_workspaceDomain?: string): Promise<MailboxRow[]> {
   if (!supabase) {
     return []
   }
@@ -72,7 +82,6 @@ export async function fetchMailboxes(domain: string): Promise<MailboxRow[]> {
   const { data, error } = await supabase
     .from('mailboxes')
     .select('id, domain, email, provider, warmup_stage, daily_limit, sent_today, health_score, status, created_at')
-    .eq('domain', domain)
     .order('created_at', { ascending: true })
 
   if (error) {
@@ -166,6 +175,7 @@ export async function insertMailboxRow(
     return {
       data: {
         id: `mb-${Date.now()}`,
+        domain: mailbox.domain,
         email: mailbox.email,
         provider: mailbox.provider,
         warmup_stage: mailbox.warmup_stage,
@@ -628,25 +638,51 @@ export interface LeadRow {
   updated_at?: string
 }
 
+/**
+ * Every lead for the workspace. PostgREST returns at most 1,000 rows per
+ * request, so this pages through them -- a single select silently stopped at
+ * 1,000, which capped the Leads page, the dashboard's audience count and any
+ * campaign sent to "all active leads".
+ */
 export async function fetchLeads(domain: string): Promise<LeadRow[]> {
   if (!supabase) return []
 
+  const pageSize = 1000
+  const client = supabase
   try {
-    const { data, error } = await supabase
+    const { count, error: countError } = await client
       .from('leads')
-      .select('*')
+      .select('id', { count: 'exact', head: true })
       .eq('domain', domain)
-      .order('created_at', { ascending: false })
-
-    if (error) {
-      console.error('Error fetching leads from Supabase:', error)
+    if (countError) {
+      console.error('Error counting leads in Supabase:', countError)
       return []
     }
-
-    return (data || []) as LeadRow[]
+    const total = count ?? 0
+    const pages: LeadRow[][] = new Array(Math.ceil(total / pageSize))
+    const fetchPage = async (page: number) => {
+      const from = page * pageSize
+      const { data, error } = await client
+        .from('leads')
+        .select('*')
+        .eq('domain', domain)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, from + pageSize - 1)
+      // A partial list would look complete, so a failed page fails the whole load.
+      if (error) throw new Error(`Failed to load leads ${from}-${from + pageSize - 1}: ${error.message}`)
+      pages[page] = (data || []) as LeadRow[]
+    }
+    // A few pages at a time rather than one long sequential walk.
+    for (let start = 0; start < pages.length; start += 4) {
+      await Promise.all(
+        Array.from({ length: Math.min(4, pages.length - start) }, (_, i) => fetchPage(start + i))
+      )
+    }
+    return pages.flat()
   } catch (err) {
     console.error('Exception fetching leads from Supabase:', err)
-    return []
+    throw err
   }
 }
 
@@ -772,15 +808,17 @@ export async function fetchSuppressionList(domain: string): Promise<SuppressionI
       .eq('domain', domain)
       .order('created_at', { ascending: false })
 
+    // Never fall back to the mock list here: that reported fake suppression
+    // entries whenever the real query failed.
     if (error) {
       console.error('Error fetching suppression list from Supabase:', error)
-      return mockSuppressionList.filter((item) => item.domain === domain)
+      return []
     }
 
     return (data || []) as SuppressionItem[]
   } catch (err) {
     console.error('Exception fetching suppression list from Supabase:', err)
-    return mockSuppressionList.filter((item) => item.domain === domain)
+    return []
   }
 }
 

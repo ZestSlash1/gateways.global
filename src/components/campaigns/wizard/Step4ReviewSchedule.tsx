@@ -308,12 +308,13 @@ export function Step4ReviewSchedule({
               <span>Sender Mailbox Allocation</span>
             </h3>
             <p className="text-xs text-slate-500">
-              Select mailboxes for this campaign. All accounts have passed SPF/DKIM verification.
+              Recipients are split across the selected mailboxes; each sends up to its own warmup cap per day. Paused mailboxes can&apos;t send.
             </p>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-700">
-              {throttling.selectedMailboxes.length} of {mailboxes.length} active
+              {throttling.selectedMailboxes.length} selected ·{' '}
+              {throttling.selectedMailboxes.reduce((sum, email) => sum + (mailboxes.find((m) => m.email === email)?.dailyLimit || 0), 0)}/day today
             </span>
             <button
               type="button"
@@ -334,14 +335,23 @@ export function Step4ReviewSchedule({
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {mailboxes.map((mb) => {
+          {[...mailboxes]
+            .sort((a, b) => Number(a.status === 'paused') - Number(b.status === 'paused'))
+            .map((mb) => {
             const isSelected = throttling.selectedMailboxes.includes(mb.email)
+            const isPaused = mb.status === 'paused'
 
             return (
               <div
                 key={mb.id}
-                onClick={() => handleToggleMailbox(mb.email)}
-                className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
+                onClick={() => {
+                  // A paused mailbox's share of the queue would never send.
+                  if (!isPaused || isSelected) handleToggleMailbox(mb.email)
+                }}
+                title={isPaused ? 'Paused mailboxes do not send. Resume it under Settings → Mailboxes first.' : undefined}
+                className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between ${
+                  isPaused && !isSelected ? 'cursor-not-allowed' : 'cursor-pointer'
+                } ${
                   isSelected
                     ? 'bg-blue-50/40 border-[#3382F9] shadow-xs'
                     : 'bg-white border-slate-200 opacity-60 hover:opacity-90'
@@ -366,10 +376,14 @@ export function Step4ReviewSchedule({
                 </div>
 
                 <div className="text-right">
-                  <span className="text-xs font-extrabold text-[#6DC786]">
-                    {mb.healthScore}%
-                  </span>
-                  <div className="text-[10px] text-slate-400">Health</div>
+                  {isPaused ? (
+                    <span className="text-[10px] font-bold uppercase text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">Paused</span>
+                  ) : (
+                    <>
+                      <span className="text-xs font-extrabold text-[#6DC786]">{mb.dailyLimit}/day</span>
+                      <div className="text-[10px] text-slate-400">today&apos;s cap</div>
+                    </>
+                  )}
                 </div>
               </div>
             )

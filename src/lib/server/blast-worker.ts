@@ -83,7 +83,12 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
         .map((m) => m.toLowerCase().trim())
     )
   )
-  if (pool.length === 0) pool.push(process.env.SMTP_USER || `dispatch@${domain}`)
+  if (pool.length === 0) {
+    // Never fall back to SMTP_USER: that sent from a mailbox nobody chose.
+    console.error(`[blast-worker] Campaign ${campaignId} has no sending mailboxes; not sending.`)
+    await markCampaignStatus(campaignId, 'paused')
+    return
+  }
   const sendingMailbox = pool[0]
 
   let targetLeads: LeadRow[] = []
@@ -206,6 +211,16 @@ async function drainMailbox(input: {
   rows: { recipient_email: string; recipient_data: unknown }[]
 }): Promise<{ sent: number; failed: number; blocked: number }> {
   const { campaignId, throttling, mailbox, rows } = input
+  // A paused mailbox (e.g. a domain resting after a reputation hit) must not
+  // send, even for campaigns queued before it was paused. Its rows stay
+  // pending and can be moved to another mailbox via the mailbox pool.
+  if (supabase) {
+    const { data: mb } = await supabase.from('mailboxes').select('status').eq('email', mailbox).maybeSingle()
+    if (mb?.status === 'paused') {
+      console.warn(`[blast-worker] ${mailbox} is paused; leaving its ${rows.length} queued rows pending.`)
+      return { sent: 0, failed: 0, blocked: rows.length }
+    }
+  }
   const warmupCheck = await checkWarmupAllowed(mailbox, rows.length)
   const rowsToSend = rows.slice(0, warmupCheck.allowed)
   let sent = 0
@@ -242,6 +257,7 @@ async function drainMailbox(input: {
     else failed += 1
 
     await updateCampaignCounts(campaignId)
+    await refreshTodaySendStats(input.domain)
     await new Promise((resolve) => setTimeout(resolve, jitterDelayMs(throttling)))
   }
 
@@ -591,6 +607,52 @@ async function updateCampaignCounts(campaignId: string): Promise<void> {
       .eq('id', campaignId)
   } catch (err) {
     console.error('[blast-worker] Failed to update campaign counts:', err)
+  }
+}
+
+/**
+ * Recounts today's send_stats row from blast_queue. Nothing wrote send_stats
+ * before, so the dashboard's "Emails Sent" and performance chart never moved
+ * -- and since deleting a campaign deletes its queue rows, its history was
+ * lost. An exact recount (not an increment) stays correct with several
+ * mailboxes sending at once; runs are serialized so the day's row is only
+ * inserted once.
+ */
+let sendStatsChain: Promise<void> = Promise.resolve()
+function refreshTodaySendStats(domain: string): Promise<void> {
+  sendStatsChain = sendStatsChain.then(() => recountTodaySendStats(domain)).catch((err) => {
+    console.error('[blast-worker] Failed to refresh send_stats:', err)
+  })
+  return sendStatsChain
+}
+
+async function recountTodaySendStats(domain: string): Promise<void> {
+  if (!supabase) return
+  const dayStart = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`
+  const countSentToday = async (statuses: string[]) => {
+    const { count, error } = await supabase!
+      .from('blast_queue')
+      .select('id', { count: 'exact', head: true })
+      .in('status', statuses)
+      .gte('sent_at', dayStart)
+    if (error) throw error
+    return count ?? 0
+  }
+  const [delivered, bounced] = await Promise.all([countSentToday(['sent', 'opened', 'clicked']), countSentToday(['bounced'])])
+  const values = { sent_count: delivered + bounced, delivered_count: delivered, bounced_count: bounced }
+
+  const { data: existing, error } = await supabase
+    .from('send_stats')
+    .select('id')
+    .eq('domain', domain)
+    .gte('created_at', dayStart)
+    .order('created_at', { ascending: true })
+    .limit(1)
+  if (error) throw error
+  if (existing && existing.length > 0) {
+    await supabase.from('send_stats').update(values).eq('id', existing[0].id)
+  } else {
+    await supabase.from('send_stats').insert({ domain, ...values })
   }
 }
 

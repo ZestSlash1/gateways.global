@@ -33,6 +33,51 @@ auto-memory files (`project_conduit_mail_infra.md`,
   The working tree has **uncommitted auth/middleware/token-verify changes from a
   separate session** — not ours; don't commit or deploy them with other work.
 
+## 2026-09-23 afternoon: Settings/dashboard accuracy pass (deployed ~19:00 UTC; NOT committed)
+
+User report: Settings → Domains showed a fake `conduit-outbound.net`, "98%"
+reputation for the burned gateways.global, and none of the new domains.
+Everything below is in the working tree (uncommitted, excluding the other
+session's auth/middleware files). Deploy package + script:
+`<scratchpad of session 2daea3b6>/deploy-accurate/deploy-accurate-dashboard.sh`
+(user runs it; it verifies server files == c30a29f first -- they matched at
+~15:55 -- backs up, builds, restarts only on success, adds MAILCOW_API_KEY
+from mailcow.conf to .env.local if missing).
+
+- **Settings rebuilt on real data.** New `GET/POST /api/domains`
+  (`src/lib/server/sending-domains.ts`): domains = mailcow `get/domain/all` ∪
+  mailbox domains; per domain SPF actually evaluated against the sending IP,
+  DKIM compared with mailcow's real key (`get/dkim/<d>`), DMARC parsed (flags
+  placeholder rua), MX, `links.<d>` A record for LINK_DOMAINS, DBL/SURBL,
+  mailbox state, 7-day sends. POST adds a domain in mailcow (+DKIM, postmaster/abuse
+  aliases). Mailboxes/Warmup/AI tabs now show real state; `settings-store.ts` (all mock) deleted.
+- **`fetchMailboxes` filtered by `domain='gateways.global'`** → the 4 new
+  getgatewaysglobal mailboxes never reached the wizard/dashboard (wizard selected
+  0 senders; test sends fell back to dispatch@gateways.global). Now workspace-wide.
+- **`fetchLeads` hit the 1,000-row PostgREST cap** → Leads page, dashboard audience,
+  and "send to all active leads" stopped at 1,000. Now paged (6,219 leads).
+- **Nightly warmup advance reused stale `*_yesterday` when a mailbox didn't send** →
+  caps grew every night after one send; paused gateways.global mailboxes were
+  "rolled back" nightly from the same 1,200 bounces. Fixed (`finishedDayCounts`).
+- Paused mailboxes now never send (worker + launch API); no more silent
+  SMTP_USER fallback (mailer, blast route, worker); launch failures surface in the UI;
+  wizard pacing is actually used; Warmup-tab save no longer wipes campaigns'
+  `selectedMailboxes`; `/manage` pause/cap/test-SMTP are real (`/api/mailboxes/manage`);
+  mailbox creation picks a sending domain; `send_stats` daily rollup is now written.
+- Dashboard: fake "Inbound Phone Bridge", "100/100 Placement", hardcoded
+  "Verified (SPF/DKIM/DMARC/PTR)", 100% reputation removed/replaced with real data.
+- DMARC `rua` placeholder on both new domains: **fixed by the user 2026-09-23 ~19:10 UTC**
+  (verified on Porkbun's nameservers + 1.1.1.1/8.8.8.8). Dashboard showed
+  "SPF/DKIM/DMARC verified on 2 sending domains" after deploy.
+- Follow-up (pending user run): `<scratchpad 2daea3b6>/deploy-card/deploy-card-fix.sh` --
+  dashboard "yesterday" metrics and rollback alert were mixing the 4 paused
+  gateways.global mailboxes (Sep 22 Gmail block: 1,419 sent / 1,200 bounced, a
+  "50 -> 50, 2400%" rollback on dispatch@) into the sending pool's health. Now
+  scoped to non-paused mailboxes, resting numbers shown on their own line.
+- Not fixed: "Emails Sent" history before today is gone (15K campaign + its queue
+  rows were deleted); other session's `src/middleware.ts` imports Node `crypto`
+  in Edge middleware (Next warns "Ecmascript file had an error") -- don't deploy it as is.
+
 ## How sending works now (after 2026-09-22/23)
 
 - **Warmup** (`src/lib/warmup-guard.ts`): per mailbox, `WARMUP_START_CAP=20`,

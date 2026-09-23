@@ -179,7 +179,7 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
       } else if (status === 'paused') {
         resumeCampaign(id)
       } else if (status === 'draft') {
-        fireBlast(id)
+        fireBlast(id).catch((err) => window.alert(err instanceof Error ? err.message : String(err)))
       }
     }
 
@@ -279,7 +279,7 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
 
                   {status === 'draft' && (
                     <DropdownMenuItem
-                      onClick={() => fireBlast(id)}
+                      onClick={() => fireBlast(id).catch((err) => window.alert(err instanceof Error ? err.message : String(err)))}
                       className="cursor-pointer text-xs flex items-center gap-2 px-2.5 py-1.5 rounded-md text-indigo-600 hover:bg-indigo-50"
                     >
                       <Zap className="w-3.5 h-3.5" />
@@ -637,7 +637,7 @@ export const CampaignCard = React.forwardRef<HTMLDivElement, CampaignCardProps>(
                   <button
                     type="button"
                     onClick={() => {
-                      fireBlast(id)
+                      fireBlast(id).catch((err) => window.alert(err instanceof Error ? err.message : String(err)))
                       setIsDetailsOpen(false)
                     }}
                     className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer flex items-center gap-1.5"

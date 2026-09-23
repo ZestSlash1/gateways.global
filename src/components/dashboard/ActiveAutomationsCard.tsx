@@ -2,7 +2,7 @@
 
 import React from 'react'
 import Link from 'next/link'
-import { Flame, ShieldCheck, PhoneCall, ChevronRight } from 'lucide-react'
+import { Flame, ShieldCheck, MailWarning, ChevronRight } from 'lucide-react'
 import { useCampaignStore } from '@/lib/campaign-store'
 
 export function ActiveAutomationsCard() {
@@ -73,24 +73,20 @@ export function ActiveAutomationsCard() {
           </span>
         </div>
 
-        {/* 3. Inbound Telephone Bridge */}
+        {/* 3. Bounce scanner (replaces an "Inbound Phone Bridge" that doesn't exist) */}
         <div className="p-3 rounded-2xl bg-slate-50/80 border border-slate-100 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-[#EBF3FE] text-[#3382F9] flex items-center justify-center shrink-0 border border-[#3382F9]/20">
-              <PhoneCall className="w-4 h-4" />
+              <MailWarning className="w-4 h-4" />
             </div>
             <div>
-              <h4 className="font-bold text-xs text-slate-900">
-                Inbound Phone Bridge
-              </h4>
-              <p className="text-[10px] text-slate-500">
-                <span className="font-semibold text-[#3382F9]">DID Live</span> • Instant callback routing
-              </p>
+              <h4 className="font-bold text-xs text-slate-900">Bounce Scanner</h4>
+              <p className="text-[10px] text-slate-500">Reads returned mail in every mailbox, suppresses hard bounces</p>
             </div>
           </div>
 
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-            Listening
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+            Every 15 min
           </span>
         </div>
       </div>

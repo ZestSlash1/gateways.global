@@ -176,7 +176,7 @@ export function SubscribersTableView() {
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#E8F8EE] text-[#2E8B57] border border-[#6DC786]/20 shadow-xs">
             <CheckCircle2 className="w-3 h-3 text-[#2E8B57]" />
-            Verified Reach
+            Active
           </span>
         )
       case 'bounced':

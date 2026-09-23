@@ -32,6 +32,7 @@ export default function OverviewPage() {
     bouncesYesterday,
     complaintsYesterday,
     recentWarmupRollback,
+    restingYesterday,
     campaigns,
     firstRunPreviewMode,
   } = useCampaignStore()
@@ -72,7 +73,12 @@ export default function OverviewPage() {
         <aside className="w-full lg:w-[320px] shrink-0 space-y-5">
           <QuickActions onImportClick={() => setIsCsvModalOpen(true)} />
           <ActiveAutomationsCard />
-          <ReputationGauge score={stats.reputationScore} />
+          <ReputationGauge
+            sent={sentYesterday}
+            bounced={bouncesYesterday}
+            complaints={complaintsYesterday}
+            resting={restingYesterday}
+          />
           <IpReputationPanel />
         </aside>
 
@@ -105,6 +111,7 @@ export default function OverviewPage() {
               bouncesYesterday={bouncesYesterday}
               complaintsYesterday={complaintsYesterday}
               recentRollback={recentWarmupRollback}
+              restingYesterday={restingYesterday}
             />
             <ScheduleTimeline />
           </div>

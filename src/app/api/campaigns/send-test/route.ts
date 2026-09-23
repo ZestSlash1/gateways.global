@@ -6,6 +6,7 @@ import { sendMail, isSmtpConfigured } from '@/lib/server/mailer'
 import { buildListUnsubscribeHeaders, buildUnsubscribeUrl } from '@/lib/server/unsubscribe-link'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
 import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
+import { supabase } from '@/lib/supabase'
 
 export async function POST(request: NextRequest) {
   // 1. RBAC authentication guard (first statement)
@@ -34,7 +35,24 @@ export async function POST(request: NextRequest) {
   }
 
   const { to, domain, subject, bodyTemplate, from } = parsed.data
-  const sendingMailbox = from || process.env.SMTP_USER || `dispatch@${domain || 'gateways.global'}`
+  // With no mailbox selected, test from a mailbox that is actually sending,
+  // not SMTP_USER (dispatch@gateways.global, which is paused and resting).
+  let sendingMailbox = from?.trim().toLowerCase() || ''
+  if (!sendingMailbox && supabase) {
+    const { data } = await supabase
+      .from('mailboxes')
+      .select('email')
+      .neq('status', 'paused')
+      .order('created_at', { ascending: false })
+      .limit(1)
+    sendingMailbox = data?.[0]?.email || ''
+  }
+  if (!sendingMailbox) {
+    return NextResponse.json(
+      { success: false, error: 'No sending mailbox is active. Resume or add a mailbox first.' },
+      { status: 400 }
+    )
+  }
 
   // Enforce warmup quota before sending
   const warmupCheck = await checkWarmupAllowed(sendingMailbox, 1)

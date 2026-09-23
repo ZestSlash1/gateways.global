@@ -22,7 +22,7 @@ export function getPublicBaseUrl(sendingMailbox?: string): string {
  * links to its own domain instead of mail.gateways.global, so a sending
  * domain's reputation isn't tied to another domain's through its links.
  */
-function getLinkDomains(): string[] {
+export function getLinkDomains(): string[] {
   return (process.env.LINK_DOMAINS || '')
     .split(',')
     .map((d) => d.trim().toLowerCase())

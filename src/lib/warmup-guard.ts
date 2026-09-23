@@ -583,6 +583,42 @@ export async function recordBounceOrComplaint(
 }
 
 /**
+ * The finished day's counters for the nightly advance.
+ *
+ * Normally the *_today counters hold the day that just ended -- all zero if
+ * the mailbox didn't send. If the row was already rolled today (the read
+ * path does that on the first send check of a new day), the finished day is
+ * in *_yesterday and the *_today counters belong to today.
+ *
+ * This used to fall back to the previous *_yesterday values whenever a
+ * mailbox sent nothing, so one clean day kept raising the cap every night
+ * without further sending, and one bad day (e.g. a paused, resting mailbox)
+ * cut the cap again every night.
+ */
+export function finishedDayCounts(
+  row: Pick<
+    MailboxWarmupRecord,
+    'sent_today' | 'bounces_today' | 'complaints_today' | 'sent_yesterday' | 'bounces_yesterday' | 'complaints_yesterday' | 'last_sent_date'
+  >,
+  todayIso: string
+): { sent: number; bounces: number; complaints: number; alreadyRolled: boolean } {
+  if (row.last_sent_date === todayIso) {
+    return {
+      sent: row.sent_yesterday ?? 0,
+      bounces: row.bounces_yesterday ?? 0,
+      complaints: row.complaints_yesterday ?? 0,
+      alreadyRolled: true,
+    }
+  }
+  return {
+    sent: row.sent_today ?? 0,
+    bounces: row.bounces_today ?? 0,
+    complaints: row.complaints_today ?? 0,
+    alreadyRolled: false,
+  }
+}
+
+/**
  * Runs the B.1a adaptive ramp algorithm for all mailboxes (or a specific mailbox).
  * Called once per day right after rollover (by systemd timer conduit-warmup-advance.timer).
  * - Rolls today's metrics to yesterday if not rolled yet
@@ -609,16 +645,10 @@ export async function advanceDailyWarmup(
         for (const rawRow of data) {
           const row = rawRow as MailboxWarmupRecord
 
-          // Roll current day to yesterday if not rolled
-          let sentYesterday = row.sent_yesterday ?? 0
-          let bouncesYesterday = row.bounces_yesterday ?? 0
-          let complaintsYesterday = row.complaints_yesterday ?? 0
-
-          if (row.sent_today > 0 || row.bounces_today > 0 || row.complaints_today > 0) {
-            sentYesterday = row.sent_today
-            bouncesYesterday = row.bounces_today
-            complaintsYesterday = row.complaints_today
-          }
+          const finished = finishedDayCounts(row, todayIso)
+          const sentYesterday = finished.sent
+          const bouncesYesterday = finished.bounces
+          const complaintsYesterday = finished.complaints
 
           const rampResult = calculateAdaptiveRamp({
             daily_cap: row.daily_cap ?? WARMUP_START_CAP,
@@ -646,9 +676,8 @@ export async function advanceDailyWarmup(
               sent_yesterday: sentYesterday,
               bounces_yesterday: bouncesYesterday,
               complaints_yesterday: complaintsYesterday,
-              sent_today: 0,
-              bounces_today: 0,
-              complaints_today: 0,
+              // Already rolled today: the *_today counters are today's sends, keep them.
+              ...(finished.alreadyRolled ? {} : { sent_today: 0, bounces_today: 0, complaints_today: 0 }),
               last_sent_date: todayIso,
               updated_at: new Date().toISOString(),
             })
@@ -703,15 +732,10 @@ export async function advanceDailyWarmup(
     : Array.from(fallbackStore.values())
 
   for (const record of recordsToProcess) {
-    let sentYesterday = record.sent_yesterday
-    let bouncesYesterday = record.bounces_yesterday
-    let complaintsYesterday = record.complaints_yesterday
-
-    if (record.sent_today > 0 || record.bounces_today > 0 || record.complaints_today > 0) {
-      sentYesterday = record.sent_today
-      bouncesYesterday = record.bounces_today
-      complaintsYesterday = record.complaints_today
-    }
+    const finished = finishedDayCounts(record, todayIso)
+    const sentYesterday = finished.sent
+    const bouncesYesterday = finished.bounces
+    const complaintsYesterday = finished.complaints
 
     const rampResult = calculateAdaptiveRamp({
       daily_cap: record.daily_cap,
@@ -736,9 +760,11 @@ export async function advanceDailyWarmup(
     record.sent_yesterday = sentYesterday
     record.bounces_yesterday = bouncesYesterday
     record.complaints_yesterday = complaintsYesterday
-    record.sent_today = 0
-    record.bounces_today = 0
-    record.complaints_today = 0
+    if (!finished.alreadyRolled) {
+      record.sent_today = 0
+      record.bounces_today = 0
+      record.complaints_today = 0
+    }
     record.last_sent_date = todayIso
     record.updated_at = new Date().toISOString()
 

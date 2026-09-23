@@ -38,6 +38,7 @@ interface MailboxReputationData {
   score: number
   status: 'Good' | 'Needs Attention' | 'Listed'
   totalSent: number
+  paused?: boolean
 }
 
 interface ReputationApiResponse {
@@ -247,15 +248,17 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                     className={
                       mb.bounceRate > 2.0 ? 'text-rose-600 font-bold' : 'text-slate-600'
                     }
-                    title="Bounce Rate"
+                    title={`${mb.totalSent} recorded sends`}
                   >
-                    B: {mb.bounceRate.toFixed(1)}%
+                    {mb.totalSent > 0 ? `B: ${mb.bounceRate.toFixed(1)}%` : 'no sends'}
                   </span>
                   <span className="text-slate-300">•</span>
                   <span
-                    className="px-1.5 py-0.2 rounded font-bold text-[9px] uppercase bg-slate-200/70 text-slate-700"
+                    className={`px-1.5 py-0.2 rounded font-bold text-[9px] uppercase ${
+                      mb.paused ? 'bg-slate-100 text-slate-500' : 'bg-slate-200/70 text-slate-700'
+                    }`}
                   >
-                    {mb.status}
+                    {mb.paused ? 'Paused' : mb.status}
                   </span>
                 </div>
               </div>

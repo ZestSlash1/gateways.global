@@ -13,7 +13,7 @@ import {
 } from '@/lib/listmonk'
 import { isSmtpConfigured } from '@/lib/server/mailer'
 import { dispatchBlastDirect } from '@/lib/server/blast-worker'
-import { updateCampaignStatus, updateCampaignRecord, deleteCampaignRecord, fetchLeads } from '@/lib/supabase'
+import { supabase, updateCampaignStatus, updateCampaignRecord, deleteCampaignRecord, fetchLeads } from '@/lib/supabase'
 import { checkWarmupAllowed } from '@/lib/warmup-guard'
 
 export async function POST(req: NextRequest) {
@@ -72,7 +72,15 @@ export async function POST(req: NextRequest) {
       if (subject) updates.subject = subject
       if (bodyTemplate || body) updates.body_template = bodyTemplate || body
       if (explicitStatus) updates.status = explicitStatus
-      if (throttling) updates.throttling = throttling
+      if (throttling) {
+        // Merge: campaigns.throttling also holds selectedMailboxes and
+        // trackOpens, which the resume worker reads. Replacing the object
+        // with just the pacing fields emptied the campaign's mailbox pool.
+        const { data: existing } = supabase
+          ? await supabase.from('campaigns').select('throttling').eq('id', id).maybeSingle()
+          : { data: null }
+        updates.throttling = { ...((existing?.throttling as Record<string, unknown>) || {}), ...throttling }
+      }
       await updateCampaignRecord(id, updates)
       return NextResponse.json({ ok: true, campaignId: id, status: 'modified' })
     }
@@ -95,7 +103,23 @@ export async function POST(req: NextRequest) {
     const pool = Array.from(
       new Set([...(fromMailboxes || []), from_email].filter((m): m is string => Boolean(m)).map((m) => m.toLowerCase()))
     )
-    if (pool.length === 0) pool.push(process.env.SMTP_USER || `dispatch@${domain}`)
+    if (pool.length === 0) {
+      // Used to fall back to SMTP_USER (dispatch@gateways.global), silently
+      // sending the campaign from a mailbox nobody selected.
+      return NextResponse.json({ ok: false, error: 'Select at least one sending mailbox.' }, { status: 400 })
+    }
+    // Paused mailboxes never send; queueing rows on them would strand those recipients.
+    if (supabase) {
+      const { data: pausedRows } = await supabase.from('mailboxes').select('email').in('email', pool).eq('status', 'paused')
+      const paused = new Set((pausedRows || []).map((r: { email: string }) => r.email.toLowerCase()))
+      for (let i = pool.length - 1; i >= 0; i--) if (paused.has(pool[i])) pool.splice(i, 1)
+      if (pool.length === 0) {
+        return NextResponse.json(
+          { ok: false, error: 'Every selected mailbox is paused. Resume one or pick an active mailbox.' },
+          { status: 400 }
+        )
+      }
+    }
 
     // Normalize any provided recipients/leads
     const explicitRecipients: Array<{
@@ -159,10 +183,12 @@ export async function POST(req: NextRequest) {
       domain,
       subject: subject || `Dispatch Notification - ${domain}`,
       bodyTemplate: bodyTemplate || body || '',
+      // The wizard's pacing (it used to be ignored here in favour of fixed
+      // 20-45s, while the resume job used the campaign's own settings).
       throttling: {
-        minDelaySeconds: 20,
-        maxDelaySeconds: 45,
-        maxPerHour: 180,
+        minDelaySeconds: Number(throttling?.minDelaySeconds) || 20,
+        maxDelaySeconds: Number(throttling?.maxDelaySeconds) || 45,
+        maxPerHour: Number(throttling?.maxPerHour) || 180,
         trackOpens: trackOpens ?? false,
       },
       leadCount: requestedCount,

@@ -188,7 +188,9 @@ export default function NewCampaignPage() {
   useEffect(() => {
     if (mailboxes.length === 0) return
     setThrottling((prev) => {
-      const validEmails = new Set(mailboxes.map((m) => m.email))
+      // Paused mailboxes don't send, so a saved draft that still selects
+      // one (e.g. the resting gateways.global set) must drop it.
+      const validEmails = new Set(mailboxes.filter((m) => m.status !== 'paused').map((m) => m.email))
       const stillValid = prev.selectedMailboxes.filter((email) => validEmails.has(email))
 
       if (stillValid.length > 0) {

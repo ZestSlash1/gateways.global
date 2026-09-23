@@ -302,9 +302,14 @@ export const useLeadsStore = create<LeadsState>((set, get) => ({
     // local dev still looks populated.
     if (!isSupabaseConfigured) return
 
-    const rows = await fetchLeads(LEADS_DOMAIN)
-    // Sync even when empty — a real "no leads yet" beats stale mock leads.
-    set({ leads: rows.map(rowToLead) })
+    try {
+      const rows = await fetchLeads(LEADS_DOMAIN)
+      // Sync even when empty — a real "no leads yet" beats stale mock leads.
+      set({ leads: rows.map(rowToLead) })
+    } catch (err) {
+      // Keep what's shown rather than replacing it with a partial list.
+      console.error('[leads] Failed to load all leads:', err)
+    }
   },
 }))
 

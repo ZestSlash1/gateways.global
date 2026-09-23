@@ -38,6 +38,8 @@ export interface MailboxReputationResult {
   ipListings: BlacklistListing[]
   score: number // 0 to 100
   status: 'Good' | 'Needs Attention' | 'Listed'
+  /** Paused (resting) mailboxes don't send; their old score isn't current. */
+  paused?: boolean
   lastCheckedAt?: string
 }
 
@@ -216,6 +218,7 @@ export async function getLatestIpReputation(ipId: string): Promise<IpReputationC
 export async function getMailboxReputation(mailboxId: string): Promise<MailboxReputationResult> {
   let email = mailboxId
   let sendingIpId: string | null = null
+  let paused = false
   let totalSent = 0
   let bounces = 0
   let complaints = 0
@@ -224,12 +227,13 @@ export async function getMailboxReputation(mailboxId: string): Promise<MailboxRe
     try {
       const { data: mb } = await supabase
         .from('mailboxes')
-        .select('id, email, provider, sent_today, sending_ip_id')
+        .select('id, email, provider, sent_today, sending_ip_id, status')
         .eq('id', mailboxId)
         .single()
 
       if (mb) {
         email = mb.email
+        paused = mb.status === 'paused'
         if (mb.sending_ip_id) sendingIpId = mb.sending_ip_id
       }
 
@@ -282,6 +286,7 @@ export async function getMailboxReputation(mailboxId: string): Promise<MailboxRe
     ipListings: ipCheck.listings,
     score,
     status: getReputationStatus(score, ipCheck.listed),
+    paused,
     lastCheckedAt: ipCheck.checkedAt,
   }
 }

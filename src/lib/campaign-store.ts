@@ -26,10 +26,14 @@ export interface MailboxStatus {
   email: string
   provider: 'Google Workspace' | 'Microsoft 365' | 'Custom SMTP'
   warmupStage: string
+  /** Today's warmup cap (mailbox_warmup.daily_cap when available). */
   dailyLimit: number
   sentToday: number
   healthScore: number
   status: 'active' | 'warming' | 'paused'
+  rampDay?: number | null
+  /** The cap the warmup ramp grows toward. */
+  targetCap?: number | null
 }
 
 export interface Campaign {
@@ -107,12 +111,21 @@ export interface CampaignStore {
   sentYesterday: number
   bounceRateYesterday: number
   complaintRateYesterday: number
+  /**
+   * Yesterday's numbers for paused (resting) mailboxes, kept apart from the
+   * sending pool's so a rested domain's bad day isn't shown as the health of
+   * the mailboxes that are actually sending.
+   */
+  restingYesterday: { sent: number; bounces: number; domains: string[] }
   recentWarmupRollback?: {
     occurred: boolean
+    mailbox?: string
     date?: string
     reason?: string
     oldCap?: number
     newCap?: number
+    sentYesterday?: number
+    bouncesYesterday?: number
   }
 
   // Campaign & UI State
@@ -149,11 +162,13 @@ export interface CampaignStore {
   }) => Promise<void>
   createGatewayMailbox: (
     prefix: string,
-    displayName?: string
+    displayName?: string,
+    sendingDomain?: string
   ) => Promise<{ success: boolean; mailbox?: MailboxStatus; error?: string }>
-  updateMailboxStatus: (id: string, status: 'active' | 'warming' | 'paused') => void
-  updateMailboxDailyLimit: (id: string, dailyLimit: number) => void
-  removeMailbox: (id: string) => void
+  /** Pauses or resumes a mailbox on the server; throws with the server's error. */
+  setMailboxPaused: (email: string, paused: boolean) => Promise<void>
+  /** Sets today's warmup cap on the server (clamped to the ramp's floor/target); returns the saved cap. */
+  setMailboxDailyCap: (email: string, dailyCap: number) => Promise<number>
 
   // First-Run Onboarding Checklist & Preview State
   testEmailSent: boolean
@@ -233,14 +248,15 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     sendStatsRows: [],
     dataSource: 'mock',
     mailboxWarmup: [],
-    totalWarmupCap: 500,
+    totalWarmupCap: 0,
     warmupSentToday: 0,
-    warmupRemainingToday: 500,
+    warmupRemainingToday: 0,
     bouncesYesterday: 0,
     complaintsYesterday: 0,
     sentYesterday: 0,
     bounceRateYesterday: 0,
     complaintRateYesterday: 0,
+    restingYesterday: { sent: 0, bounces: 0, domains: [] },
     recentWarmupRollback: {
       occurred: false,
     },
@@ -584,6 +600,10 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     },
 
     fireBlast: async (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => {
+      if (typeof window === 'undefined') return
+      const campaign = get().campaigns.find((c) => c.id === campaignId)
+      const previousStatus = campaign?.status
+
       set((state) => ({
         campaigns: state.campaigns.map((c) =>
           c.id === campaignId ? { ...c, status: 'running' } : c
@@ -591,28 +611,42 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         activeCampaignId: campaignId,
       }))
 
-      if (typeof window !== 'undefined') {
-        const campaign = get().campaigns.find((c) => c.id === campaignId)
-        try {
-          await fetch('/api/campaigns/blast', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              campaignId,
-              action: 'start',
-              domain: get().domain,
-              subject: campaign?.subject,
-              bodyTemplate: campaign?.bodyTemplate,
-              from_email: campaign?.throttling?.selectedMailboxes?.[0],
-              fromMailboxes: campaign?.throttling?.selectedMailboxes,
-              trackOpens: campaign?.throttling?.trackOpens ?? false,
-              leads: options?.leads,
-              recipients: options?.recipients,
-            }),
-          })
-        } catch {
-          // Graceful fallback
+      // A failed launch used to be swallowed, leaving the campaign shown as
+      // running while nothing was sent.
+      let error: string | null = null
+      try {
+        const res = await fetch('/api/campaigns/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            campaignId,
+            action: 'start',
+            domain: get().domain,
+            subject: campaign?.subject,
+            bodyTemplate: campaign?.bodyTemplate,
+            from_email: campaign?.throttling?.selectedMailboxes?.[0],
+            fromMailboxes: campaign?.throttling?.selectedMailboxes,
+            trackOpens: campaign?.throttling?.trackOpens ?? false,
+            throttling: campaign?.throttling,
+            leads: options?.leads,
+            recipients: options?.recipients,
+          }),
+        })
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok || body?.ok === false) {
+          error = body?.error || `Launch failed (HTTP ${res.status})`
         }
+      } catch (err) {
+        error = err instanceof Error ? err.message : 'Network error while launching'
+      }
+
+      if (error) {
+        set((state) => ({
+          campaigns: state.campaigns.map((c) =>
+            c.id === campaignId ? { ...c, status: previousStatus || 'draft' } : c
+          ),
+        }))
+        throw new Error(error)
       }
     },
 
@@ -660,9 +694,9 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }))
     },
 
-    createGatewayMailbox: async (prefix: string, displayName?: string) => {
+    createGatewayMailbox: async (prefix: string, displayName?: string, sendingDomain?: string) => {
       try {
-        const domain = get().domain || 'gateways.global'
+        const domain = sendingDomain || get().domain || 'gateways.global'
         const res = await fetch('/api/mailboxes/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -679,8 +713,8 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           id: mb.id,
           email: mb.email,
           provider: mb.provider || 'Custom SMTP',
-          warmupStage: mb.warmup_stage || 'Day 2',
-          dailyLimit: mb.daily_limit || 250,
+          warmupStage: mb.warmup_stage || 'Day 1',
+          dailyLimit: mb.daily_limit || 0,
           sentToday: mb.sent_today || 0,
           healthScore: mb.health_score || 100,
           status: mb.status || 'warming',
@@ -699,26 +733,30 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }
     },
 
-    updateMailboxStatus: (id: string, status: 'active' | 'warming' | 'paused') => {
+    setMailboxPaused: async (email: string, paused: boolean) => {
+      const res = await fetch('/api/mailboxes/manage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, action: paused ? 'pause' : 'resume' }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok || !body.ok) throw new Error(body.error || `Request failed (HTTP ${res.status})`)
       set((state) => ({
-        mailboxes: state.mailboxes.map((mb) =>
-          mb.id === id ? { ...mb, status } : mb
-        ),
+        mailboxes: state.mailboxes.map((mb) => (mb.email === email ? { ...mb, status: body.status } : mb)),
       }))
+      await get().loadRealData()
     },
 
-    updateMailboxDailyLimit: (id: string, dailyLimit: number) => {
-      set((state) => ({
-        mailboxes: state.mailboxes.map((mb) =>
-          mb.id === id ? { ...mb, dailyLimit } : mb
-        ),
-      }))
-    },
-
-    removeMailbox: (id: string) => {
-      set((state) => ({
-        mailboxes: state.mailboxes.filter((mb) => mb.id !== id),
-      }))
+    setMailboxDailyCap: async (email: string, dailyCap: number) => {
+      const res = await fetch('/api/mailboxes/manage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, action: 'set_cap', dailyCap }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok || !body.ok) throw new Error(body.error || `Request failed (HTTP ${res.status})`)
+      await get().loadRealData()
+      return body.dailyCap as number
     },
 
     loadRealData: async () => {
@@ -735,35 +773,72 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         fetchCampaigns(domain),
       ])
 
-      const activeRampDay = warmupRows.length > 0
-        ? Math.max(...warmupRows.map((w) => w.ramp_day))
-        : get().rampDay || 2
+      // Only mailboxes that can send count toward today's capacity: paused
+      // (resting) mailboxes have warmup rows too. sent_today is only rolled
+      // over on the next send, so a row last used on an earlier day has sent
+      // nothing today.
+      const sendingEmails = new Set(
+        mailboxRows.filter((m) => m.status !== 'paused').map((m) => m.email.toLowerCase())
+      )
+      const todayIso = new Date().toISOString().slice(0, 10)
+      const sendingWarmup = warmupRows.filter((w) => sendingEmails.has(w.mailbox.toLowerCase()))
+      const sentTodayOf = (w: (typeof warmupRows)[number]) =>
+        w.last_sent_date === todayIso ? w.sent_today || 0 : 0
 
-      const totalWarmupCap = warmupRows.length > 0
-        ? warmupRows.reduce((sum, w) => sum + (w.daily_cap || 0), 0)
-        : 500
-
-      const warmupSentToday = warmupRows.length > 0
-        ? warmupRows.reduce((sum, w) => sum + (w.sent_today || 0), 0)
+      const activeRampDay = sendingWarmup.length > 0
+        ? Math.max(...sendingWarmup.map((w) => w.ramp_day))
         : 0
+
+      const totalWarmupCap = sendingWarmup.reduce((sum, w) => sum + (w.daily_cap || 0), 0)
+
+      const warmupSentToday = sendingWarmup.reduce((sum, w) => sum + sentTodayOf(w), 0)
 
       const warmupRemainingToday = Math.max(0, totalWarmupCap - warmupSentToday)
 
-      const bouncesYesterday = warmupRows.reduce((sum, w) => sum + (w.bounces_yesterday || 0), 0)
-      const complaintsYesterday = warmupRows.reduce((sum, w) => sum + (w.complaints_yesterday || 0), 0)
-      const sentYesterday = warmupRows.reduce((sum, w) => sum + (w.sent_yesterday || 0), 0)
+      // A row's *_yesterday values are only yesterday's if the row was rolled
+      // over today; before the nightly job runs, yesterday is still in
+      // *_today. Anything older is not "yesterday".
+      const yesterdayIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10)
+      const yesterdayOf = (w: (typeof warmupRows)[number]) =>
+        w.last_sent_date === todayIso
+          ? { sent: w.sent_yesterday || 0, bounces: w.bounces_yesterday || 0, complaints: w.complaints_yesterday || 0 }
+          : w.last_sent_date === yesterdayIso
+            ? { sent: w.sent_today || 0, bounces: w.bounces_today || 0, complaints: w.complaints_today || 0 }
+            : { sent: 0, bounces: 0, complaints: 0 }
+      // "Yesterday" is the sending pool's; paused mailboxes are reported
+      // separately (restingYesterday). Mixing them showed gateways.global's
+      // Gmail-block day as the health of the new, still-unused mailboxes.
+      const restingWarmup = warmupRows.filter((w) => !sendingEmails.has(w.mailbox.toLowerCase()))
+      const bouncesYesterday = sendingWarmup.reduce((sum, w) => sum + yesterdayOf(w).bounces, 0)
+      const complaintsYesterday = sendingWarmup.reduce((sum, w) => sum + yesterdayOf(w).complaints, 0)
+      const sentYesterday = sendingWarmup.reduce((sum, w) => sum + yesterdayOf(w).sent, 0)
       const bounceRateYesterday = sentYesterday > 0 ? (bouncesYesterday / sentYesterday) * 100 : 0
       const complaintRateYesterday = sentYesterday > 0 ? (complaintsYesterday / sentYesterday) * 100 : 0
+      const restingYesterday = {
+        sent: restingWarmup.reduce((sum, w) => sum + yesterdayOf(w).sent, 0),
+        bounces: restingWarmup.reduce((sum, w) => sum + yesterdayOf(w).bounces, 0),
+        domains: Array.from(new Set(restingWarmup.map((w) => w.mailbox.split('@')[1]).filter(Boolean))).sort(),
+      }
 
-      // Identify if a warmup rollback happened recently
-      const rollbackLog = auditLogs.find((l) => l.action === 'warmup_rollback')
+      // A cap cut in the last 48h on a mailbox that is still sending. (Cuts on
+      // paused mailboxes don't affect what goes out.)
+      const rollbackLog = auditLogs.find((l) => {
+        if (l.action !== 'warmup_rollback' || !l.created_at) return false
+        if (Date.now() - new Date(l.created_at).getTime() >= 48 * 3600 * 1000) return false
+        const mailbox = String((l.detail as Record<string, unknown>)?.mailbox || '').toLowerCase()
+        return !mailbox || sendingEmails.has(mailbox)
+      })
+      const rollbackDetail = (rollbackLog?.detail || {}) as Record<string, unknown>
       const recentWarmupRollback = rollbackLog
         ? {
             occurred: true,
+            mailbox: rollbackDetail.mailbox as string | undefined,
             date: rollbackLog.created_at,
-            reason: (rollbackLog.detail as Record<string, unknown>)?.reason as string || 'Threshold breach',
-            oldCap: (rollbackLog.detail as Record<string, unknown>)?.old_cap as number,
-            newCap: (rollbackLog.detail as Record<string, unknown>)?.new_cap as number,
+            reason: (rollbackDetail.reason as string) || 'Threshold breach',
+            oldCap: rollbackDetail.old_cap as number,
+            newCap: rollbackDetail.new_cap as number,
+            sentYesterday: rollbackDetail.sent_yesterday as number,
+            bouncesYesterday: rollbackDetail.bounces_yesterday as number,
           }
         : { occurred: false }
 
@@ -837,6 +912,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         sentYesterday,
         bounceRateYesterday,
         complaintRateYesterday,
+        restingYesterday,
         recentWarmupRollback,
         sendStatsRows: rows,
         dataSource: 'supabase',
@@ -852,16 +928,23 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           deliverabilityScore: Math.round(deliveredRate),
           reputationScore,
         },
-        mailboxes: mailboxRows.map((m) => ({
-          id: m.id,
-          email: m.email,
-          provider: m.provider,
-          warmupStage: m.warmup_stage,
-          dailyLimit: m.daily_limit,
-          sentToday: m.sent_today,
-          healthScore: m.health_score,
-          status: m.status,
-        })),
+        // mailbox_warmup is what the sender enforces; the mailboxes row's
+        // daily_limit/sent_today are only set at creation and go stale.
+        mailboxes: mailboxRows.map((m) => {
+          const w = warmupRows.find((row) => row.mailbox.toLowerCase() === m.email.toLowerCase())
+          return {
+            id: m.id,
+            email: m.email,
+            provider: m.provider,
+            warmupStage: w ? `Day ${w.ramp_day}` : m.warmup_stage,
+            dailyLimit: w ? w.daily_cap : m.daily_limit,
+            sentToday: w ? sentTodayOf(w) : 0,
+            healthScore: m.health_score,
+            status: m.status,
+            rampDay: w ? w.ramp_day : null,
+            targetCap: w ? w.target_cap : null,
+          }
+        }),
       })
     },
 

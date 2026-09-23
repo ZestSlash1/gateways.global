@@ -72,11 +72,14 @@ export default function LeadsPage() {
     leads.reduce((acc, l) => acc + l.score, 0) / Math.max(1, leads.length)
   )
 
-  const nonBouncedCount = leads.filter((l) => l.status !== 'bounced').length
+  const bouncedCount = leads.filter((l) => l.status === 'bounced').length
+  const unsubscribedCount = leads.filter((l) => l.status === 'unsubscribed').length
+  const activeCount = leads.length - bouncedCount - unsubscribedCount
   const cleanRate = (
-    (nonBouncedCount / Math.max(1, leads.length)) *
+    (activeCount / Math.max(1, leads.length)) *
     100
   ).toFixed(1)
+  const scoreTier = avgHealthScore >= 80 ? 'High' : avgHealthScore >= 50 ? 'Medium' : 'Low'
 
   // Handle CSV Import Completion
   const handleImportComplete = (result: ParseResult) => {
@@ -236,7 +239,7 @@ export default function LeadsPage() {
             <div>
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2E8B57] bg-[#E8F8EE] px-2 py-0.5 rounded-full mb-1.5 border border-[#6DC786]/20">
                 <ArrowUpRight className="w-3 h-3" />
-                <span>+14.2% reach</span>
+                <span>{activeCount.toLocaleString()} mailable</span>
               </div>
               <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
                 {totalLeadsCount.toLocaleString()}
@@ -244,7 +247,7 @@ export default function LeadsPage() {
             </div>
 
             <div className="text-right text-[10px] text-slate-400 font-medium">
-              {leads.length} active in view
+              {(bouncedCount + unsubscribedCount).toLocaleString()} suppressed
             </div>
           </div>
         </div>
@@ -292,7 +295,7 @@ export default function LeadsPage() {
             <div>
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#3382F9] bg-[#EBF3FE] px-2 py-0.5 rounded-full mb-1.5 border border-[#3382F9]/20">
                 <Sparkles className="w-3 h-3" />
-                <span>Tier A Prime</span>
+                <span>{scoreTier} average</span>
               </div>
               <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
                 {avgHealthScore}
@@ -346,7 +349,7 @@ export default function LeadsPage() {
             <div>
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2E8B57] bg-[#E8F8EE] px-2 py-0.5 rounded-full mb-1.5 border border-[#6DC786]/20">
                 <CheckCircle2 className="w-3 h-3" />
-                <span>SPF / MX Verified</span>
+                <span>Not bounced or unsubscribed</span>
               </div>
               <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
                 {cleanRate}%
@@ -354,7 +357,7 @@ export default function LeadsPage() {
             </div>
 
             <div className="text-right text-[10px] text-slate-400 font-medium">
-              0.8% bounce filter
+              {bouncedCount.toLocaleString()} bounced · {unsubscribedCount.toLocaleString()} unsubscribed
             </div>
           </div>
         </div>

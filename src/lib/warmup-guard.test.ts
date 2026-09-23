@@ -9,6 +9,7 @@ import {
   stepBackDailyWarmup,
   calculateAdaptiveRamp,
   calculateStepBackRamp,
+  finishedDayCounts,
   _resetWarmupStateForTesting,
   _getWarmupStateForTesting,
   _getAuditLogsForTesting,
@@ -427,3 +428,71 @@ test('warmup-guard: stepBackDailyWarmup rolls back stored mailbox record and wri
   assert.equal(stepBackLog?.detail?.new_ramp_day, 4)
 })
 
+
+test('warmup-guard: a day without sends holds the cap instead of re-using the previous day', async () => {
+  const mailbox = 'hello@getgatewaysglobal.com'
+  _resetWarmupStateForTesting([
+    {
+      mailbox,
+      started_at: '2026-09-23T00:00:00Z',
+      ramp_day: 2,
+      daily_cap: 25,
+      target_cap: 150,
+      // Sent 20 cleanly the day before; nothing since.
+      sent_today: 0,
+      bounces_today: 0,
+      complaints_today: 0,
+      sent_yesterday: 20,
+      bounces_yesterday: 0,
+      complaints_yesterday: 0,
+      consecutive_clean_days: 1,
+      last_sent_date: '2026-09-24',
+    },
+  ])
+
+  const [result] = await advanceDailyWarmup(mailbox, '2026-09-25')
+  assert.equal(result.action, 'warmup_hold')
+  assert.equal(result.new_cap, 25, 'no sends yesterday, so the cap must not grow')
+  assert.equal(_getWarmupStateForTesting(mailbox)?.sent_yesterday, 0)
+})
+
+test('warmup-guard: a resting mailbox is not rolled back every night for one old bad day', async () => {
+  const mailbox = 'dispatch@gateways.global'
+  _resetWarmupStateForTesting([
+    {
+      mailbox,
+      started_at: '2026-09-16T00:00:00Z',
+      ramp_day: 1,
+      daily_cap: 20,
+      target_cap: 150,
+      sent_today: 0,
+      bounces_today: 0,
+      complaints_today: 0,
+      sent_yesterday: 50,
+      bounces_yesterday: 1200,
+      complaints_yesterday: 0,
+      consecutive_clean_days: 0,
+      last_sent_date: '2026-09-23',
+    },
+  ])
+
+  const [result] = await advanceDailyWarmup(mailbox, '2026-09-24')
+  assert.equal(result.is_rollback, false)
+  assert.equal(result.new_cap, 20)
+})
+
+test('finishedDayCounts: a row already rolled today reports its *_yesterday values', () => {
+  const counts = finishedDayCounts(
+    {
+      sent_today: 3,
+      bounces_today: 0,
+      complaints_today: 0,
+      sent_yesterday: 40,
+      bounces_yesterday: 1,
+      complaints_yesterday: 0,
+      last_sent_date: '2026-09-24',
+    },
+    '2026-09-24'
+  )
+  assert.deepEqual(counts, { sent: 40, bounces: 1, complaints: 0, alreadyRolled: true })
+})

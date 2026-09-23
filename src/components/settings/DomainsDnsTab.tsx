@@ -1,53 +1,136 @@
 'use client'
 
-import React, { useState } from 'react'
-import {
-  useSettingsStore,
-  type DomainItem,
-  type DnsRecord,
-} from '@/lib/settings-store'
+import React, { useCallback, useEffect, useState } from 'react'
 import { useModalA11y } from '@/components/ui/modal-trap'
+import type { DnsCheck, SendingDomainReport, SendingDomainsOverview } from '@/lib/server/sending-domains'
 import {
   Globe,
   ShieldCheck,
   AlertTriangle,
-  Clock,
+  XCircle,
   CheckCircle2,
   Copy,
   Check,
   RefreshCw,
   Plus,
-  Trash2,
-  ExternalLink,
   ChevronDown,
   ChevronUp,
-  Server,
   KeyRound,
   FileText,
   Mail,
+  Link2,
   HelpCircle,
+  Moon,
+  Send,
+  Inbox,
 } from 'lucide-react'
 
+type Overview = Omit<SendingDomainsOverview, 'domains'> & { domains: SendingDomainReport[] }
+
+const STATUS_STYLES: Record<DnsCheck['status'], string> = {
+  valid: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+  warning: 'bg-amber-50 text-amber-700 border border-amber-200',
+  invalid: 'bg-rose-50 text-rose-700 border border-rose-200',
+}
+
+const STATUS_LABEL: Record<DnsCheck['status'], string> = { valid: 'Valid', warning: 'Check', invalid: 'Fix' }
+
+function StatusIcon({ status, className = 'w-3 h-3' }: { status: DnsCheck['status']; className?: string }) {
+  if (status === 'valid') return <CheckCircle2 className={`${className} text-emerald-600`} />
+  if (status === 'warning') return <AlertTriangle className={`${className} text-amber-600`} />
+  return <XCircle className={`${className} text-rose-600`} />
+}
+
+function RecordIcon({ type }: { type: DnsCheck['type'] }) {
+  switch (type) {
+    case 'SPF':
+      return <ShieldCheck className="w-3.5 h-3.5 text-[#3382F9]" />
+    case 'DKIM':
+      return <KeyRound className="w-3.5 h-3.5 text-[#F79009]" />
+    case 'DMARC':
+      return <FileText className="w-3.5 h-3.5 text-[#6DC786]" />
+    case 'MX':
+      return <Mail className="w-3.5 h-3.5 text-indigo-500" />
+    case 'LINKS':
+      return <Link2 className="w-3.5 h-3.5 text-purple-500" />
+  }
+}
+
+function stateBadge(d: SendingDomainReport) {
+  if (d.state === 'active') {
+    const sending = d.mailboxes.filter((m) => m.status !== 'paused').length
+    return {
+      label: `Sending · ${sending} mailbox${sending === 1 ? '' : 'es'}`,
+      className: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+      Icon: Send,
+    }
+  }
+  if (d.state === 'resting') {
+    return {
+      label: `Resting · ${d.mailboxes.length} paused`,
+      className: 'bg-slate-100 text-slate-600 border border-slate-200',
+      Icon: Moon,
+    }
+  }
+  return { label: 'No mailboxes yet', className: 'bg-blue-50 text-blue-700 border border-blue-200', Icon: Inbox }
+}
+
+function dnsBadge(d: SendingDomainReport) {
+  const issues = d.checks.filter((c) => c.status !== 'valid').length
+  if (d.dnsStatus === 'verified') return { label: 'DNS verified', status: 'valid' as const }
+  return { label: `${issues} DNS ${issues === 1 ? 'issue' : 'issues'}`, status: d.dnsStatus === 'failed' ? ('invalid' as const) : ('warning' as const) }
+}
+
+function blocklistSummary(d: SendingDomainReport): { text: string; status: DnsCheck['status'] } {
+  const listed = d.blocklists.listings.filter((l) => l.status === 'listed')
+  if (listed.length > 0) return { text: `Listed: ${listed.map((l) => l.list).join(', ')}`, status: 'invalid' }
+  if (d.blocklists.incomplete) return { text: 'Some lookups failed', status: 'warning' }
+  return { text: 'Not listed', status: 'valid' }
+}
+
+function formatTime(iso?: string) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
 export function DomainsDnsTab() {
-  const {
-    domains,
-    activeDomainId,
-    setActiveDomainId,
-    verifyDomain,
-    addDomain,
-    removeDomain,
-  } = useSettingsStore()
+  const [overview, setOverview] = useState<Overview | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const [showGuide, setShowGuide] = useState(false)
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
   const modalRef = useModalA11y<HTMLDivElement>(isAddModalOpen, () => setIsAddModalOpen(false))
-  const [newDomainInput, setNewDomainInput] = useState('')
-  const [newDkimSelector, setNewDkimSelector] = useState('default')
-  const [verifyingId, setVerifyingId] = useState<string | null>(null)
-  const [copiedKey, setCopiedKey] = useState<string | null>(null)
-  const [showGuide, setShowGuide] = useState(false)
-  const [selectedProviderGuide, setSelectedProviderGuide] = useState<'cloudflare' | 'route53' | 'godaddy' | 'namecheap'>('cloudflare')
+  const [newDomain, setNewDomain] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [addError, setAddError] = useState<string | null>(null)
 
-  const selectedDomain = domains.find((d) => d.id === activeDomainId) || domains[0]
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const res = await fetch('/api/domains', { cache: 'no-store' })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok || !body.ok) throw new Error(body.error || `Request failed (HTTP ${res.status})`)
+      setOverview(body as Overview)
+      setSelected((current) =>
+        current && body.domains.some((d: SendingDomainReport) => d.domain === current)
+          ? current
+          : body.domains[0]?.domain ?? null
+      )
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
 
   const handleCopy = (text: string, key: string) => {
     navigator.clipboard.writeText(text)
@@ -55,37 +138,37 @@ export function DomainsDnsTab() {
     setTimeout(() => setCopiedKey(null), 2000)
   }
 
-  const handleVerify = async (id: string) => {
-    setVerifyingId(id)
-    await verifyDomain(id)
-    setVerifyingId(null)
-  }
-
-  const handleAddDomainSubmit = (e: React.FormEvent) => {
+  const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newDomainInput.trim()) return
-    addDomain(newDomainInput, newDkimSelector)
-    setNewDomainInput('')
-    setNewDkimSelector('default')
-    setIsAddModalOpen(false)
-  }
-
-  const getRecordIcon = (type: DnsRecord['type']) => {
-    switch (type) {
-      case 'SPF':
-        return <ShieldCheck className="w-3.5 h-3.5 text-[#3382F9]" />
-      case 'DKIM':
-        return <KeyRound className="w-3.5 h-3.5 text-[#F79009]" />
-      case 'DMARC':
-        return <FileText className="w-3.5 h-3.5 text-[#6DC786]" />
-      case 'MX':
-        return <Mail className="w-3.5 h-3.5 text-indigo-500" />
+    const domain = newDomain.trim().toLowerCase()
+    if (!domain) return
+    setAdding(true)
+    setAddError(null)
+    try {
+      const res = await fetch('/api/domains', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok || !body.ok) throw new Error(body.error || `Request failed (HTTP ${res.status})`)
+      setIsAddModalOpen(false)
+      setNewDomain('')
+      setSelected(domain)
+      await load()
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setAdding(false)
     }
   }
 
+  const domains = overview?.domains ?? []
+  const current = domains.find((d) => d.domain === selected) || domains[0]
+
   return (
     <div className="space-y-6">
-      {/* Top Banner & Quick Selector */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
         <div>
           <h2 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
@@ -93,8 +176,14 @@ export function DomainsDnsTab() {
             <span>Sending Domains & DNS Authentication</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Configure SPF, 2048-bit DKIM keys, DMARC enforcement policies, and return-path MX routing.
+            Every domain on the mail server, checked live against public DNS and the DKIM key the server actually signs with.
           </p>
+          {overview && (
+            <p className="text-[11px] text-slate-400 mt-1 font-mono">
+              mail host {overview.mailHost} · sending IP {overview.sendingIp || 'unresolved'}
+              {domains[0] && ` · checked ${formatTime(domains[0].checkedAt)}`}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -104,13 +193,24 @@ export function DomainsDnsTab() {
             className="px-3 py-1.5 rounded-full border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
           >
             <HelpCircle className="w-3.5 h-3.5 text-slate-500" />
-            <span>Setup Guides</span>
+            <span>Porkbun guide</span>
             {showGuide ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
           </button>
-
           <button
             type="button"
-            onClick={() => setIsAddModalOpen(true)}
+            onClick={load}
+            disabled={loading}
+            className="px-3 py-1.5 rounded-full border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{loading ? 'Checking…' : 'Re-check'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddError(null)
+              setIsAddModalOpen(true)
+            }}
             className="px-3.5 py-1.5 rounded-full bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -119,303 +219,229 @@ export function DomainsDnsTab() {
         </div>
       </div>
 
-      {/* DNS Propagation Guides Accordion */}
+      {/* Porkbun guide */}
       {showGuide && (
-        <div className="bg-slate-50/90 border border-slate-200/90 rounded-2xl p-5 space-y-4 animate-in fade-in duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                DNS Provider Setup Instructions
-              </h3>
-              <p className="text-xs text-slate-500">
-                Step-by-step instructions for adding required TXT and MX records to avoid spam filtering.
+        <div className="bg-slate-50/90 border border-slate-200/90 rounded-2xl p-5 space-y-3 text-xs">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Adding records at Porkbun</h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="p-3 bg-white rounded-xl border border-slate-200/80 space-y-1.5">
+              <span className="font-bold text-slate-900 block">1. Host field</span>
+              <p className="text-slate-600 text-[11px] leading-relaxed">
+                Domain Management → DNS. For <code className="font-mono">@</code> leave Host empty; otherwise enter only the part shown
+                (e.g. <code className="font-mono">dkim._domainkey</code>, <code className="font-mono">_dmarc</code>) — Porkbun appends the domain.
               </p>
             </div>
-
-            {/* Provider Tabs */}
-            <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200/80">
-              {(['cloudflare', 'route53', 'godaddy', 'namecheap'] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setSelectedProviderGuide(p)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold capitalize transition-colors cursor-pointer ${
-                    selectedProviderGuide === p
-                      ? 'bg-[#0A041A] text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {p === 'route53' ? 'Route 53' : p}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 text-xs">
             <div className="p-3 bg-white rounded-xl border border-slate-200/80 space-y-1.5">
-              <span className="font-bold text-slate-900 block">1. DNS Proxy Bypass</span>
+              <span className="font-bold text-slate-900 block">2. Paste values exactly</span>
               <p className="text-slate-600 text-[11px] leading-relaxed">
-                {selectedProviderGuide === 'cloudflare'
-                  ? 'Set Proxy status to "DNS Only" (Grey cloud). Cloudflare HTTP proxying breaks MX and DKIM authentication.'
-                  : 'Ensure TTL is set to 300 seconds (5 min) during initial propagation testing.'}
+                Use Copy on each row. TXT answers go in unquoted. For MX, put <code className="font-mono">10</code> in Priority and the host in Answer.
+                Replace any value marked Fix rather than adding a second record.
               </p>
             </div>
-
             <div className="p-3 bg-white rounded-xl border border-slate-200/80 space-y-1.5">
-              <span className="font-bold text-slate-900 block">2. DKIM Key Splitting</span>
+              <span className="font-bold text-slate-900 block">3. Re-check</span>
               <p className="text-slate-600 text-[11px] leading-relaxed">
-                {selectedProviderGuide === 'route53'
-                  ? 'Route 53 requires quotes around 2048-bit keys: ("v=DKIM1;..." "k=rsa...").'
-                  : 'Copy the full 2048-bit RSA public key string into a TXT record with host `default._domainkey`.'}
-              </p>
-            </div>
-
-            <div className="p-3 bg-white rounded-xl border border-slate-200/80 space-y-1.5">
-              <span className="font-bold text-slate-900 block">3. DMARC Quarantine</span>
-              <p className="text-slate-600 text-[11px] leading-relaxed">
-                We configure strict `p=reject` or `p=quarantine`. Warmup runs report deliverability telemetry daily.
+                Porkbun changes usually show up within 5–10 minutes. Press Re-check; a row turns Valid only when public DNS returns the right value.
               </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Domain Cards Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {domains.map((dom) => {
-          const isSelected = dom.id === selectedDomain?.id
-          const isVerifying = verifyingId === dom.id
+      {overview && !overview.mailcowReachable && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>
+            The mail server&apos;s API didn&apos;t answer, so this list only shows domains that have mailboxes and DKIM keys can&apos;t be compared with
+            the signing key.
+          </span>
+        </div>
+      )}
 
-          return (
-            <div
-              key={dom.id}
-              onClick={() => setActiveDomainId(dom.id)}
-              className={`p-4 rounded-2xl border transition-all cursor-pointer select-none space-y-3 ${
-                isSelected
-                  ? 'bg-white border-[#3382F9] shadow-md ring-2 ring-[#3382F9]/20'
-                  : 'bg-white/80 border-slate-200 hover:border-slate-300 hover:bg-white'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="font-bold text-xs text-slate-900 truncate">
-                      {dom.domain}
+      {loadError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+          <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span>Couldn&apos;t check domains: {loadError}</span>
+        </div>
+      )}
+
+      {loading && !overview && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-44 rounded-2xl bg-white/70 border border-slate-200 animate-pulse" />
+          ))}
+        </div>
+      )}
+
+      {/* Domain cards */}
+      {domains.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {domains.map((d) => {
+            const isSelected = d.domain === current?.domain
+            const state = stateBadge(d)
+            const dns = dnsBadge(d)
+            const bl = blocklistSummary(d)
+            const sendingBoxes = d.mailboxes.filter((m) => m.status !== 'paused')
+            const firstBox = sendingBoxes[0] || d.mailboxes[0]
+            return (
+              <button
+                type="button"
+                key={d.domain}
+                onClick={() => setSelected(d.domain)}
+                className={`text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-3 ${
+                  isSelected
+                    ? 'bg-white border-[#3382F9] shadow-md ring-2 ring-[#3382F9]/20'
+                    : 'bg-white/80 border-slate-200 hover:border-slate-300 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-bold text-xs text-slate-900 truncate">{d.domain}</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400 block mt-0.5">
+                      DKIM selector:{' '}
+                      <code className="font-mono text-slate-600">{d.dkimSelector || (d.inMailcow === false ? 'not on mail server' : '—')}</code>
                     </span>
                   </div>
-                  <span className="text-[10px] text-slate-400 block mt-0.5">
-                    Selector: <code className="font-mono text-slate-600">{dom.dkimSelector || 'default'}</code>
+                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${STATUS_STYLES[dns.status]}`}>
+                    <StatusIcon status={dns.status} />
+                    {dns.label}
                   </span>
                 </div>
 
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
-                    dom.status === 'verified'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : dom.status === 'warning'
-                      ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                      : 'bg-blue-50 text-blue-700 border border-blue-200'
-                  }`}
-                >
-                  {dom.status === 'verified' ? (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  ) : (
-                    <AlertTriangle className="w-3 h-3 text-amber-600" />
-                  )}
-                  {dom.status}
-                </span>
-              </div>
-
-              {/* Reputation Gauge & Checked Info */}
-              <div className="space-y-1.5 pt-1 border-t border-slate-100">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500">Domain Reputation:</span>
-                  <span className="font-mono font-bold text-slate-900">
-                    {dom.reputationScore}%
-                  </span>
-                </div>
-                <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      dom.reputationScore >= 90
-                        ? 'bg-[#6DC786]'
-                        : dom.reputationScore >= 70
-                        ? 'bg-[#F79009]'
-                        : 'bg-rose-500'
-                    }`}
-                    style={{ width: `${dom.reputationScore}%` }}
-                  />
-                </div>
-              </div>
-
-              {/* Action Button inside card */}
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Clock className="w-3 h-3" />
-                  {dom.lastChecked || 'Just now'}
+                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${state.className}`}>
+                  <state.Icon className="w-3 h-3" />
+                  {state.label}
                 </span>
 
-                <button
-                  type="button"
-                  disabled={isVerifying}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    handleVerify(dom.id)
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isVerifying ? 'animate-spin' : ''}`} />
-                  <span>Verify</span>
-                </button>
-              </div>
-            </div>
-          )
-        })}
-      </div>
+                <dl className="space-y-1 pt-2 border-t border-slate-100 text-[11px]">
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Sent today</dt>
+                    <dd className="font-mono font-semibold text-slate-900">
+                      {d.state === 'active' ? `${d.sentToday} / ${d.dailyCapacity}` : '—'}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Warmup</dt>
+                    <dd className="font-mono text-slate-700">
+                      {firstBox && firstBox.rampDay !== null
+                        ? `day ${firstBox.rampDay} · ${firstBox.dailyCap}/day${firstBox.targetCap ? ` → ${firstBox.targetCap}` : ''}`
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Last {d.recent.windowDays} days</dt>
+                    <dd className="font-mono text-slate-700">
+                      {d.recent.sent} sent · {d.recent.bounced} bounced
+                      {d.recent.bouncePercent !== null && ` (${d.recent.bouncePercent}%)`}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Blocklists</dt>
+                    <dd className="flex items-center gap-1 text-slate-700">
+                      <StatusIcon status={bl.status} />
+                      {bl.text}
+                    </dd>
+                  </div>
+                </dl>
+              </button>
+            )
+          })}
+        </div>
+      )}
 
-      {/* Selected Domain Records Detail Table */}
-      {selectedDomain && (
+      {overview && domains.length === 0 && !loadError && (
+        <div className="p-6 rounded-2xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+          No sending domains found on the mail server. Add one to get its DNS records.
+        </div>
+      )}
+
+      {/* Selected domain detail */}
+      {current && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden space-y-4 p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold text-slate-900">
-                  DNS Records for <span className="text-[#3382F9]">{selectedDomain.domain}</span>
-                </h3>
-                <span
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full capitalize ${
-                    selectedDomain.status === 'verified'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'bg-amber-50 text-amber-700 border border-amber-200'
-                  }`}
-                >
-                  {selectedDomain.status}
-                </span>
-              </div>
+              <h3 className="text-sm font-bold text-slate-900">
+                DNS records for <span className="text-[#3382F9]">{current.domain}</span>
+              </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Add each record exactly as specified in your DNS provider control panel.
+                {current.dnsStatus === 'verified'
+                  ? 'Everything public DNS returns matches what the mail server needs.'
+                  : 'Rows marked Fix or Check need a change at Porkbun. Expected values are copied exactly as they should be published.'}
               </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={verifyingId === selectedDomain.id}
-                onClick={() => handleVerify(selectedDomain.id)}
-                className="px-3 py-1.5 rounded-xl bg-[#3382F9] hover:bg-[#276cd9] text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${verifyingId === selectedDomain.id ? 'animate-spin' : ''}`} />
-                <span>Verify All DNS Records</span>
-              </button>
-
-              {domains.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => removeDomain(selectedDomain.id)}
-                  className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                  title="Remove Domain"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Unsubscribe & tracking links in this domain&apos;s mail: <span className="font-mono">{current.linkBase}</span>
+              </p>
             </div>
           </div>
 
-          {/* Records Table */}
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px] text-left text-xs border-collapse">
+            <table className="w-full min-w-[760px] text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-slate-200/80 text-[11px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50/60">
-                  <th className="py-2.5 px-3">Type</th>
-                  <th className="py-2.5 px-3">Host / Name</th>
+                  <th className="py-2.5 px-3">Record</th>
+                  <th className="py-2.5 px-3">Host</th>
                   <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Required Expected Value</th>
-                  <th className="py-2.5 px-3">Current Resolved Value</th>
+                  <th className="py-2.5 px-3">Publish this value</th>
+                  <th className="py-2.5 px-3">Public DNS now</th>
                   <th className="py-2.5 px-3 text-right">Copy</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {selectedDomain.records.map((rec) => {
-                  const copyKey = `${selectedDomain.id}-${rec.id}`
+              <tbody className="divide-y divide-slate-100">
+                {current.checks.map((rec) => {
+                  const copyKey = `${current.domain}-${rec.type}`
                   const isCopied = copiedKey === copyKey
-
                   return (
-                    <tr key={rec.id} className="hover:bg-slate-50/50 transition-colors">
-                      {/* Record Type */}
+                    <tr key={rec.type} className="align-top hover:bg-slate-50/50 transition-colors">
                       <td className="py-3 px-3">
-                        <div className="flex items-center gap-1.5 font-sans font-bold text-slate-900">
-                          {getRecordIcon(rec.type)}
-                          <span>{rec.type}</span>
+                        <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                          <RecordIcon type={rec.type} />
+                          <span>{rec.type === 'LINKS' ? 'Links' : rec.type}</span>
                         </div>
+                        <span className="text-[10px] text-slate-400 font-mono">{rec.recordType}</span>
                       </td>
-
-                      {/* Host Name */}
                       <td className="py-3 px-3">
-                        <div className="flex items-center gap-1 text-slate-700">
-                          <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[11px]">
-                            {rec.host}
-                          </span>
-                        </div>
+                        <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[11px] font-mono text-slate-700">{rec.host}</span>
                       </td>
-
-                      {/* Status */}
-                      <td className="py-3 px-3 font-sans">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
-                            rec.status === 'valid'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : rec.status === 'checking'
-                              ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                              : 'bg-rose-50 text-rose-700 border border-rose-200'
-                          }`}
-                        >
-                          {rec.status === 'valid' ? (
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          ) : rec.status === 'checking' ? (
-                            <RefreshCw className="w-3 h-3 text-blue-600 animate-spin" />
-                          ) : (
-                            <AlertTriangle className="w-3 h-3 text-rose-600" />
-                          )}
-                          {rec.status}
+                      <td className="py-3 px-3">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${STATUS_STYLES[rec.status]}`}>
+                          <StatusIcon status={rec.status} />
+                          {STATUS_LABEL[rec.status]}
                         </span>
                       </td>
-
-                      {/* Expected Value */}
-                      <td className="py-3 px-3 max-w-xs">
-                        <div className="truncate text-slate-800 text-[11px]" title={rec.expectedValue}>
-                          {rec.expectedValue}
+                      <td className="py-3 px-3 max-w-[260px]">
+                        <div className="truncate font-mono text-slate-800 text-[11px]" title={rec.expected}>
+                          {rec.expected}
                         </div>
-                        {rec.description && (
-                          <div className="text-[10px] font-sans text-slate-400 mt-0.5 line-clamp-1">
-                            {rec.description}
-                          </div>
+                        <div className={`text-[10px] mt-1 leading-snug ${rec.status === 'valid' ? 'text-slate-400' : rec.status === 'warning' ? 'text-amber-700' : 'text-rose-700'}`}>
+                          {rec.detail}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 max-w-[240px]">
+                        {rec.current.length === 0 ? (
+                          <span className="text-[11px] italic text-slate-400">nothing published</span>
+                        ) : (
+                          rec.current.map((v, i) => (
+                            <div
+                              key={i}
+                              className={`truncate font-mono text-[11px] ${rec.status === 'valid' ? 'text-emerald-700' : 'text-slate-700'}`}
+                              title={v}
+                            >
+                              {v}
+                            </div>
+                          ))
                         )}
                       </td>
-
-                      {/* Current Resolved Value */}
-                      <td className="py-3 px-3 max-w-xs">
-                        <div
-                          className={`truncate text-[11px] ${
-                            rec.status === 'valid'
-                              ? 'text-emerald-700'
-                              : rec.status === 'checking'
-                              ? 'text-slate-400 italic'
-                              : 'text-rose-600 font-semibold'
-                          }`}
-                          title={rec.currentValue || '(none)'}
-                        >
-                          {rec.currentValue || '(not resolved)'}
-                        </div>
-                      </td>
-
-                      {/* Copy Action */}
                       <td className="py-3 px-3 text-right">
+                        {/* Placeholders like "(mail server unreachable…)" aren't values to publish. */}
+                        {!/^[(]|^Generate /.test(rec.expected) && (
                         <button
                           type="button"
-                          onClick={() => handleCopy(rec.expectedValue, copyKey)}
-                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors inline-flex items-center gap-1 text-[11px] font-sans font-medium cursor-pointer"
-                          title="Copy expected value"
+                          onClick={() => handleCopy(rec.expected, copyKey)}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer"
+                          title="Copy the value to publish"
                         >
                           {isCopied ? (
                             <>
@@ -429,6 +455,7 @@ export function DomainsDnsTab() {
                             </>
                           )}
                         </button>
+                        )}
                       </td>
                     </tr>
                   )
@@ -436,14 +463,80 @@ export function DomainsDnsTab() {
               </tbody>
             </table>
           </div>
+
+          {/* Mailboxes on this domain */}
+          <div className="pt-2 space-y-2">
+            <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Mailboxes on {current.domain}</h4>
+            {current.mailboxes.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                None yet. Create one under Settings → Mailboxes once the DNS rows above are Valid.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[520px] text-left text-xs">
+                  <thead>
+                    <tr className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      <th className="py-1.5 pr-3">Mailbox</th>
+                      <th className="py-1.5 pr-3">Status</th>
+                      <th className="py-1.5 pr-3">Warmup day</th>
+                      <th className="py-1.5 pr-3">Today</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
+                    {current.mailboxes.map((m) => (
+                      <tr key={m.email}>
+                        <td className="py-1.5 pr-3 text-slate-800">{m.email}</td>
+                        <td className="py-1.5 pr-3 font-sans">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              m.status === 'paused' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {m.status === 'paused' ? 'Paused' : m.status === 'warming' ? 'Warming' : 'Active'}
+                          </span>
+                        </td>
+                        <td className="py-1.5 pr-3 text-slate-700">{m.rampDay ?? '—'}</td>
+                        <td className="py-1.5 pr-3 text-slate-700">
+                          {m.status === 'paused' ? '—' : `${m.sentToday} / ${m.dailyCap ?? '—'}`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Blocklist detail */}
+          {current.blocklists.listings.length > 0 && (
+            <div className="pt-2 space-y-2">
+              <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Blocklist lookups</h4>
+              <div className="flex flex-wrap gap-1.5">
+                {current.blocklists.listings.map((l, i) => {
+                  const status: DnsCheck['status'] = l.status === 'clean' ? 'valid' : l.status === 'listed' ? 'invalid' : 'warning'
+                  return (
+                    <span
+                      key={`${l.list}-${l.target}-${i}`}
+                      title={l.details}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${STATUS_STYLES[status]}`}
+                    >
+                      <StatusIcon status={status} />
+                      {l.list}
+                      {l.target && <span className="font-mono font-normal opacity-70">{l.target}</span>}
+                    </span>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Add New Domain Modal */}
+      {/* Add domain modal */}
       {isAddModalOpen && (
         <div
           onClick={(e) => {
-            if (e.target === e.currentTarget) setIsAddModalOpen(false)
+            if (e.target === e.currentTarget && !adding) setIsAddModalOpen(false)
           }}
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-xs"
         >
@@ -452,7 +545,7 @@ export function DomainsDnsTab() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="add-domain-modal-title"
-            className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 p-4 sm:p-6 max-w-md w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 p-4 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
@@ -460,13 +553,16 @@ export function DomainsDnsTab() {
                   <Globe className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 id="add-domain-modal-title" className="text-sm font-bold text-slate-900">Add Sending Domain</h3>
-                  <p className="text-[11px] text-slate-500">Configure DNS verification records</p>
+                  <h3 id="add-domain-modal-title" className="text-sm font-bold text-slate-900">
+                    Add sending domain
+                  </h3>
+                  <p className="text-[11px] text-slate-500">Creates it on the mail server with a 2048-bit DKIM key</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsAddModalOpen(false)}
+                disabled={adding}
                 className="p-1 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
                 aria-label="Close modal"
               >
@@ -474,50 +570,46 @@ export function DomainsDnsTab() {
               </button>
             </div>
 
-            <form onSubmit={handleAddDomainSubmit} className="space-y-4">
+            <form onSubmit={handleAddDomain} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-800 block">
-                  Domain Name <span className="text-rose-500">*</span>
+                <label htmlFor="new-domain" className="text-xs font-bold text-slate-800 block">
+                  Domain you own <span className="text-rose-500">*</span>
                 </label>
                 <input
+                  id="new-domain"
                   type="text"
                   required
-                  placeholder="e.g. outreach-gateway.com"
-                  value={newDomainInput}
-                  onChange={(e) => setNewDomainInput(e.target.value)}
+                  placeholder="e.g. getgatewaysglobal.co"
+                  value={newDomain}
+                  onChange={(e) => setNewDomain(e.target.value)}
                   className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-[#3382F9] focus:ring-2 focus:ring-[#3382F9]/20 font-mono"
                 />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-800 block">
-                  DKIM Selector Name
-                </label>
-                <input
-                  type="text"
-                  placeholder="default"
-                  value={newDkimSelector}
-                  onChange={(e) => setNewDkimSelector(e.target.value)}
-                  className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-[#3382F9] focus:ring-2 focus:ring-[#3382F9]/20 font-mono"
-                />
-                <p className="text-[10px] text-slate-400">
-                  Standard selector is `default` or `k1`. DKIM record will query `[selector]._domainkey.[domain]`.
+                <p className="text-[10px] text-slate-500 leading-relaxed">
+                  Buy it at Porkbun first. After adding, publish the records shown here, wait for every row to turn Valid, then create
+                  mailboxes on it. New domains start warming at 20 emails/day per mailbox.
                 </p>
               </div>
+
+              {addError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700">{addError}</div>
+              )}
 
               <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer text-center justify-center"
+                  disabled={adding}
+                  className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold shadow-sm transition-all cursor-pointer text-center justify-center"
+                  disabled={adding}
+                  className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
                 >
-                  Add & Generate Records
+                  {adding && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  {adding ? 'Adding…' : 'Add domain'}
                 </button>
               </div>
             </form>
