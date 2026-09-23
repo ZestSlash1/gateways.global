@@ -436,11 +436,12 @@ SECURITY (standing advisory): anon key can read `mailboxes.smtp_password`, leads
   - Store (`src/lib/campaign-store.ts`): `createGatewayMailbox` accepts multiple domains and updates fleet state.
 
 ### 3. Autonomous Email Generator & Replier Loop via n8n (Specification for New Session)
-- **Goal**: Autonomous email generation and response loop to:
-  1. Poll/receive emails from mailboxes across `getgatewaysglobal.com` and `getgatewaysglobal.net`.
-  2. Parse the email thread and generate context-aware, human-like replies using an LLM.
-  3. Send the reply via SMTP matching the receiving mailbox credentials.
-  4. Once replied, loop, regenerate, and repeat (handling continuous inbound engagement and/or simulated warmup dialogue).
+- **Goal**: An autonomous warmup dialogue loop designed to:
+  1. Generate or rotate counterparty recipient email addresses.
+  2. Send outbound emails from `getgatewaysglobal.com` and `getgatewaysglobal.net` mailboxes at a paced rate tied to each mailbox's `mailbox_warmup.daily_cap` (e.g. 20/day on Day 1).
+  3. The counterparty address catches, reads, and replies to the message via an AI-generated response.
+  4. The sending mailbox receives the reply, marks it as read, and closes the thread.
+  5. The system rotates/regenerates a new recipient address and repeats the loop to build daily engagement volume.
 - **Environment & Infrastructure**:
   - **n8n Instance**: Running locally on Docker at `http://localhost:5678` (`0.0.0.0:5678`, image `docker.n8n.io/n8nio/n8n:latest`, container name `n8n`).
   - **Mail Server**: `mx.gateways.global` (Hetzner VPS `2.28.233.244`).
@@ -449,19 +450,28 @@ SECURITY (standing advisory): anon key can read `mailboxes.smtp_password`, leads
     - Mailbox Passwords: Stored in Supabase `mailboxes.smtp_password`.
   - **LLM Engine**:
     - Ollama container / local LLM (or Gemini API / OpenAI API configured in n8n AI agent nodes).
+- **Deliverability Constraints (Crucial for the Next Session to Know)**:
+  - *Internal loop limitation*: If emails are only exchanged between `getgatewaysglobal.com` and `getgatewaysglobal.net` on the same Mailcow server, Postfix delivers them internally via local loopback. Outside ESPs (Google/Microsoft/Yahoo) never see these sends, so internal-only loops do **not** improve Gmail/Outlook reputation.
+  - *External Seed Pool*: To actually warm up domain reputation at Gmail and Outlook, the counterparty addresses must either be:
+    - Real consumer test mailboxes (e.g. Gmail / Outlook test accounts monitored by n8n over IMAP or OAuth).
+    - A dedicated warmup pool / API (e.g. TempMail with IMAP, or real seed accounts).
+  - *Avoid Disposable Spamtraps*: Free public throwaway domains (e.g. GuerrillaMail, 10MinuteMail) are heavily blacklisted and flagged as spamtrap/junk destinations.
 - **Workflow Architecture for n8n**:
-  1. **Trigger**:
-     - *Mode A (Inbound Lead Replier)*: n8n `Email Trigger (IMAP)` or scheduled polling every 5–15 minutes across active mailboxes.
-     - *Mode B (Peer Warmup Dialogue Loop)*: Scheduled cron trigger in n8n that pairs two mailboxes (e.g. `billing@getgatewaysglobal.com` <-> `invoicing@getgatewaysglobal.net`), generates a business thread topic, sends an initial message, and triggers a delayed response from the counterparty.
-  2. **Thread Processing**:
-     - Read `Subject`, `From`, `To`, `Message-ID`, `Body` (text/plain).
-     - Maintain RFC 5322 threading headers: `In-Reply-To: <Message-ID>`, `References: <Message-ID>`, `Subject: Re: <Original Subject>`.
-  3. **AI Generation Node**:
-     - System prompt: Context-aware persona representing Gateway Global Services.
-     - Output: Natural plaintext response without AI leakage or typical canned sales phrases.
-  4. **Send Node**:
-     - `Send Email` node via SMTP with authenticated sender matching recipient mailbox.
-  5. **State / Loop Control**:
-     - Log activity to Supabase `audit_log` or dedicated n8n state table to prevent infinite self-reply loops between bot addresses.
+  1. **Scheduler & Cap Guard**:
+     - Queries `mailbox_warmup.daily_cap` and `sent_today` from Supabase to ensure the daily target (e.g. 20/day) is evenly spaced throughout daylight hours (~1 send every 30–45 min).
+  2. **Topic & Copy Generator**:
+     - LLM generates contextual business copy (e.g. SaaS vendor queries, scheduling inquiries, procurement requests) to ensure every outgoing email is unique and avoids spam filters.
+  3. **Outbound Dispatch**:
+     - Dispatches via Mailcow SMTP using authenticated sender credentials.
+  4. **Catch, Read & Reply**:
+     - Counterparty inbox (polled via IMAP or webhook in n8n) catches the email.
+     - Simulates realistic human delay (5–20 minutes).
+     - LLM generates a relevant reply.
+     - Sends threaded reply (`In-Reply-To: <Message-ID>`, `References: <Message-ID>`, `Re: <Subject>`).
+  5. **Completion & Rotation**:
+     - Originating mailbox detects incoming reply, marks as read.
+     - Logs event to Supabase `send_stats` / `audit_log`.
+     - Cycles to the next recipient address and repeats.
+
 
 
