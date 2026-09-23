@@ -265,7 +265,8 @@ async function checkSpf(domain: string, ip: string | null): Promise<DnsCheck> {
   return { ...base, current: spf, status: 'valid', detail: `Authorizes the sending IP ${ip} (via ${result.via}).` }
 }
 
-async function checkDkim(domain: string, key: MailcowDkimKey | null, mailcowReachable: boolean): Promise<DnsCheck> {
+/** `keyKnown`: the mail server answered, so a null `key` really means it has none. */
+async function checkDkim(domain: string, key: MailcowDkimKey | null, keyKnown: boolean): Promise<DnsCheck> {
   if (key) {
     const txt = await lookupTxt(`${key.selector}._domainkey.${domain}`)
     const base = { type: 'DKIM' as const, host: `${key.selector}._domainkey`, recordType: 'TXT' as const, expected: key.txt }
@@ -291,7 +292,7 @@ async function checkDkim(domain: string, key: MailcowDkimKey | null, mailcowReac
     }
   }
 
-  if (mailcowReachable) {
+  if (keyKnown) {
     return {
       type: 'DKIM',
       host: 'dkim._domainkey',
@@ -304,8 +305,10 @@ async function checkDkim(domain: string, key: MailcowDkimKey | null, mailcowReac
   }
 
   // Mail server API unreachable: fall back to "is anything published".
+  let lookupFailed = false
   for (const selector of ['dkim', 'default', 'mailcow', 'k1']) {
     const txt = await lookupTxt(`${selector}._domainkey.${domain}`)
+    if (txt === null) lookupFailed = true
     const published = (txt || []).filter((t) => extractDkimPublicKey(t))
     if (published.length > 0) {
       return {
@@ -325,8 +328,11 @@ async function checkDkim(domain: string, key: MailcowDkimKey | null, mailcowReac
     recordType: 'TXT',
     expected: '(mail server unreachable -- expected key unknown)',
     current: [],
-    status: 'invalid',
-    detail: 'No DKIM key found under the usual selectors.',
+    // Neither side could be read: that's unknown, not a record to fix.
+    status: lookupFailed ? 'warning' : 'invalid',
+    detail: lookupFailed
+      ? `The mail server couldn't be reached and the DNS lookup failed, so DKIM couldn't be checked.`
+      : 'No DKIM key found under the usual selectors.',
   }
 }
 
@@ -532,13 +538,19 @@ export async function inspectSendingDomains(only?: string): Promise<SendingDomai
   const reports = await Promise.all(
     targets.map(async (domain): Promise<SendingDomainReport> => {
       let dkimKey: MailcowDkimKey | null = null
+      // A failed key read means "unknown", not "the server has no key".
+      let dkimKnown = mailcowReachable
       if (mailcowReachable && mailcowDomains!.has(domain)) {
-        dkimKey = await getMailcowDkim(domain).catch(() => null)
+        dkimKey = await getMailcowDkim(domain).catch((err) => {
+          console.error(`[domains] DKIM key read failed for ${domain}:`, err)
+          dkimKnown = false
+          return null
+        })
       }
       const usesLinkHost = linkDomains.includes(domain)
       const [spf, dkim, dmarc, mx, links, blocklists, recent] = await Promise.all([
         checkSpf(domain, sendingIp),
-        checkDkim(domain, dkimKey, mailcowReachable),
+        checkDkim(domain, dkimKey, dkimKnown),
         checkDmarc(domain),
         checkMx(domain, mailHost, sendingIp),
         usesLinkHost ? checkLinkHost(domain, sendingIp) : Promise.resolve(null),

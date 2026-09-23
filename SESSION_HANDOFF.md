@@ -373,3 +373,39 @@ Done in code (tsc clean; tests NOT re-run; browser-verified only the dashboard/f
 - bounce-guard: DEFAULT_THRESHOLDS unexported, read errors -> 500, pause_failed.
 Still TODO: wire CallbackPhoneBlock + EmailContentStudio to `compose-email.ts` (preview = sent; remove fake QR/SMS/live/AI claims, markdown tab), analytics page, audit page, automations "last run" (include warmup_hold), mailcow.ts key fallback removal, supabase.ts mock-stub leftovers, sending-domains "mailcow unreachable" -> not "needs DNS fix", run tests (5 baseline failures incl. network-dependent blacklist cache test), browser-verify every page, tick the audit doc, build + deploy script (hash baseline = 46a7b60 versions).
 SECURITY (tell user): anon key reads `mailboxes.smtp_password` (verified 8 rows), all leads and suppression_list — needs RLS/column grants; not done.
+
+## 2026-09-24 session 2 (Claude): progress + what's left for Antigravity
+
+Server clock was 2026-09-23 ~20:20 UTC. No campaigns, blast_queue empty, 4 new mailboxes day 1 (20/day),
+4 gateways.global paused. 9 deferred old mails from paused dispatch@/outreach@ in postfix queue (over-quota
+Gmail recipients) -- left to expire. No test send from hello@getgatewaysglobal.com seen in postfix logs yet.
+Gmail connector fails auth ("does not support dynamic client registration").
+
+**Tests run with `npx tsx --test <files>` (node:test), NOT vitest.** Exclude the other session's
+middleware/auth/token-verify tests. Baseline on 46a7b60: 189/193 pass (4 pre-existing store failures).
+
+Done this session (committed on `dashboard-accuracy`, tsc clean):
+- 4 test regressions from the WIP fixed by updating tests to the new fail-closed behaviour (blast start
+  without DB -> 500; visitor route without DB -> 500; fetchDomainSettings returns null, no invented
+  business/address).
+- mailcow.ts: hardcoded API key fallback removed; missing MAILCOW_API_KEY -> error. **Server .env.local
+  key == the leaked value** (verified by comparison only) -> user must regenerate mailcow API key
+  (mailcow admin / API_KEY in mailcow.conf) and update .env.local.
+- sending-domains: failed DKIM key read / failed DNS lookup = warning ("couldn't check"), not invalid.
+  DeliverabilityCard: "need DNS fixes" counts only `failed`; warnings say "couldn't be fully checked".
+- supabase.ts: fetchAuditLog throws on DB error (store catches+logs); no mock fallback on DB errors.
+- Automations page: last run queries each job's actions (incl. warmup_hold), shows "Could not load", UTC.
+- Audit page: tabs = Warmup / Mailboxes & domains / Blocklists / Campaigns & leads (what the app really
+  writes); "IMMUTABLE" badge removed; load error shown; "Load older" paging (200); campaign links to /campaigns/<id>.
+
+Still TODO (in order):
+1. `/analytics` rewrite (was mid-way, file untouched): drop phone callbacks / "4m 20s" / booked=replies*0.3 /
+   100% at zero sends / "Inbox" label. Use `buildDailySendSeries` from CampaignPerformanceChart with 7/14/30
+   (store only loads 30 days); KPIs: sent, accepted % (sent-bounced), bounced %, clicks (clickedCount);
+   empty state when 0 sent; CSV header "Replied" -> "Clicked".
+2. Wire CallbackPhoneBlock + EmailContentStudio to `src/lib/compose-email.ts` (preview == sent); remove fake
+   QR/SMS/live-dispatcher/AI claims and the dead markdown tab.
+3. Re-run full tests, `npm run build`, browser-verify every page, tick `docs/audit-2026-09-24.md`.
+4. Deploy script per "Deploying a code change" (verify server files == 46a7b60 versions first; baseline hash).
+5. SECURITY (unfixed, tell user): anon key can read `mailboxes.smtp_password`, leads, suppression_list ->
+   needs RLS / column grants in Supabase.

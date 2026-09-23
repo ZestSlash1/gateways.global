@@ -70,6 +70,9 @@ export function DeliverabilityCard({
   }, [])
   const sendingDomains = (dns || []).filter((d) => d.state === 'active')
   const verifiedCount = sendingDomains.filter((d) => d.dnsStatus === 'verified').length
+  // 'warning' means a check couldn't complete (lookup or mail-server API
+  // failed) -- that isn't a DNS record to fix.
+  const failedCount = sendingDomains.filter((d) => d.dnsStatus === 'failed').length
   const usedPercent = dailyCap > 0 ? Math.min(100, Math.round((sentToday / dailyCap) * 100)) : 0
 
   // The ramp is per mailbox and moves on clean sending days (+20%, min +5),
@@ -274,7 +277,9 @@ export function DeliverabilityCard({
                 />
                 {verifiedCount === sendingDomains.length
                   ? `Verified on ${sendingDomains.length} sending domain${sendingDomains.length === 1 ? '' : 's'}`
-                  : `${sendingDomains.length - verifiedCount} of ${sendingDomains.length} sending domains need DNS fixes`}
+                  : failedCount > 0
+                    ? `${failedCount} of ${sendingDomains.length} sending domains need DNS fixes`
+                    : `${sendingDomains.length - verifiedCount} of ${sendingDomains.length} couldn't be fully checked`}
               </>
             )}
           </Link>

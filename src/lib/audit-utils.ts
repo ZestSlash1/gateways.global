@@ -1,25 +1,29 @@
 import type { AuditLogEntry } from './supabase'
 
-export type AuditTabFilter = 'all' | 'blasts' | 'overrides' | 'suppressions' | 'rejections'
-
 /**
- * Filter audit log entries by category tab
+ * Categories of what the app actually writes to audit_log. The old tabs
+ * (blasts / overrides / suppressions / rejections) matched actions nothing
+ * writes, so they always read 0.
  */
+export type AuditTabFilter = 'all' | 'warmup' | 'mailboxes' | 'reputation' | 'campaigns'
+
 export function filterAuditByTab(entries: AuditLogEntry[], tab: AuditTabFilter): AuditLogEntry[] {
   if (tab === 'all') return entries
 
   return entries.filter((entry) => {
     const act = (entry.action || '').toLowerCase()
     switch (tab) {
-      case 'blasts':
-        // Blasts includes start, pause, resume, cancel, but not rejected
-        return act.startsWith('blast_') && !act.includes('rejected')
-      case 'overrides':
-        return act.includes('override')
-      case 'suppressions':
-        return act.includes('suppression')
-      case 'rejections':
-        return act.includes('reject') || act.includes('block')
+      case 'warmup':
+        // warmup_advance / _hold / _rollback (nightly job), warmup_step_back
+        return act.startsWith('warmup_')
+      case 'mailboxes':
+        // mailbox_create / _pause / _resume / _cap_set, sending_domain_add
+        return act.startsWith('mailbox_') || act.startsWith('sending_domain_')
+      case 'reputation':
+        // reputation_blocklisted / reputation_scan_incomplete (daily scan)
+        return act.startsWith('reputation_')
+      case 'campaigns':
+        return act.startsWith('campaign_') || act.startsWith('leads_')
       default:
         return true
     }

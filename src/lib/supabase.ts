@@ -822,13 +822,13 @@ export async function fetchDomainSettings(domain: string): Promise<DomainSetting
 
     if (error) {
       console.error('Error fetching domain_settings from Supabase:', error)
-      return mockDomainSettings[domain] || null
+      return null
     }
 
     return (data as DomainSettings) || null
   } catch (err) {
     console.error('Exception fetching domain_settings from Supabase:', err)
-    return mockDomainSettings[domain] || null
+    return null
   }
 }
 
@@ -895,15 +895,12 @@ export async function fetchAuditLog(domainOrCampaignId?: {
 
     const { data, error } = await query
 
-    if (error) {
-      console.error('Error fetching audit_log from Supabase:', error)
-      return []
-    }
-
+    // A failed read is an error; callers used to show "No audit records".
+    if (error) throw new Error(`audit_log read failed: ${error.message}`)
     return (data || []) as AuditLogEntry[]
   } catch (err) {
     console.error('Exception fetching audit_log from Supabase:', err)
-    return []
+    throw err
   }
 }
 
@@ -957,13 +954,13 @@ export async function fetchMessageTemplates(domain: string): Promise<MessageTemp
 
     if (error) {
       console.error('Error fetching message_templates from Supabase:', error)
-      return mockMessageTemplates.filter((t) => t.domain === domain)
+      return []
     }
 
     return (data || []) as MessageTemplate[]
   } catch (err) {
     console.error('Exception fetching message_templates from Supabase:', err)
-    return mockMessageTemplates.filter((t) => t.domain === domain)
+    return []
   }
 }
 

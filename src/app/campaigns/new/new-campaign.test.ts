@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { useBlastDraftStore, INITIAL_DRAFT_STATE } from '@/lib/blast-draft-store'
 import { filterSuppressed, addSuppression } from '@/lib/suppression'
-import { fetchDomainSettings } from '@/lib/supabase'
+import { fetchDomainSettings, upsertDomainSettings } from '@/lib/supabase'
 
 test('draft store: persists state updates and allows reset', () => {
   const store = useBlastDraftStore.getState()
@@ -71,7 +71,15 @@ test('suppression calculation: computes breakdown and identifies excluded leads 
 })
 
 test('compliance footer contract: retrieves domain settings for locked footer injection', async () => {
-  const domain = 'gateways.global'
+  const domain = 'footer-contract.example'
+  // Unsaved settings are null, never a fabricated business/address.
+  assert.equal(await fetchDomainSettings(domain), null)
+  await upsertDomainSettings({
+    domain,
+    business_name: 'Footer Contract Ltd',
+    mailing_address: '1 Test Street',
+    unsubscribe_url: 'https://links.footer-contract.example/api/unsubscribe',
+  })
   const settings = await fetchDomainSettings(domain)
 
   assert.ok(settings)

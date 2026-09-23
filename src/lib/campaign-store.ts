@@ -11,6 +11,7 @@ import {
   isSupabaseConfigured,
   type SendStat,
   type MailboxWarmupRow,
+  type AuditLogEntry,
 } from './supabase'
 
 export interface MailboxStatus {
@@ -575,9 +576,15 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           actions: ['warmup_rollback'],
           since: new Date(Date.now() - 48 * 3600 * 1000).toISOString(),
           limit: 200,
+        }).catch((err) => {
+          console.error('[campaign-store] rollback audit read failed:', err)
+          return [] as AuditLogEntry[]
         }),
         fetchCampaigns(domain),
-        fetchAuditLog({ actions: ['warmup_advance', 'warmup_rollback', 'warmup_hold'], limit: 1 }),
+        fetchAuditLog({ actions: ['warmup_advance', 'warmup_rollback', 'warmup_hold'], limit: 1 }).catch((err) => {
+          console.error('[campaign-store] warmup audit read failed:', err)
+          return [] as AuditLogEntry[]
+        }),
       ])
 
       // Only mailboxes that can send count toward today's capacity: paused

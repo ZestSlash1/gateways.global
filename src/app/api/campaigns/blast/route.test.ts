@@ -191,7 +191,7 @@ test('Blast API route: proxies successfully to Listmonk client and returns campa
   }
 })
 
-test('Blast API route: direct SMTP enforces warmup cap and returns queued remainder', async () => {
+test('Blast API route: start refuses to report running when the campaign row cannot be written', async () => {
   clearRateLimitMemoryStore()
   const POST = await getPost()
 
@@ -221,14 +221,14 @@ test('Blast API route: direct SMTP enforces warmup cap and returns queued remain
       }),
     })
 
+    // No database in tests, so there is no campaign row to mark running.
+    // This used to answer ok/running and queue nothing.
     const res = await POST(req)
-    assert.equal(res.status, 200)
+    assert.equal(res.status, 500)
     const json = await res.json()
-    assert.equal(json.ok, true)
-    assert.equal(json.status, 'running')
-    assert.ok(json.allowed > 0, 'Allowed count should be positive')
-    assert.ok(json.queuedRemainder >= 0, 'Queued remainder should be >= 0')
-    assert.ok(json.warmup, 'Warmup object should be returned')
+    assert.equal(json.ok, false)
+    assert.notEqual(json.status, 'running')
+    assert.match(json.error, /Starting the campaign failed/)
   } finally {
     process.env.SMTP_HOST = origHost
     process.env.SMTP_USER = origUser

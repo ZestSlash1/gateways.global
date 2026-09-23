@@ -16,7 +16,10 @@ export interface MailcowResponseItem {
 
 function getMailcowConfig() {
   const apiUrl = (process.env.MAILCOW_API_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '')
-  const apiKey = (process.env.MAILCOW_API_KEY || '56f749a0c1b7b2e31e79bfab6bb34ceba418c552').trim()
+  // No built-in fallback: a key used to be hardcoded here (it is in git
+  // history -- rotate it). Missing config is an error, not a default.
+  const apiKey = (process.env.MAILCOW_API_KEY || '').trim()
+  if (!apiKey) throw new Error('MAILCOW_API_KEY is not set')
   return { apiUrl, apiKey }
 }
 
@@ -25,7 +28,6 @@ function getMailcowConfig() {
  * Defaults to 10240 MB (10 GB pooled quota) as requested by user.
  */
 export async function createMailcowMailbox(params: CreateMailboxParams): Promise<{ success: boolean; error?: string }> {
-  const { apiUrl, apiKey } = getMailcowConfig()
   const quota = params.quotaMb ?? 10240
 
   const payload = {
@@ -39,6 +41,7 @@ export async function createMailcowMailbox(params: CreateMailboxParams): Promise
   }
 
   try {
+    const { apiUrl, apiKey } = getMailcowConfig()
     const res = await fetch(`${apiUrl}/api/v1/add/mailbox`, {
       method: 'POST',
       headers: {
@@ -82,8 +85,8 @@ async function mailcowGet<T>(path: string): Promise<T> {
 }
 
 async function mailcowPost(path: string, payload: unknown): Promise<{ success: boolean; error?: string }> {
-  const { apiUrl, apiKey } = getMailcowConfig()
   try {
+    const { apiUrl, apiKey } = getMailcowConfig()
     const res = await fetch(`${apiUrl}/api/v1/${path}`, {
       method: 'POST',
       headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
@@ -169,8 +172,8 @@ export async function addMailcowSendingDomain(domain: string): Promise<{ success
  * Deletes a mailbox in Mailcow via its local REST API.
  */
 export async function deleteMailcowMailbox(mailboxEmail: string): Promise<{ success: boolean; error?: string }> {
-  const { apiUrl, apiKey } = getMailcowConfig()
   try {
+    const { apiUrl, apiKey } = getMailcowConfig()
     const res = await fetch(`${apiUrl}/api/v1/delete/mailbox`, {
       method: 'POST',
       headers: {

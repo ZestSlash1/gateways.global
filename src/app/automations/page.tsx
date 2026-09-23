@@ -24,7 +24,9 @@ const JOBS: BackgroundJob[] = [
       'Rolls each mailbox forward one day: raises its cap ~20% after a clean day of sending, holds it after a day without sends, and halves it on a bounce or complaint breach.',
     schedule: 'Daily at 00:05 UTC',
     Icon: Flame,
-    auditActions: ['warmup_advance', 'warmup_rollback'],
+    // warmup_hold is what a night without sends writes -- the usual case
+    // while nothing is running.
+    auditActions: ['warmup_advance', 'warmup_rollback', 'warmup_hold'],
   },
   {
     id: 'bounce-guard',
@@ -71,24 +73,38 @@ const JOBS: BackgroundJob[] = [
 function formatWhen(iso?: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
+  // UTC, like the schedules above.
+  return Number.isNaN(d.getTime())
+    ? '—'
+    : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC'
 }
 
 export default function AutomationsPage() {
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
-  const [loaded, setLoaded] = useState(false)
+  // Newest entry per job (undefined = none, 'error' = read failed). Each job
+  // is queried for its own actions: the newest-100 scan used to miss them.
+  const [latest, setLatest] = useState<Record<string, AuditLogEntry | null | 'error'>>({})
 
   useEffect(() => {
-    fetchAuditLog({ limit: 100 })
-      .then((data) => setAuditLogs(data || []))
-      .catch((err) => console.error('Failed to load audit logs:', err))
-      .finally(() => setLoaded(true))
+    let cancelled = false
+    for (const job of JOBS) {
+      if (!job.auditActions) continue
+      fetchAuditLog({ actions: job.auditActions, limit: 1 })
+        .then((rows) => !cancelled && setLatest((prev) => ({ ...prev, [job.id]: rows[0] ?? null })))
+        .catch((err) => {
+          console.error(`Failed to load last run of ${job.id}:`, err)
+          if (!cancelled) setLatest((prev) => ({ ...prev, [job.id]: 'error' }))
+        })
+    }
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const lastRun = (job: BackgroundJob): string => {
     if (!job.auditActions) return 'Not recorded'
-    if (!loaded) return 'Loading…'
-    const hit = auditLogs.find((l) => job.auditActions!.includes(l.action))
+    const hit = latest[job.id]
+    if (hit === undefined) return 'Loading…'
+    if (hit === 'error') return 'Could not load'
     return hit ? formatWhen(hit.created_at) : 'No runs recorded yet'
   }
 
