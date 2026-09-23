@@ -28,7 +28,7 @@ import {
 } from 'lucide-react'
 import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
 
-type TabType = 'all' | 'drafts' | 'scheduled' | 'sending' | 'complete'
+type TabType = 'all' | 'drafts' | 'paused' | 'sending' | 'complete'
 
 export function CampaignsTableView() {
   const router = useRouter()
@@ -40,14 +40,33 @@ export function CampaignsTableView() {
     pauseCampaign,
     cancelCampaign,
     modifyCampaign,
+    loadRealData,
   } = useCampaignStore()
+
+  // Keep status/progress moving without a reload (it used to load once).
+  React.useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') loadRealData()
+    }, 15000)
+    return () => clearInterval(interval)
+  }, [loadRealData])
+
+  // Server errors from start/pause/cancel/delete/modify (they used to be swallowed).
+  const [actionError, setActionError] = useState<string | null>(null)
+  const runAction = async (action: () => Promise<void>) => {
+    setActionError(null)
+    try {
+      await action()
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+    }
+  }
 
   const [activeTab, setActiveTab] = useState<TabType>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
-  const [timeRange, setTimeRange] = useState('30')
+  const [timeRange, setTimeRange] = useState('all')
   const [sortBy, setSortBy] = useState<'date' | 'name' | 'audience'>('date')
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
 
   // Three dots action menu and modal state
   const [activeMenuCampaignId, setActiveMenuCampaignId] = useState<string | null>(null)
@@ -55,14 +74,12 @@ export function CampaignsTableView() {
   const [editFormData, setEditFormData] = useState<{
     name: string
     subject: string
-    status: Campaign['status']
     minDelaySeconds: number
     maxDelaySeconds: number
     maxPerHour: number
   }>({
     name: '',
     subject: '',
-    status: 'draft',
     minDelaySeconds: 20,
     maxDelaySeconds: 45,
     maxPerHour: 180,
@@ -85,7 +102,7 @@ export function CampaignsTableView() {
     return {
       all: campaigns.length,
       drafts: campaigns.filter((c) => c.status === 'draft').length,
-      scheduled: campaigns.filter((c) => c.status === 'paused').length,
+      paused: campaigns.filter((c) => c.status === 'paused').length,
       sending: campaigns.filter((c) => c.status === 'running').length,
       complete: campaigns.filter((c) => c.status === 'completed').length,
     }
@@ -93,10 +110,12 @@ export function CampaignsTableView() {
 
   // Filter & Search Logic
   const filteredCampaigns = useMemo(() => {
-    return campaigns.filter((c) => {
+    const since = timeRange === 'all' ? 0 : Date.now() - Number(timeRange) * 24 * 3600 * 1000
+    const list = campaigns.filter((c) => {
+      if (since && new Date(c.createdAt).getTime() < since) return false
       // Tab matching
       if (activeTab === 'drafts' && c.status !== 'draft') return false
-      if (activeTab === 'scheduled' && c.status !== 'paused') return false
+      if (activeTab === 'paused' && c.status !== 'paused') return false
       if (activeTab === 'sending' && c.status !== 'running') return false
       if (activeTab === 'complete' && c.status !== 'completed') return false
 
@@ -113,37 +132,40 @@ export function CampaignsTableView() {
 
       return true
     })
-  }, [campaigns, activeTab, statusFilter, searchQuery])
+    return [...list].sort((a, b) =>
+      sortBy === 'name'
+        ? a.name.localeCompare(b.name)
+        : sortBy === 'audience'
+          ? b.totalLeads - a.totalLeads
+          : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    )
+  }, [campaigns, activeTab, statusFilter, searchQuery, timeRange, sortBy])
 
-  const toggleSelectAll = () => {
-    if (selectedIds.size === filteredCampaigns.length) {
-      setSelectedIds(new Set())
-    } else {
-      setSelectedIds(new Set(filteredCampaigns.map((c) => c.id)))
-    }
+  const exportCsv = () => {
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const header = ['Name', 'Status', 'Created (UTC)', 'Leads', 'Sent', 'Delivered', 'Bounced', 'Clicked', 'Opened (if tracked)']
+    const rows = filteredCampaigns.map((c) => [
+      c.name,
+      c.status,
+      new Date(c.createdAt).toISOString().slice(0, 16).replace('T', ' '),
+      c.totalLeads,
+      c.sentCount,
+      c.deliveredCount,
+      c.bouncedCount,
+      c.clickedCount ?? 0,
+      c.throttling?.trackOpens ? c.openedCount : '',
+    ])
+    const csv = [header, ...rows].map((r) => r.map(esc).join(',')).join('\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'campaigns.csv'
+    a.click()
+    URL.revokeObjectURL(url)
   }
 
-  const toggleSelect = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation()
-    const next = new Set(selectedIds)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
-    setSelectedIds(next)
-  }
-
-  const getTypeBadge = (name: string) => {
-    const lower = name.toLowerCase()
-    if (lower.includes('sale') || lower.includes('winback') || lower.includes('offer')) {
-      return { label: 'Promotion', bg: 'bg-[#EBF3FE] text-[#3382F9] border-[#3382F9]/20' }
-    }
-    if (lower.includes('alert') || lower.includes('stock')) {
-      return { label: 'Stock out', bg: 'bg-[#FEF4E6] text-[#D97706] border-[#F79009]/20' }
-    }
-    if (lower.includes('newsletter') || lower.includes('digest')) {
-      return { label: 'Newsletter', bg: 'bg-[#F4EFFE] text-[#7C3AED] border-[#7C3AED]/20' }
-    }
-    return { label: 'Automation', bg: 'bg-[#E8F8EE] text-[#2E8B57] border-[#6DC786]/20' }
-  }
+  const sendingDomainsOf = (c: Campaign) =>
+    Array.from(new Set((c.throttling?.selectedMailboxes || []).map((m) => m.split('@')[1]).filter(Boolean))).sort()
 
   const getStatusPill = (status: Campaign['status']) => {
     switch (status) {
@@ -165,7 +187,7 @@ export function CampaignsTableView() {
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#EBF3FE] text-[#3382F9] border border-[#3382F9]/25">
             <Clock className="w-3 h-3" />
-            Scheduled
+            Paused
           </span>
         )
       case 'draft':
@@ -188,14 +210,16 @@ export function CampaignsTableView() {
             Campaigns
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Manage every campaign from a single hub: status, audience engagement, and deliverability.
+            Every campaign in the workspace. Sends are limited by each mailbox's daily warmup cap.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className="flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200/80 rounded-full text-xs font-semibold text-slate-700 shadow-xs transition-colors"
+            onClick={exportCsv}
+            disabled={filteredCampaigns.length === 0}
+            className="flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200/80 rounded-full text-xs font-semibold text-slate-700 shadow-xs transition-colors disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5 text-slate-500" />
             <span>Export CSV</span>
@@ -211,6 +235,10 @@ export function CampaignsTableView() {
         </div>
       </div>
 
+      {actionError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">{actionError}</div>
+      )}
+
       {/* Tabs & Filters Card */}
       <div className="dispatch-card p-4 space-y-4">
         {/* Status Pill Tabs */}
@@ -219,7 +247,7 @@ export function CampaignsTableView() {
             [
               { id: 'all', label: 'All', count: counts.all },
               { id: 'drafts', label: 'Drafts', count: counts.drafts },
-              { id: 'scheduled', label: 'Scheduled', count: counts.scheduled },
+              { id: 'paused', label: 'Paused', count: counts.paused },
               { id: 'sending', label: 'Sending', count: counts.sending },
               { id: 'complete', label: 'Complete', count: counts.complete },
             ] as const
@@ -272,7 +300,7 @@ export function CampaignsTableView() {
             >
               <option value="all">All statuses</option>
               <option value="running">Sending</option>
-              <option value="paused">Scheduled</option>
+              <option value="paused">Paused</option>
               <option value="draft">Draft</option>
               <option value="completed">Completed</option>
             </select>
@@ -282,19 +310,20 @@ export function CampaignsTableView() {
               onChange={(e) => setTimeRange(e.target.value)}
               className="px-3 py-1.5 bg-slate-50 border border-slate-200/70 rounded-full text-xs text-slate-700 font-medium focus:outline-none focus:border-[#3382F9]"
             >
-              <option value="7">Last 7 days</option>
-              <option value="30">Last 30 days</option>
-              <option value="90">Last 90 days</option>
+              <option value="all">Created: any time</option>
+              <option value="7">Created: last 7 days</option>
+              <option value="30">Created: last 30 days</option>
+              <option value="90">Created: last 90 days</option>
             </select>
 
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as 'date' | 'name' | 'audience')}
               className="px-3 py-1.5 bg-slate-50 border border-slate-200/70 rounded-full text-xs text-slate-700 font-medium focus:outline-none focus:border-[#3382F9]"
             >
               <option value="date">Sort by: Date Created</option>
               <option value="name">Sort by: Name</option>
-              <option value="audience">Sort by: Audience</option>
+              <option value="audience">Sort by: Leads</option>
             </select>
           </div>
         </div>
@@ -306,43 +335,35 @@ export function CampaignsTableView() {
           <table className="w-full min-w-[760px] text-left text-xs border-collapse">
             <thead>
               <tr className="bg-slate-50/75 border-b border-slate-100 text-slate-500 font-semibold text-[11px] select-none">
-                <th className="py-3 px-4 w-10">
-                  <input
-                    type="checkbox"
-                    checked={
-                      selectedIds.size > 0 &&
-                      selectedIds.size === filteredCampaigns.length
-                    }
-                    onChange={toggleSelectAll}
-                    className="rounded-xs border-slate-300 text-[#3382F9] focus:ring-[#3382F9]"
-                  />
-                </th>
                 <th className="py-3 px-4 font-semibold">Campaign</th>
-                <th className="py-3 px-3 font-semibold">Type</th>
+                <th className="py-3 px-3 font-semibold">Sending from</th>
                 <th className="py-3 px-3 font-semibold">Status</th>
-                <th className="py-3 px-3 font-semibold text-right">Audience</th>
-                <th className="py-3 px-3 font-semibold text-right">Open</th>
-                <th className="py-3 px-3 font-semibold text-right">Click</th>
+                <th className="py-3 px-3 font-semibold text-right">Leads</th>
+                <th className="py-3 px-3 font-semibold text-right" title="Unique opens ÷ sent; only when open tracking is on">Open</th>
+                <th className="py-3 px-3 font-semibold text-right" title="Unique clickers ÷ delivered">Click</th>
                 <th className="py-3 px-4 font-semibold">Progress</th>
                 <th className="py-3 px-3 w-10"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
+              {filteredCampaigns.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
+                    {campaigns.length === 0 ? 'No campaigns yet.' : 'No campaigns match these filters.'}
+                  </td>
+                </tr>
+              )}
               {filteredCampaigns.map((camp) => {
-                const isSelected = selectedIds.has(camp.id)
-                const typeInfo = getTypeBadge(camp.name)
+                const domains = sendingDomainsOf(camp)
                 const progressPct =
-                  camp.totalLeads > 0
-                    ? Math.round((camp.sentCount / camp.totalLeads) * 100)
-                    : 100
-                const openPct =
-                  camp.sentCount > 0
-                    ? ((camp.openedCount / camp.sentCount) * 100).toFixed(1)
-                    : '0.0'
+                  camp.totalLeads > 0 ? Math.min(100, Math.round((camp.sentCount / camp.totalLeads) * 100)) : 0
+                const openPct = !camp.throttling?.trackOpens
+                  ? 'Off'
+                  : camp.sentCount > 0
+                    ? `${((camp.openedCount / camp.sentCount) * 100).toFixed(1)}%`
+                    : '—'
                 const clickPct =
-                  camp.sentCount > 0
-                    ? ((((camp.clickedCount ?? camp.repliedCount) / camp.sentCount) * 100).toFixed(1))
-                    : '0.0'
+                  camp.deliveredCount > 0 ? `${(((camp.clickedCount ?? 0) / camp.deliveredCount) * 100).toFixed(1)}%` : '—'
 
                 return (
                   <tr
@@ -350,19 +371,6 @@ export function CampaignsTableView() {
                     onClick={() => router.push(`/campaigns/${camp.id}`)}
                     className="hover:bg-[#F8FAFC] transition-colors cursor-pointer group"
                   >
-                    {/* Checkbox */}
-                    <td
-                      className="py-3.5 px-4"
-                      onClick={(e) => toggleSelect(camp.id, e)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => {}}
-                        className="rounded-xs border-slate-300 text-[#3382F9] focus:ring-[#3382F9]"
-                      />
-                    </td>
-
                     {/* Campaign Name & Toggle */}
                     <td className="py-3.5 px-4 font-medium text-slate-900">
                       <div className="flex items-center gap-2.5">
@@ -370,7 +378,7 @@ export function CampaignsTableView() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation()
-                            toggleCampaignStatus(camp.id)
+                            runAction(() => toggleCampaignStatus(camp.id))
                           }}
                           className={`w-7 h-4 rounded-full p-0.5 transition-colors ${
                             camp.status === 'running'
@@ -390,19 +398,15 @@ export function CampaignsTableView() {
                             {camp.name}
                           </span>
                           <span className="block text-[10px] text-slate-400 font-normal">
-                            {camp.domain}
+                            Created {new Date(camp.createdAt).toISOString().slice(0, 10)}
                           </span>
                         </div>
                       </div>
                     </td>
 
-                    {/* Type Badge */}
-                    <td className="py-3.5 px-3">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${typeInfo.bg}`}
-                      >
-                        {typeInfo.label}
-                      </span>
+                    {/* Domains of the campaign's mailbox pool */}
+                    <td className="py-3.5 px-3 text-[11px] text-slate-600">
+                      {domains.length > 0 ? domains.join(', ') : <span className="text-slate-400">not set</span>}
                     </td>
 
                     {/* Status Pill */}
@@ -417,12 +421,12 @@ export function CampaignsTableView() {
 
                     {/* Open Rate */}
                     <td className="py-3.5 px-3 text-right font-bold text-slate-800">
-                      {openPct}%
+                      {openPct}
                     </td>
 
                     {/* Click Rate */}
                     <td className="py-3.5 px-3 text-right font-bold text-slate-800">
-                      {clickPct}%
+                      {clickPct}
                     </td>
 
                     {/* Progress Bar */}
@@ -470,7 +474,7 @@ export function CampaignsTableView() {
                             <button
                               type="button"
                               onClick={() => {
-                                resumeCampaign(camp.id)
+                                runAction(() => resumeCampaign(camp.id))
                                 setActiveMenuCampaignId(null)
                               }}
                               className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 rounded-xl transition-colors cursor-pointer"
@@ -483,7 +487,7 @@ export function CampaignsTableView() {
                             <button
                               type="button"
                               onClick={() => {
-                                pauseCampaign(camp.id)
+                                runAction(() => pauseCampaign(camp.id))
                                 setActiveMenuCampaignId(null)
                               }}
                               className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 rounded-xl transition-colors cursor-pointer"
@@ -501,7 +505,6 @@ export function CampaignsTableView() {
                               setEditFormData({
                                 name: camp.name,
                                 subject: camp.subject,
-                                status: camp.status,
                                 minDelaySeconds: camp.throttling?.minDelaySeconds ?? 20,
                                 maxDelaySeconds: camp.throttling?.maxDelaySeconds ?? 45,
                                 maxPerHour: camp.throttling?.maxPerHour ?? 180,
@@ -519,7 +522,7 @@ export function CampaignsTableView() {
                             <button
                               type="button"
                               onClick={() => {
-                                cancelCampaign(camp.id)
+                                runAction(() => cancelCampaign(camp.id))
                                 setActiveMenuCampaignId(null)
                               }}
                               className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-orange-700 hover:bg-orange-50 rounded-xl transition-colors cursor-pointer"
@@ -565,7 +568,7 @@ export function CampaignsTableView() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900">Modify Campaign</h3>
-                  <p className="text-xs text-slate-400">Update configuration, subject, and dispatch throttling</p>
+                  <p className="text-xs text-slate-400">Name, subject and send spacing. Use Pause/Resume/Cancel for status.</p>
                 </div>
               </div>
               <button
@@ -580,17 +583,17 @@ export function CampaignsTableView() {
             <form
               onSubmit={(e) => {
                 e.preventDefault()
-                modifyCampaign(editingCampaign.id, {
+                const id = editingCampaign.id
+                runAction(() => modifyCampaign(id, {
                   name: editFormData.name,
                   subject: editFormData.subject,
-                  status: editFormData.status,
                   throttling: {
                     ...editingCampaign.throttling,
                     minDelaySeconds: editFormData.minDelaySeconds,
                     maxDelaySeconds: editFormData.maxDelaySeconds,
                     maxPerHour: editFormData.maxPerHour,
                   },
-                })
+                }))
                 setEditingCampaign(null)
               }}
               className="space-y-4 text-xs"
@@ -618,26 +621,14 @@ export function CampaignsTableView() {
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
-                  <select
-                    value={editFormData.status}
-                    onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value as any })}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:bg-white focus:border-[#3382F9] focus:outline-none"
-                  >
-                    <option value="running">Sending</option>
-                    <option value="paused">Scheduled / Paused</option>
-                    <option value="draft">Draft</option>
-                    <option value="completed">Completed</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Max Speed (Emails / Hr)</label>
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Max per hour, per mailbox (spacing only; the daily warmup cap still applies)
+                  </label>
                   <input
                     type="number"
                     min="1"
-                    max="5000"
+                    max="360"
                     value={editFormData.maxPerHour}
                     onChange={(e) => setEditFormData({ ...editFormData, maxPerHour: Number(e.target.value) })}
                     className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:bg-white focus:border-[#3382F9] focus:outline-none"
@@ -701,7 +692,7 @@ export function CampaignsTableView() {
             <div>
               <h3 className="text-sm font-bold text-slate-900">Delete Campaign?</h3>
               <p className="text-xs text-slate-500 mt-1">
-                Are you sure you want to delete this campaign? Any pending queued recipients will be permanently removed.
+                Deletes the campaign and all its queue rows, including the record of who was already sent to. Daily send totals on the dashboard are kept.
               </p>
             </div>
             <div className="flex items-center justify-end gap-2 pt-2">
@@ -715,8 +706,9 @@ export function CampaignsTableView() {
               <button
                 type="button"
                 onClick={() => {
-                  deleteCampaign(deleteConfirmCampaignId)
+                  const id = deleteConfirmCampaignId
                   setDeleteConfirmCampaignId(null)
+                  runAction(() => deleteCampaign(id))
                 }}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors"
               >

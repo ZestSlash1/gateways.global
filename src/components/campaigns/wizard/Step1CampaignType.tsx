@@ -8,7 +8,6 @@ import {
   Sparkles,
   CheckCircle2,
   HelpCircle,
-  TrendingUp,
   Clock,
   Flame,
 } from 'lucide-react'
@@ -31,8 +30,6 @@ interface CampaignTypeOption {
   description: string
   icon: React.ComponentType<{ className?: string }>
   badge?: string
-  stat: string
-  statLabel: string
   recommended?: boolean
 }
 
@@ -42,42 +39,31 @@ const CAMPAIGN_OPTIONS: CampaignTypeOption[] = [
     title: 'Inbound Callback Outreach',
     subtitle: 'Direct-to-Phone Lead Generation',
     description:
-      'Centers outbound emails on a prominent telephone callback banner with one-click dial, live operating hours, and mobile QR scan.',
+      'Email that asks the recipient to call you. The phone number you enter in step 3 is added as plain text with a tel: link.',
     icon: PhoneCall,
-    badge: 'RECOMMENDED',
-    stat: '14.8%',
-    statLabel: 'Avg. Callback Rate',
-    recommended: true,
   },
   {
     id: 'high-volume-blast',
     title: 'High-Volume Cold Blast',
     subtitle: 'Scaled Multi-Mailbox Blitz',
     description:
-      'High-throughput cold outbound routed across warmed Google & Microsoft accounts with randomized delay jitter to evade spam filters.',
+      'Cold email to a large list, sent round-robin from your mailbox pool. Volume is capped by each mailbox\'s warmup (20 to 150/day).',
     icon: Rocket,
-    stat: '50k/day',
-    statLabel: 'Max Ramp Velocity',
   },
   {
     id: 'enterprise-leadgen',
     title: 'Enterprise Lead Gen',
     subtitle: 'Executive Multi-Touch Outreach',
     description:
-      'Hyper-personalized consultative messaging targeting C-suite and VP buyers with dedicated dedicated caller ID routing.',
+      'Personalized outreach to a smaller list of decision makers, using merge fields from your CSV columns.',
     icon: ShieldCheck,
-    stat: '99.4%',
-    statLabel: 'Inbox Placement',
   },
   {
     id: 'newsletter',
     title: 'Newsletter & Announcements',
     subtitle: 'High-Deliverability Broadcast',
-    description:
-      'Clean product updates, feature release digests, and subscriber engagement broadcasts with feedback channels.',
+    description: 'Updates or announcements to people who opted in.',
     icon: Sparkles,
-    stat: '42.6%',
-    statLabel: 'Avg. Open Rate',
   },
 ]
 
@@ -104,8 +90,8 @@ export function Step1CampaignType({
           Select Campaign Strategy & Goal
         </h2>
         <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl">
-          Choose your outreach objective. Our proven <strong className="text-slate-800">Inbound Callback</strong> engine
-          drives prospects directly to your sales desk via live click-to-call banners and scannable QR codes.
+          The type is a label for your own reference; it doesn&apos;t change how mail is sent. (The cards used to show
+          made-up benchmark numbers.)
         </p>
       </div>
 
@@ -147,7 +133,7 @@ export function Step1CampaignType({
             className="w-full px-4 py-2.5 rounded-2xl text-xs sm:text-sm border border-slate-200 focus:outline-none focus:border-[#3382F9] focus:ring-2 focus:ring-[#3382F9]/20 transition-all font-medium"
           />
           <span className="text-[11px] text-slate-400 mt-1 block">
-            Tracked on your live dashboard performance telemetry.
+            For your reference only; saved with this draft in this browser.
           </span>
         </div>
       </div>
@@ -222,14 +208,6 @@ export function Step1CampaignType({
                   </p>
                 </div>
 
-                {/* Bottom Stat Pill */}
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                  <span className="text-[11px] text-slate-400 font-medium">{opt.statLabel}</span>
-                  <div className="flex items-center gap-1 text-xs font-bold text-slate-900">
-                    <TrendingUp className="w-3.5 h-3.5 text-[#6DC786]" />
-                    <span>{opt.stat}</span>
-                  </div>
-                </div>
               </div>
             )
           })}

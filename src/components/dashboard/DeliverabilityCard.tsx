@@ -3,15 +3,15 @@
 import React, { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { AlertTriangle, TrendingUp } from 'lucide-react'
+import { WARMUP_START_CAP, WARMUP_TARGET_CAP, warmupScheduleCaps } from '@/lib/warmup-guard'
 
 type DomainDnsSummary = { domain: string; state: string; dnsStatus: 'verified' | 'warning' | 'failed' }
 
 interface DeliverabilityCardProps {
-  score?: number
-  spamRate?: number
-  bounceRate?: number
+  /** Highest ramp_day (calendar days since the mailbox started) among sending mailboxes. */
   rampDay?: number
-  totalRampDays?: number
+  /** Today's cap of each sending mailbox. */
+  mailboxCaps?: number[]
   dailyCap?: number
   sentToday?: number
   remainingToday?: number
@@ -36,11 +36,12 @@ interface DeliverabilityCardProps {
 }
 
 export function DeliverabilityCard({
-  rampDay = 2,
-  dailyCap = 20,
+  rampDay = 0,
+  mailboxCaps = [],
+  dailyCap = 0,
   sentToday = 0,
-  remainingToday = 20,
-  targetCap = 150,
+  remainingToday = 0,
+  targetCap = WARMUP_TARGET_CAP,
   bounceRateYesterday = 0,
   complaintRateYesterday = 0,
   sentYesterday = 0,
@@ -71,18 +72,23 @@ export function DeliverabilityCard({
   const verifiedCount = sendingDomains.filter((d) => d.dnsStatus === 'verified').length
   const usedPercent = dailyCap > 0 ? Math.min(100, Math.round((sentToday / dailyCap) * 100)) : 0
 
-  // Cold-outreach ramp (see WARMUP_* in lib/warmup-guard.ts): +20%/clean day from 20 to 150
-  const adaptiveTiers = [
-    { label: 'Day 1', cap: '20', minDay: 1 },
-    { label: 'Day 2', cap: '25', minDay: 2 },
-    { label: 'Day 3', cap: '30', minDay: 3 },
-    { label: 'Day 4', cap: '36', minDay: 4 },
-    { label: 'Day 5', cap: '43', minDay: 5 },
-    { label: 'Day 6', cap: '52', minDay: 6 },
-    { label: 'Day 8', cap: '74', minDay: 8 },
-    { label: 'Day 10', cap: '107', minDay: 10 },
-    { label: 'Day 12+', cap: '150', minDay: 12 },
-  ]
+  // The ramp is per mailbox and moves on clean sending days (+20%, min +5),
+  // not calendar days: ramp_day also advances on days with no sends. So the
+  // schedule is indexed by clean days and "you are here" comes from the caps.
+  const schedule = warmupScheduleCaps(WARMUP_START_CAP, targetCap)
+  const stepOf = (cap: number) => {
+    let idx = 0
+    schedule.forEach((c, i) => {
+      if (cap >= c) idx = i
+    })
+    return idx
+  }
+  const currentSteps = new Set(mailboxCaps.map(stepOf))
+  const lowestCap = mailboxCaps.length > 0 ? Math.min(...mailboxCaps) : 0
+  const cleanDaysLeft = mailboxCaps.length > 0 ? schedule.length - 1 - stepOf(lowestCap) : null
+  const shownSteps = schedule
+    .map((cap, i) => ({ cap, i }))
+    .filter(({ i }) => i <= 6 || i % 2 === 0 || i === schedule.length - 1)
 
   return (
     <div className="dispatch-card p-5 flex flex-col justify-between">
@@ -93,7 +99,11 @@ export function DeliverabilityCard({
             <h3 className="font-bold text-sm text-slate-900 tracking-tight flex items-center gap-2">
               <span>Deliverability & Warmup</span>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                Day {rampDay} Adaptive Ramp
+                {mailboxCaps.length === 0
+                  ? 'No sending mailboxes'
+                  : lowestCap === Math.max(...mailboxCaps)
+                    ? `${lowestCap}/day per mailbox`
+                    : `${lowestCap}–${Math.max(...mailboxCaps)}/day per mailbox`}
               </span>
             </h3>
             <p className="text-[11px] text-slate-400 mt-0.5">
@@ -160,19 +170,23 @@ export function DeliverabilityCard({
           <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 mb-1.5">
             <span className="flex items-center gap-1">
               <TrendingUp className="w-3.5 h-3.5 text-indigo-600" />
-              <span>Adaptive Ramp Schedule:</span>
+              <span>Warmup ramp (per mailbox):</span>
             </span>
             <span className="text-[10px] font-mono text-slate-500 font-normal">
               {sentToday} sent today • {remainingToday} remaining
             </span>
           </div>
-          <div className="grid grid-cols-9 gap-1 items-end pt-1">
-            {adaptiveTiers.map((tier) => {
-              const isCurrent = rampDay === tier.minDay || (tier.minDay === 12 && rampDay >= 12)
-              const isPast = !isCurrent && tier.minDay < rampDay
+          <div
+            className="grid gap-1 items-end pt-1"
+            style={{ gridTemplateColumns: `repeat(${shownSteps.length}, minmax(0, 1fr))` }}
+          >
+            {shownSteps.map(({ cap, i }) => {
+              const isCurrent = currentSteps.has(i)
+              const isPast = !isCurrent && lowestCap > 0 && i < stepOf(lowestCap)
+              const label = i === schedule.length - 1 ? `${i}+` : String(i)
 
               return (
-                <div key={tier.label} className="flex flex-col items-center gap-1 group">
+                <div key={i} className="flex flex-col items-center gap-1 group">
                   <div
                     className={`w-full h-7 rounded-md flex items-center justify-center text-[8px] font-mono font-bold transition-all ${
                       isCurrent
@@ -181,20 +195,27 @@ export function DeliverabilityCard({
                         ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                         : 'bg-slate-100 text-slate-400 border border-slate-200'
                     }`}
-                    title={`${tier.label}: target cap of ~${tier.cap} emails/day`}
+                    title={`After ${i} clean sending day${i === 1 ? '' : 's'}: ${cap} emails/day per mailbox`}
                   >
-                    {tier.cap}
+                    {cap}
                   </div>
                   <span
                     className={`text-[7px] font-medium leading-none text-center ${
                       isCurrent ? 'font-bold text-indigo-700' : 'text-slate-400'
                     }`}
                   >
-                    {tier.label}
+                    {label}
                   </span>
                 </div>
               )
             })}
+          </div>
+          <div className="mt-1.5 text-[10px] text-slate-400">
+            Numbers under the bars = clean sending days. A day with no sends doesn&apos;t count; a bad day halves the cap.
+            {cleanDaysLeft !== null &&
+              (cleanDaysLeft > 0
+                ? ` ~${cleanDaysLeft} more clean day${cleanDaysLeft === 1 ? '' : 's'} to ${targetCap}/day.`
+                : ` All sending mailboxes are at ${targetCap}/day.`)}
           </div>
         </div>
       </div>
@@ -224,17 +245,9 @@ export function DeliverabilityCard({
         </div>
 
         <div className="flex items-center justify-between text-xs">
-          <span className="text-slate-500">Complaint rate</span>
-          <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-            {sentYesterday === 0 ? (
-              <span className="text-slate-400 font-normal">—</span>
-            ) : (
-              <>
-                <span className={`w-2 h-2 rounded-full ${complaintRateYesterday <= 0.1 ? 'bg-[#6DC786]' : 'bg-[#E11D48]'}`} />
-                {complaintRateYesterday <= 0.1 ? 'Clean' : 'Breach'} ({complaintRateYesterday.toFixed(3)}%)
-                {complaintsYesterday > 0 && <span className="text-[10px] text-slate-400 font-normal">({complaintsYesterday})</span>}
-              </>
-            )}
+          <span className="text-slate-500">Spam complaints</span>
+          <span className="text-slate-400 font-normal" title="No feedback loop is connected, so complaints are never recorded.">
+            Not tracked
           </span>
         </div>
 

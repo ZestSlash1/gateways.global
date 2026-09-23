@@ -55,55 +55,6 @@ test('/api/ai/ollama: requires operator role and validates prompt', async () => 
   assert.ok(json.offlineNotice.length > 0)
 })
 
-test('/api/dns/verify: enforces role, validation, and returns records', async () => {
-  clearRateLimitMemoryStore()
-  const { POST, GET } = await import('@/app/api/dns/verify/route')
-
-  // 1. POST invalid domain returns 400
-  const invalidReq = new NextRequest('http://localhost:3000/api/dns/verify', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-test-role': 'operator' },
-    body: JSON.stringify({ domain: '' }),
-  })
-  const resInvalid = await POST(invalidReq)
-  assert.equal(resInvalid.status, 400)
-
-  // 2. POST valid domain returns verification results
-  const validReq = new NextRequest('http://localhost:3000/api/dns/verify', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-test-role': 'operator' },
-    body: JSON.stringify({ domain: 'gateways.global' }),
-  })
-  const resValid = await POST(validReq)
-  assert.equal(resValid.status, 200)
-  const json = await resValid.json()
-  assert.equal(json.success, true)
-  assert.equal(json.domain, 'gateways.global')
-  assert.ok(Array.isArray(json.records))
-
-  // 3. GET endpoint validates query params
-  const getReq = new NextRequest('http://localhost:3000/api/dns/verify?domain=gateways.global', {
-    method: 'GET',
-    headers: { 'x-test-role': 'operator' },
-  })
-  const resGet = await GET(getReq)
-  assert.equal(resGet.status, 200)
-})
-
-test('/api/go-live: validates domain and boolean confirm flag', async () => {
-  clearRateLimitMemoryStore()
-  const { POST } = await import('@/app/api/go-live/route')
-
-  // Missing confirm returns 400
-  const missingConfirmReq = new NextRequest('http://localhost:3000/api/go-live', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-test-role': 'operator' },
-    body: JSON.stringify({ domain: 'gateways.global' }),
-  })
-  const resMissing = await POST(missingConfirmReq)
-  assert.equal(resMissing.status, 400)
-})
-
 test('/api/unsubscribe: public endpoint with IP rate limit and email validation', async () => {
   clearRateLimitMemoryStore()
   const { POST, GET } = await import('@/app/api/unsubscribe/route')

@@ -11,9 +11,6 @@ import {
   BarChart3,
   GitFork,
   Settings,
-  Search,
-  Globe,
-  Bell,
   Menu,
   X,
   Sparkles,
@@ -27,7 +24,6 @@ export function AppNavbar() {
   const pathname = usePathname()
   const router = useRouter()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [hasNotification, setHasNotification] = useState(true)
   const [currentUser, setCurrentUser] = useState<{ email?: string; role?: string } | null>(null)
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
@@ -127,39 +123,10 @@ export function AppNavbar() {
           })}
         </div>
 
-        {/* Right: Search, Language, Notification & User Avatar */}
+        {/* Right: user avatar. (A search box, "ENG" language pill and a
+            notification bell with an always-on dot used to sit here; none of
+            them did anything.) */}
         <div className="flex items-center gap-2 sm:gap-2.5">
-          {/* Quick Search */}
-          <div className="hidden sm:flex items-center relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 pointer-events-none" />
-            <input
-              type="text"
-              placeholder="Search..."
-              aria-label="Search"
-              className="w-28 md:w-36 lg:w-44 pl-8 pr-2.5 py-1.5 bg-slate-100/80 hover:bg-slate-100 focus:bg-white border border-slate-200/60 focus:border-[#3382F9] rounded-full text-xs text-slate-800 placeholder-slate-400 focus:outline-none transition-all duration-150"
-            />
-          </div>
-
-          {/* Language Selector Pill */}
-          <div className="hidden md:flex items-center gap-1 px-2.5 py-1.5 bg-slate-100/80 hover:bg-slate-100 rounded-full text-xs font-medium text-slate-700 cursor-pointer border border-slate-200/50 transition-colors">
-            <Globe className="w-3.5 h-3.5 text-slate-500" />
-            <span>ENG</span>
-            <span className="text-[10px] text-slate-500">▾</span>
-          </div>
-
-          {/* Notification Bell */}
-          <button
-            type="button"
-            onClick={() => setHasNotification(!hasNotification)}
-            className="relative p-1.5 rounded-full hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors"
-            title="Notifications"
-          >
-            <Bell className="w-4 h-4" />
-            {hasNotification && (
-              <span className="absolute top-1 right-1 w-2 h-2 bg-[#F79009] rounded-full ring-2 ring-white animate-pulse" />
-            )}
-          </button>
-
           {/* User Profile Avatar & Dropdown Menu */}
           <div className="relative profile-menu-container flex items-center gap-2 pl-1 sm:pl-2 border-l border-slate-200/80">
             {currentUser ? (
@@ -171,7 +138,7 @@ export function AppNavbar() {
               >
                 <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#0A041A] to-[#3382F9] p-[1.5px] shadow-sm group-hover:scale-105 transition-transform">
                   <div className="w-full h-full rounded-full bg-white flex items-center justify-center font-bold text-[11px] text-slate-800 uppercase">
-                    {currentUser.email ? currentUser.email.slice(0, 2).toUpperCase() : 'OP'}
+                    {currentUser.email ? currentUser.email.slice(0, 2).toUpperCase() : '?'}
                   </div>
                 </div>
                 <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-[#6DC786] rounded-full ring-2 ring-white" />
@@ -200,7 +167,7 @@ export function AppNavbar() {
                     </span>
                   </div>
                   <div className="text-xs font-bold text-slate-900 truncate">
-                    {currentUser.email || 'operator@gateways.global'}
+                    {currentUser.email || 'Unknown account'}
                   </div>
                   <div className="flex items-center gap-1.5 mt-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
@@ -265,7 +232,7 @@ export function AppNavbar() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between px-2 text-xs">
                   <span className="font-semibold text-slate-800 truncate">
-                    {currentUser.email || 'operator@gateways.global'}
+                    {currentUser.email || 'Unknown account'}
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase">
                     {currentUser.role || 'Operator'}

@@ -5,9 +5,8 @@ import Link from 'next/link'
 import {
   CalendarPlus,
   ArrowDownToLine,
-  Palette,
+  Server,
   BarChart3,
-  MoreVertical,
 } from 'lucide-react'
 
 interface QuickActionsProps {
@@ -18,7 +17,7 @@ export function QuickActions({ onImportClick }: QuickActionsProps) {
   const actions = [
     {
       title: 'Create Campaign',
-      description: 'Start new blast',
+      description: 'Start a new send',
       icon: CalendarPlus,
       href: '/campaigns/new',
       bgClass: 'bg-[#EBF3FE] hover:bg-[#D8E8FE] text-[#3382F9]',
@@ -36,17 +35,17 @@ export function QuickActions({ onImportClick }: QuickActionsProps) {
       iconBg: 'bg-[#6DC786]/15 text-[#1E723D]',
     },
     {
-      title: 'Design Template',
-      description: 'Custom layouts',
-      icon: Palette,
-      href: '/campaigns/new?step=content',
+      title: 'Mailboxes',
+      description: 'Caps, pause, test login',
+      icon: Server,
+      href: '/manage',
       bgClass: 'bg-[#F4EFFE] hover:bg-[#EAE0FD] text-[#7C3AED]',
       borderClass: 'border-[#7C3AED]/20',
       iconBg: 'bg-[#7C3AED]/10 text-[#7C3AED]',
     },
     {
       title: 'View Reports',
-      description: 'Deep telemetry',
+      description: 'Sends and results',
       icon: BarChart3,
       href: '/analytics',
       bgClass: 'bg-[#FEF4E6] hover:bg-[#FEE9CC] text-[#D97706]',
@@ -63,16 +62,7 @@ export function QuickActions({ onImportClick }: QuickActionsProps) {
           <h3 className="font-bold text-sm text-slate-900 tracking-tight">
             Quick actions
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            You can take quick action at a time.
-          </p>
         </div>
-        <button
-          type="button"
-          className="p-1 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100 transition-colors"
-        >
-          <MoreVertical className="w-4 h-4" />
-        </button>
       </div>
 
       {/* 2x2 Grid */}

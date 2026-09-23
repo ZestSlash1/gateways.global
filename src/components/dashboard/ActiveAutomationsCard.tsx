@@ -6,7 +6,13 @@ import { Flame, ShieldCheck, MailWarning, ChevronRight } from 'lucide-react'
 import { useCampaignStore } from '@/lib/campaign-store'
 
 export function ActiveAutomationsCard() {
-  const { rampDay, totalWarmupCap, warmupRemainingToday } = useCampaignStore()
+  const { totalWarmupCap, warmupRemainingToday, lastWarmupRun } = useCampaignStore()
+  // Only the warmup job leaves a trace per run (its audit_log entries). The
+  // other two run on server timers that record nothing unless they act, so
+  // their schedule is shown, not a status.
+  const lastRun = lastWarmupRun
+    ? new Date(lastWarmupRun).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC'
+    : null
 
   return (
     <div className="dispatch-card p-5">
@@ -17,7 +23,7 @@ export function ActiveAutomationsCard() {
             Active Automations
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Automated journeys & safety daemons working 24/7.
+            Server jobs that change what gets sent.
           </p>
         </div>
         <Link
@@ -42,13 +48,14 @@ export function ActiveAutomationsCard() {
                 Adaptive Warmup Engine
               </h4>
               <p className="text-[10px] text-slate-500">
-                <span className="font-semibold text-[#F79009]">Day {rampDay}</span> • {totalWarmupCap} daily cap ({warmupRemainingToday} left)
+                {totalWarmupCap} sends/day across sending mailboxes ({warmupRemainingToday} left today).{' '}
+                {lastRun ? `Last run ${lastRun}.` : 'No run recorded yet.'}
               </p>
             </div>
           </div>
 
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            Active
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+            00:05 UTC
           </span>
         </div>
 
@@ -63,13 +70,13 @@ export function ActiveAutomationsCard() {
                 Bounce Circuit Breaker
               </h4>
               <p className="text-[10px] text-slate-500">
-                <span className="font-semibold text-emerald-600">&lt;2.0%</span> auto-halt protection
+                Pauses a campaign whose bounces pass 2%
               </p>
             </div>
           </div>
 
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            Armed
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+            Every 15 min
           </span>
         </div>
 

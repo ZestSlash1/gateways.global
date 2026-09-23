@@ -4,7 +4,6 @@ import React from 'react'
 import { Card } from '@/components/ui/card'
 import { useAnimatedNumber } from '@/lib/hooks/useAnimatedNumber'
 import {
-  Zap,
   Clock,
   Radio,
   CheckCircle2,
@@ -15,13 +14,15 @@ import {
 export interface BlastTelemetryData {
   id: string
   name: string
-  domain: string
+  /** Domains of the mailboxes the campaign sends from. */
+  sendingDomains: string[]
   status: 'running' | 'paused' | 'completed' | 'draft'
   totalLeads: number
   sentCount: number
   deliveredCount: number
   openedCount: number
-  repliedCount: number
+  clickedCount: number
+  trackOpens: boolean
   bouncedCount?: number
   inboxPlacement?: {
     percentage: number | null
@@ -54,19 +55,12 @@ export function BlastTelemetry({
       ? Math.min(100, Math.round((campaign.sentCount / campaign.totalLeads) * 100))
       : 0
 
-  // Speed estimation
-  const speedMsgsMin = isRunning ? 45 : 0
+  // No speed/ETA: the pace is set by each mailbox's daily warmup cap
+  // (20-150/day), so a campaign drains over days. (This showed a made-up
+  // "45 msgs/min" and an ETA in minutes.)
   const remainingLeads = Math.max(0, campaign.totalLeads - campaign.sentCount)
-  const etaMinutes = speedMsgsMin > 0 ? Math.ceil(remainingLeads / speedMsgsMin) : 0
-  const etaString = !isRunning
-    ? 'Paused'
-    : etaMinutes <= 0
-    ? 'Completing...'
-    : etaMinutes >= 60
-    ? `~${Math.floor(etaMinutes / 60)}h ${etaMinutes % 60}m`
-    : `~${etaMinutes}m remaining`
 
-  const placementText = campaign.inboxPlacement?.displayString || 'Pending'
+  const placementText = campaign.inboxPlacement?.displayString || 'No seed results'
 
   return (
     <Card
@@ -102,11 +96,13 @@ export function BlastTelemetry({
                       isRunning ? 'bg-emerald-500 animate-ping' : 'bg-amber-500'
                     }`}
                   />
-                  {isRunning ? 'BROADCASTING LIVE' : 'PAUSED'}
+                  {isRunning ? 'SENDING' : 'PAUSED'}
                 </span>
               </div>
               <span className="text-[11px] text-slate-400 font-mono">
-                Sending Domain: {campaign.domain}
+                {campaign.sendingDomains.length > 0
+                  ? `Sending from ${campaign.sendingDomains.join(', ')}`
+                  : 'Sending mailboxes not recorded'}
               </span>
             </div>
           </div>
@@ -151,27 +147,16 @@ export function BlastTelemetry({
 
         {/* Telemetry Metric Cards Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-1 text-xs">
-          {/* Speed */}
-          <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
-            <Zap className="w-4 h-4 text-[#3382F9] shrink-0" />
-            <div>
-              <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
-                Speed
-              </span>
-              <span className="font-mono font-bold text-slate-800">
-                {isRunning ? `~${speedMsgsMin} msgs/min` : '0 msgs/min'}
-              </span>
-            </div>
-          </div>
-
-          {/* ETA */}
+          {/* Remaining */}
           <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
             <Clock className="w-4 h-4 text-emerald-600 shrink-0" />
             <div>
               <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
-                ETA
+                Remaining
               </span>
-              <span className="font-mono font-bold text-slate-800">{etaString}</span>
+              <span className="font-mono font-bold text-slate-800" title="Sent a little each day, within each mailbox's warmup limit">
+                {remainingLeads.toLocaleString()}
+              </span>
             </div>
           </div>
 
@@ -188,9 +173,9 @@ export function BlastTelemetry({
               <span className="font-mono font-bold text-slate-800 inline-block">
                 {animatedDeliveredCount.toLocaleString()} (
                 {campaign.sentCount > 0
-                  ? Math.round((campaign.deliveredCount / campaign.sentCount) * 1000) / 10
-                  : 100}
-                %)
+                  ? `${Math.round((campaign.deliveredCount / campaign.sentCount) * 1000) / 10}%`
+                  : '—'}
+                )
               </span>
             </div>
           </div>
@@ -198,7 +183,7 @@ export function BlastTelemetry({
           {/* Real Inbox Placement (seed test) */}
           <div
             className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60"
-            title="Folder placement verified across active seed accounts (Gmail, Outlook, Yahoo)"
+            title="Inbox vs spam placement from seed inboxes, when seed accounts are configured"
           >
             <Inbox className="w-4 h-4 text-indigo-600 shrink-0" />
             <div>
@@ -219,10 +204,10 @@ export function BlastTelemetry({
             <Radio className="w-4 h-4 text-violet-600 shrink-0" />
             <div>
               <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
-                Opens / Replies
+                {campaign.trackOpens ? 'Opens / Clicks' : 'Clicks'}
               </span>
               <span className="font-mono font-bold text-slate-800">
-                {campaign.openedCount} / {campaign.repliedCount}
+                {campaign.trackOpens ? `${campaign.openedCount} / ${campaign.clickedCount}` : campaign.clickedCount}
               </span>
             </div>
           </div>

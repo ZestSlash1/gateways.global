@@ -6,20 +6,6 @@ import {
 } from '../../lib/first-run'
 import { useCampaignStore } from '../../lib/campaign-store'
 
-test('First-Run Checklist: visibility logic based on totalSent and preview mode', () => {
-  // Visible when totalSent === 0 and previewMode is false
-  assert.equal(shouldShowFirstRunChecklist(0, false), true)
-
-  // Hidden when totalSent > 0 and previewMode is false
-  assert.equal(shouldShowFirstRunChecklist(1, false), false)
-  assert.equal(shouldShowFirstRunChecklist(500, false), false)
-  assert.equal(shouldShowFirstRunChecklist(14820, false), false)
-
-  // Visible when preview mode is forced on even if totalSent > 0
-  assert.equal(shouldShowFirstRunChecklist(14820, true), true)
-  assert.equal(shouldShowFirstRunChecklist(0, true), true)
-})
-
 test('First-Run Checklist: Step 1 reflects mailbox connection state', () => {
   // 0 mailboxes -> step 1 is pending
   const noMailboxState = calculateChecklistSteps({
@@ -122,39 +108,18 @@ test('First-Run Checklist: Step 4 remains locked if any prerequisite is missing'
   assert.equal(missingDns.allPrerequisitesMet, false)
 })
 
-test('First-Run Checklist: useCampaignStore integrates test send and preview toggle state', async () => {
+test('First-Run Checklist: shown until the first campaign exists, only after data loads', () => {
+  assert.equal(shouldShowFirstRunChecklist(0, true), true)
+  assert.equal(shouldShowFirstRunChecklist(1, true), false)
+  // Before the first load the dashboard doesn't know yet: show neither.
+  assert.equal(shouldShowFirstRunChecklist(0, false), false)
+})
+
+test('First-Run Checklist: test-sent flag lives in the store', () => {
   const store = useCampaignStore.getState()
-
-  // Test send email dispatch helper
   assert.equal(typeof store.sendTestEmail, 'function')
-  assert.equal(typeof store.setTestEmailSent, 'function')
-  assert.equal(typeof store.setFirstRunPreviewMode, 'function')
-  assert.equal(typeof store.setTotalSent, 'function')
-
-  // Toggle preview mode
-  store.setFirstRunPreviewMode(true)
-  assert.equal(useCampaignStore.getState().firstRunPreviewMode, true)
-
-  // Dispatch test email
-  const res = await store.sendTestEmail('founder@acme.com')
-  assert.equal(res.success, true)
-  assert.ok(res.messageId.startsWith('msg-'))
+  store.setTestEmailSent(true)
   assert.equal(useCampaignStore.getState().testEmailSent, true)
-
-  // Reset test email state
   store.setTestEmailSent(false)
   assert.equal(useCampaignStore.getState().testEmailSent, false)
-
-  // Change totalSent
-  store.setTotalSent(0)
-  assert.equal(useCampaignStore.getState().stats.totalSent, 0)
-  assert.equal(shouldShowFirstRunChecklist(useCampaignStore.getState().stats.totalSent, false), true)
-
-  store.setTotalSent(100)
-  assert.equal(useCampaignStore.getState().stats.totalSent, 100)
-  assert.equal(shouldShowFirstRunChecklist(useCampaignStore.getState().stats.totalSent, false), false)
-
-  // Cleanup store state
-  store.setFirstRunPreviewMode(false)
-  store.setTotalSent(14820)
 })

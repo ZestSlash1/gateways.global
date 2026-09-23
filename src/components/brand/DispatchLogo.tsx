@@ -110,12 +110,9 @@ export function DispatchLogo({
           <span className="font-bold tracking-tight text-slate-900 text-lg leading-tight font-sans">
             Dispatch
           </span>
-          <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold tracking-wider uppercase bg-[#EBF3FE] text-[#3382F9] border border-[#3382F9]/20">
-            SaaS
-          </span>
         </div>
         <span className="text-[10px] font-medium text-slate-400 tracking-wide">
-          Bulk Email & Inbound Telemetry
+          Cold email sending
         </span>
       </div>
     </div>

@@ -142,7 +142,10 @@ export function Step2AudienceSetup({
           setSuppressionResults(suppressionResult.sendable, suppressionResult.suppressed)
         } catch {
           if (!isCurrent) return
-          setSuppressionResults(fallbackEmails, [])
+          // Nothing could be checked, so nothing is marked sendable (this
+          // used to mark every address sendable).
+          setSuppressionResults([], [])
+          setAuditError('Neither the audit nor the suppression check answered, so no address is marked sendable. Try again.')
         }
       } finally {
         if (isCurrent) setIsAuditing(false)
@@ -211,7 +214,8 @@ export function Step2AudienceSetup({
   }
 
   const totalUploaded = parsedData.leads.length
-  const validSendable = sendableEmails.length > 0 ? sendableEmails.length : totalUploaded
+  // Exactly the list the launch sends to.
+  const validSendable = sendableEmails.length
 
   return (
     <div className="space-y-8">
@@ -356,8 +360,8 @@ export function Step2AudienceSetup({
             </div>
 
             <div className="flex justify-between items-center text-[11px] text-slate-500 font-medium">
-              <span>Checking MX records &amp; mailbox ping (RFC 5321)</span>
-              <span>Reacher zero-bounce active</span>
+              <span>Checking syntax, mail servers (MX) and the suppression list</span>
+              <span>{auditResult?.reacherActive ? 'plus a mailbox check (Reacher)' : ''}</span>
             </div>
           </div>
         )}
@@ -466,16 +470,22 @@ export function Step2AudienceSetup({
                             </span>
                           ) : contact?.status === 'deliverable' ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                              Ready to Blast (Deliverable)
+                              Will send (mailbox verified)
                             </span>
                           ) : isAuditing ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
                               <Loader2 className="w-2.5 h-2.5 animate-spin" /> Verifying...
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                              Ready to Blast
-                            </span>
+                            contact?.status === 'valid' ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                                Will send (not mailbox-checked)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">
+                                Not sent: {contact?.status || 'not checked'}
+                              </span>
+                            )
                           )}
                         </td>
                       </tr>
@@ -497,17 +507,12 @@ export function Step2AudienceSetup({
         </div>
 
         <div className="space-y-1">
-          <span className="text-[11px] text-slate-400 font-semibold">Clean Deliverable</span>
-          <div className="text-2xl font-extrabold text-[#6DC786]">
-            {auditResult
-              ? (includeRisky
-                  ? auditResult.deliverable + auditResult.risky
-                  : auditResult.deliverable
-                ).toLocaleString()
-              : validSendable.toLocaleString()}
-          </div>
+          <span className="text-[11px] text-slate-400 font-semibold">Will be sent</span>
+          <div className="text-2xl font-extrabold text-[#6DC786]">{validSendable.toLocaleString()}</div>
           <span className="text-[10px] text-slate-400">
-            {auditResult?.reacherActive ? "Won't bounce (verified)" : '100% suppression cleared'}
+            {auditResult?.reacherActive
+              ? 'Mailbox verified, not suppressed'
+              : 'Syntax + MX checked, not suppressed (no mailbox check)'}
           </span>
         </div>
 
@@ -522,7 +527,7 @@ export function Step2AudienceSetup({
         </div>
 
         <div className="space-y-1">
-          <span className="text-[11px] text-slate-400 font-semibold">Bounces Blocked</span>
+          <span className="text-[11px] text-slate-400 font-semibold">Excluded</span>
           <div className="text-2xl font-extrabold text-rose-400">
             {auditResult
               ? (
@@ -533,7 +538,7 @@ export function Step2AudienceSetup({
                 ).toLocaleString()
               : suppressedRecipients.length.toLocaleString()}
           </div>
-          <span className="text-[10px] text-slate-400">Dead / suppressed addresses</span>
+          <span className="text-[10px] text-slate-400">Undeliverable, no mail server, bad syntax or suppressed</span>
         </div>
       </div>
     </div>

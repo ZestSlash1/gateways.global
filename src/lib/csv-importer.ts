@@ -536,7 +536,6 @@ export function buildCleanedSheetData(contacts: ContactRecord[]): Record<string,
       'Verification Status': verificationStatus,
       'Bounce Risk Reason': bounceReason,
       'Safe to Send': safeToSend,
-      'Engagement Tier': c.engagementTier,
     }
   })
 }

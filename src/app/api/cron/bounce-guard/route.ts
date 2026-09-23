@@ -5,7 +5,7 @@ import type {
   BounceGuardEvaluation,
   BounceGuardThresholds,
 } from '@/lib/contracts'
-import { fetchCampaigns, updateCampaignStatus } from '@/lib/supabase'
+import { supabase, updateCampaignStatus } from '@/lib/supabase'
 import { requireRole } from '@/lib/server/auth'
 
 export const runtime = 'nodejs'
@@ -16,7 +16,9 @@ export const dynamic = 'force-dynamic'
  * - Max Bounce Rate: 2.0%
  * - Max Complaint Rate: 0.3%
  */
-export const DEFAULT_THRESHOLDS: BounceGuardThresholds = {
+// Not exported: a route module may only export handlers and route config
+// (an extra export fails `next build`'s route type check).
+const DEFAULT_THRESHOLDS: BounceGuardThresholds = {
   maxBounceRatePercent: 2.0,
   maxComplaintRatePercent: 0.3,
 }
@@ -217,12 +219,20 @@ async function runBounceGuard(
   // /api/cron/process-bounces as bounces are detected), not Listmonk.
   try {
     const domain = options.domain || 'gateways.global'
-    const allCampaigns = await fetchCampaigns(domain)
-    const activeCampaigns = allCampaigns.filter((c) => c.status === 'running')
+    // Read errors throw (-> 500, so the timer's curl -f fails visibly). The
+    // list helper returned [] on error, which reported "0 campaigns checked"
+    // and silently disarmed the breaker.
+    if (!supabase) throw new Error('Supabase is not configured')
+    const { data: activeCampaigns, error: readError } = await supabase
+      .from('campaigns')
+      .select('id, name, sent_count, bounced_count')
+      .eq('domain', domain)
+      .eq('status', 'running')
+    if (readError) throw new Error(`campaigns read failed: ${readError.message}`)
 
-    for (const campaign of activeCampaigns) {
-      const totalSent = campaign.sentCount || 0
-      const bounces = campaign.bouncedCount || 0
+    for (const campaign of activeCampaigns || []) {
+      const totalSent = campaign.sent_count || 0
+      const bounces = campaign.bounced_count || 0
 
       // No spam-complaint pipeline is wired up yet (would need ISP feedback
       // loops, independent of bounce detection) - report honestly as 0
@@ -245,13 +255,15 @@ async function runBounceGuard(
         trippedReason = bounceExceeded ? 'bounce_rate_exceeded' : 'complaint_rate_exceeded'
 
         const pauseResult = await updateCampaignStatus(String(campaign.id), 'paused')
-        if (!pauseResult.ok) {
+        if (pauseResult.ok) {
+          actionTaken = 'paused'
+          campaignsPaused++
+        } else {
           console.error(
             `[BounceGuard] Circuit breaker tripped but failed to pause campaign ${campaign.id}`
           )
+          actionTaken = 'pause_failed'
         }
-        actionTaken = 'paused'
-        campaignsPaused++
       }
 
       evaluations.push({
@@ -280,14 +292,7 @@ async function runBounceGuard(
     const msg = listError instanceof Error ? listError.message : String(listError)
     console.error('[BounceGuard] Campaign data communication error:', msg)
 
-    // Return structured response with 0 campaigns checked rather than crashing
-    const fallbackResult: BounceGuardResult = {
-      checkedAt: new Date().toISOString(),
-      campaignsChecked: 0,
-      campaignsPaused: 0,
-      evaluations: [],
-    }
-    return NextResponse.json(fallbackResult, { status: 200 })
+    return NextResponse.json({ ok: false, error: msg, checkedAt: new Date().toISOString() }, { status: 500 })
   }
 }
 

@@ -3,7 +3,6 @@ import { Geist, Geist_Mono } from 'next/font/google'
 import './globals.css'
 import { BgBlobs } from '@/components/layout/BgBlobs'
 import { AppNavbar } from '@/components/layout/AppNavbar'
-import { LaunchSequence } from '@/components/settings/LaunchSequence'
 
 const geistSans = Geist({
   subsets: ['latin'],
@@ -16,8 +15,8 @@ const geistMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'Dispatch — Enterprise Bulk Email Marketing & High Deliverability SaaS',
-  description: 'AI-powered bulk email sending, inbound callback direct-response telemetry, and deliverability orchestration.',
+  title: 'Dispatch',
+  description: 'Cold email sending, warmup and deliverability for gateways.global.',
   manifest: '/manifest.webmanifest',
   appleWebApp: {
     capable: true,
@@ -48,9 +47,6 @@ export default function RootLayout({
         <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-6">
           {children}
         </main>
-
-        {/* Global Launch Sequence Modal */}
-        <LaunchSequence />
       </body>
     </html>
   )

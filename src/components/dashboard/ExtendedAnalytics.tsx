@@ -40,7 +40,7 @@ function providerForEmail(email: string): ProviderId {
 }
 
 export function ExtendedAnalytics() {
-  const { leads } = useLeadsStore()
+  const { leads, loaded: leadsLoaded } = useLeadsStore()
   const { campaigns } = useCampaignStore()
 
   // Provider split by address domain. Consumer domains map to their provider
@@ -60,18 +60,12 @@ export function ExtendedAnalytics() {
     return { total, rows }
   }, [leads])
 
-  // Response rate from campaigns
-  const totalSent = useMemo(() => campaigns.reduce((acc, c) => acc + c.sentCount, 0), [campaigns])
-  const totalReplies = useMemo(() => campaigns.reduce((acc, c) => acc + c.repliedCount, 0), [campaigns])
-  const responseRate = useMemo(() => {
-    if (totalSent === 0) return 0.0
-    return Math.round((totalReplies / totalSent) * 1000) / 10
-  }, [totalSent, totalReplies])
-
-  const activeDotsCount = useMemo(() => {
-    if (totalSent === 0) return 0
-    return Math.max(1, Math.min(50, Math.round((responseRate / 100) * 50)))
-  }, [totalSent, responseRate])
+  // Clicks are recorded for every campaign (tracked links). Replies are
+  // not recorded at all: nothing reads replies out of the sending mailboxes,
+  // and the old "replies" figure was really clicks.
+  const totalDelivered = useMemo(() => campaigns.reduce((acc, c) => acc + (c.deliveredCount || 0), 0), [campaigns])
+  const totalClicks = useMemo(() => campaigns.reduce((acc, c) => acc + (c.clickedCount || 0), 0), [campaigns])
+  const clickRate = totalDelivered > 0 ? Math.round((totalClicks / totalDelivered) * 1000) / 10 : null
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -83,7 +77,7 @@ export function ExtendedAnalytics() {
               Mailbox Providers
             </h3>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Where your leads&apos; inboxes are hosted. Each provider filters differently.
+              Where your leads&apos; inboxes are hosted (by address domain, all leads). Each provider filters differently.
             </p>
           </div>
           <Link
@@ -95,8 +89,10 @@ export function ExtendedAnalytics() {
           </Link>
         </div>
 
-        {providerSplit.total === 0 ? (
-          <p className="text-xs text-slate-500">Import leads to see which providers you&apos;re sending into.</p>
+        {!leadsLoaded ? (
+          <p className="text-xs text-slate-400">Loading leads…</p>
+        ) : providerSplit.total === 0 ? (
+          <p className="text-xs text-slate-500">No leads yet.</p>
         ) : (
           <div className="space-y-3">
             {providerSplit.rows.map((row) => (
@@ -124,52 +120,30 @@ export function ExtendedAnalytics() {
         )}
       </div>
 
-      {/* 3. Click Rate Waffle Matrix Card */}
+      {/* Engagement: clicks (tracked); replies (not tracked) */}
       <div className="dispatch-card p-5 flex flex-col justify-between">
-        <div className="flex items-start justify-between mb-2">
-          <div>
-            <h3 className="font-bold text-sm text-slate-900 tracking-tight">
-              Response Engagement
-            </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Inbound response conversion density.
-            </p>
-          </div>
-          <span className="px-2 py-0.5 rounded-md bg-[#E8F8EE] text-[#2E8B57] text-xs font-bold border border-[#6DC786]/20">
-            {responseRate}% CRT
-          </span>
+        <div>
+          <h3 className="font-bold text-sm text-slate-900 tracking-tight">Engagement</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">All campaigns that still exist.</p>
         </div>
 
-        <div className="flex items-center justify-between my-2">
-          <div>
-            <span className="text-xs font-bold text-[#2E8B57]">
-              {totalReplies > 0 ? `${totalReplies} replies logged` : 'Awaiting responses'}
-            </span>
-            <div className="text-3xl font-extrabold tracking-tight text-slate-900">
-              {responseRate}%
+        <div className="grid grid-cols-2 gap-3 my-3">
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+            <div className="text-[10px] uppercase tracking-wider font-bold text-slate-400">Link clicks</div>
+            <div className="text-2xl font-extrabold tracking-tight text-slate-900">{totalClicks.toLocaleString()}</div>
+            <div className="text-[11px] text-slate-500">
+              {clickRate === null ? 'No delivered emails yet' : `${clickRate}% of ${totalDelivered.toLocaleString()} delivered`}
             </div>
           </div>
-
-          {/* Waffle / Dot Matrix (10 x 5 grid of dots) */}
-          <div className="grid grid-cols-10 gap-1 p-2 bg-slate-50 rounded-xl border border-slate-100">
-            {Array.from({ length: 50 }).map((_, i) => {
-              const isActive = i < activeDotsCount
-              return (
-                <div
-                  key={i}
-                  className={`w-1.5 h-1.5 rounded-xs transition-colors ${
-                    isActive ? 'bg-[#2E8B57]' : 'bg-slate-200'
-                  }`}
-                />
-              )
-            })}
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+            <div className="text-[10px] uppercase tracking-wider font-bold text-slate-400">Replies</div>
+            <div className="text-2xl font-extrabold tracking-tight text-slate-400">—</div>
+            <div className="text-[11px] text-slate-500">Not tracked: replies stay in the sending mailboxes (read them in mailcow webmail).</div>
           </div>
         </div>
 
         <p className="text-[10px] text-slate-400 border-t border-slate-100 pt-2 font-medium">
-          {totalSent > 0
-            ? `${totalSent.toLocaleString()} emails sent across active gateways.global pools.`
-            : 'Dispatch your first blast to track engagement telemetry.'}
+          Unique recipients who clicked a tracked link. Security scanners that pre-click links can inflate it.
         </p>
       </div>
     </div>

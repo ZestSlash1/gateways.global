@@ -577,34 +577,37 @@ async function recordBlastResult(
 
 async function updateCampaignCounts(campaignId: string): Promise<void> {
   if (!supabase || !isValidUuid(campaignId)) return
-  const countWhere = async (statuses: string[]) => {
-    const { count } = await supabase!
-      .from('blast_queue')
-      .select('id', { count: 'exact', head: true })
-      .eq('campaign_id', campaignId)
-      .in('status', statuses)
-    return count ?? 0
+  // Count errors throw: writing 0s over the real totals blinded bounce-guard.
+  const count = async (filter: (q: any) => any) => {
+    const { count, error } = await filter(
+      supabase!.from('blast_queue').select('id', { count: 'exact', head: true }).eq('campaign_id', campaignId)
+    )
+    if (error) throw error
+    return (count as number | null) ?? 0
   }
   try {
     // 'bounced' rows were accepted for delivery and later bounced (found by
     // bounce-scanner); 'failed' were rejected at submission. Both count as
-    // bounces. Previously only 'failed' was counted, and since this overwrites
-    // the column, it erased every bounce the scanner had recorded.
-    const [delivered, opened, bounced] = await Promise.all([
-      countWhere(['sent', 'opened', 'clicked']),
-      countWhere(['opened', 'clicked']),
-      countWhere(['bounced', 'failed']),
+    // bounces. Opens/clicks come from the tracking timestamps (unique
+    // recipients); 'opened'/'clicked' statuses are from older rows.
+    const [delivered, bounced, opened, clicked] = await Promise.all([
+      count((q) => q.in('status', ['sent', 'opened', 'clicked'])),
+      count((q) => q.in('status', ['bounced', 'failed'])),
+      count((q) => q.or('opened_at.not.is.null,status.in.(opened,clicked)')),
+      count((q) => q.or('clicked_at.not.is.null,status.eq.clicked')),
     ])
-    await supabase
+    const { error } = await supabase
       .from('campaigns')
       .update({
         sent_count: delivered + bounced,
         delivered_count: delivered,
         bounced_count: bounced,
         opened_count: opened,
+        clicked_count: clicked,
         updated_at: new Date().toISOString(),
       })
       .eq('id', campaignId)
+    if (error) throw error
   } catch (err) {
     console.error('[blast-worker] Failed to update campaign counts:', err)
   }
@@ -638,22 +641,31 @@ async function recountTodaySendStats(domain: string): Promise<void> {
     if (error) throw error
     return count ?? 0
   }
-  const [delivered, bounced] = await Promise.all([countSentToday(['sent', 'opened', 'clicked']), countSentToday(['bounced'])])
-  const values = { sent_count: delivered + bounced, delivered_count: delivered, bounced_count: bounced }
+  const [delivered, bounced] = await Promise.all([
+    countSentToday(['sent', 'opened', 'clicked']),
+    countSentToday(['bounced', 'failed']),
+  ])
 
   const { data: existing, error } = await supabase
     .from('send_stats')
-    .select('id')
+    .select('id, sent_count, delivered_count, bounced_count')
     .eq('domain', domain)
     .gte('created_at', dayStart)
     .order('created_at', { ascending: true })
     .limit(1)
   if (error) throw error
-  if (existing && existing.length > 0) {
-    await supabase.from('send_stats').update(values).eq('id', existing[0].id)
-  } else {
-    await supabase.from('send_stats').insert({ domain, ...values })
+  const row = existing?.[0]
+  // Never lower the day's numbers: deleting a campaign deletes its queue rows,
+  // which would otherwise erase what was already sent today.
+  const values = {
+    sent_count: Math.max(delivered + bounced, row?.sent_count ?? 0),
+    delivered_count: Math.max(delivered, row?.delivered_count ?? 0),
+    bounced_count: Math.max(bounced, row?.bounced_count ?? 0),
   }
+  const { error: writeError } = row
+    ? await supabase.from('send_stats').update(values).eq('id', row.id)
+    : await supabase.from('send_stats').insert({ domain, ...values })
+  if (writeError) throw writeError
 }
 
 /** Removes a suppressed recipient's pending row so it's never sent or retried. */

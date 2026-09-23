@@ -358,3 +358,18 @@ on `origin/main`, newest last:
     - `/opt/conduit-dashboard/.env.local`: `SMTP_PASSWORD=@Superman7969` synced, `conduit-dashboard.service` restarted and running cleanly.
     - `dev@getsourced.dev` (on Hetzner VPS `178.105.102.92` / `openship-vps`): Password reset to `@Superman7969`. Verified via IMAP (`Logged in`). Cloudflare MX updated to `mail.getsourced.dev`. (External clients must use hostname `mail.slatebase.dev` to match the Let's Encrypt certificate).
 
+
+## 2026-09-24 accuracy audit — IN PROGRESS (WIP commit on `dashboard-accuracy`, not verified, not deployed)
+
+Inventory: `docs/audit-2026-09-24.md` (checkboxes not yet ticked). Server `src/` == commit 46a7b60 (deploy baseline; card-fix was deployed 2026-09-23 19:21 UTC).
+Done in code (tsc clean; tests NOT re-run; browser-verified only the dashboard/first-run cards):
+- Dead code deleted (Sidebar/Topbar/SettingsSheet/GoLiveButton/LaunchSequence+runLaunchSequence, BlastStudioModal + its steps, steps/*, CampaignsHeader/Card, StatCard/PipelineStrip/RampChart/EngagementFunnel/DeliveryMiniCard/SendReadiness/LiveStreamFeed, /api/dns/verify, /api/go-live, /api/campaigns/preflight).
+- Warmup: advance is once-per-UTC-day (audit_log marker), DB errors throw; step-back no longer zeroes counters/rewrites campaigns; banner advance/step-back/"of 14" removed; ramp schedule from `warmupScheduleCaps`.
+- Stats: send_stats windowed (since 2026-09-23, last 7 UTC days), clicks no longer counted as replies, opens only for trackOpens campaigns; chart = real UTC day buckets; send_stats recount monotonic.
+- Dashboard cards, navbar (search/ENG/bell/SaaS removed), first-run checklist (keys off "no campaigns"), ActiveBlastBanner, ExtendedAnalytics, ScheduleTimeline, QuickActions, ActiveAutomations, ReputationGauge, IpReputationPanel.
+- Reputation service: no-sends = null/"No sends", incomplete flag, mailbox_warmup-based, no 100/95/92/0.8 defaults, scan all mailbox domains.
+- Leads: writes awaited + insert-only (no overwrite of existing leads), CSV import persists from the modal (dashboard import was fake), cards use suppression_list, Health Score removed, fake test sends removed, segments = status filters.
+- Campaigns: store actions await + surface errors; blast route checks DB results, resume refuses empty queue; list view, new detail page, recipients route (real total/paging); wizard launch sends only sendable leads, keeps CSV columns, saves campaign before start; Step1/2/4 fake stats removed; `src/lib/compose-email.ts` added.
+- bounce-guard: DEFAULT_THRESHOLDS unexported, read errors -> 500, pause_failed.
+Still TODO: wire CallbackPhoneBlock + EmailContentStudio to `compose-email.ts` (preview = sent; remove fake QR/SMS/live/AI claims, markdown tab), analytics page, audit page, automations "last run" (include warmup_hold), mailcow.ts key fallback removal, supabase.ts mock-stub leftovers, sending-domains "mailcow unreachable" -> not "needs DNS fix", run tests (5 baseline failures incl. network-dependent blacklist cache test), browser-verify every page, tick the audit doc, build + deploy script (hash baseline = 46a7b60 versions).
+SECURITY (tell user): anon key reads `mailboxes.smtp_password` (verified 8 rows), all leads and suppression_list — needs RLS/column grants; not done.

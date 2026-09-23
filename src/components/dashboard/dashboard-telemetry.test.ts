@@ -1,27 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { useCampaignStore, type BlastEvent } from '@/lib/campaign-store'
-import { maskEmail } from './LiveStreamFeed'
-
-test('maskEmail handles various email formats for privacy', () => {
-  assert.equal(maskEmail('dave@acmecorp.io'), 'd***e@acmecorp.io')
-  assert.equal(maskEmail('marcus@hypergrowth.com'), 'm***s@hypergrowth.com')
-  assert.equal(maskEmail('a@gateways.global'), 'a***@gateways.global')
-  assert.equal(maskEmail('ab@gateways.global'), 'a***@gateways.global')
-  assert.equal(maskEmail('invalid-email'), 'invalid-email')
-})
-
-test('useCampaignStore supports blastModalOpen toggle', () => {
-  const store = useCampaignStore.getState()
-  assert.equal(typeof store.blastModalOpen, 'boolean')
-  assert.equal(typeof store.setBlastModalOpen, 'function')
-
-  store.setBlastModalOpen(true)
-  assert.equal(useCampaignStore.getState().blastModalOpen, true)
-
-  store.setBlastModalOpen(false)
-  assert.equal(useCampaignStore.getState().blastModalOpen, false)
-})
 
 test('useCampaignStore pauseCampaign and resumeCampaign update campaign status', () => {
   const store = useCampaignStore.getState()

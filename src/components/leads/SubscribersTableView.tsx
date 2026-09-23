@@ -123,12 +123,16 @@ export function SubscribersTableView() {
     }
   }
 
-  // Quick Test Email action
-  const handleSendQuickTest = (lead: Lead) => {
-    setQuickTestNotice(`Synthetic test blast successfully queued to ${lead.email} via primary gateway.`)
-    setTimeout(() => {
-      setQuickTestNotice(null)
-    }, 4500)
+  // Writes wait for the leads table; a failure is shown and the list is
+  // reloaded from the table (it used to update the row regardless).
+  const runWrite = async (write: () => Promise<void>, success?: string) => {
+    try {
+      await write()
+      if (success) setQuickTestNotice(success)
+    } catch (err) {
+      setQuickTestNotice(err instanceof Error ? err.message : String(err))
+    }
+    setTimeout(() => setQuickTestNotice(null), 5000)
   }
 
   // Open Edit Modal
@@ -141,7 +145,6 @@ export function SubscribersTableView() {
       phone: lead.phone,
       company: lead.company,
       status: lead.status,
-      score: lead.score,
       tags: [...lead.tags],
     })
   }
@@ -150,15 +153,17 @@ export function SubscribersTableView() {
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!editingLead) return
-    updateLead(editingLead.id, editFormData)
+    const id = editingLead.id
     setEditingLead(null)
+    runWrite(() => updateLead(id, editFormData), 'Contact saved.')
   }
 
   // Confirm Single Delete
   const handleConfirmDelete = () => {
     if (deletingLeadId) {
-      deleteLead(deletingLeadId)
+      const id = deletingLeadId
       setDeletingLeadId(null)
+      runWrite(() => deleteLead(id), 'Contact deleted.')
     }
   }
 
@@ -196,37 +201,17 @@ export function SubscribersTableView() {
     }
   }
 
-  // Helper for score visual meter
-  const renderScoreMeter = (score: number) => {
-    let bgColor = 'bg-[#6DC786]'
-    let textColor = 'text-[#2E8B57]'
-    let tier = 'High'
-
-    if (score < 50) {
-      bgColor = 'bg-[#E11D48]'
-      textColor = 'text-[#E11D48]'
-      tier = 'Risk'
-    } else if (score < 80) {
-      bgColor = 'bg-[#F79009]'
-      textColor = 'text-[#D97706]'
-      tier = 'Warm'
-    }
-
+  // What the pre-import check established (saved since 2026-09-24). No
+  // score is computed for leads: the old "Health Score" column showed a
+  // number written at import (85 for the current list) that nothing updates.
+  const renderVerification = (lead: Lead) => {
+    const v = typeof lead.customFields?.verification === 'string' ? lead.customFields.verification : null
+    if (!v) return <span className="text-[11px] text-slate-400">Not verified</span>
+    const good = v === 'deliverable'
     return (
-      <div className="flex items-center gap-2">
-        <div className="flex flex-col">
-          <div className="flex items-center gap-1.5">
-            <span className={`text-xs font-bold font-mono ${textColor}`}>{score}</span>
-            <span className="text-[10px] text-slate-400 font-medium">/ 100</span>
-          </div>
-          <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden mt-0.5">
-            <div
-              className={`h-full rounded-full ${bgColor} transition-all duration-300`}
-              style={{ width: `${Math.min(100, Math.max(5, score))}%` }}
-            />
-          </div>
-        </div>
-      </div>
+      <span className={`text-[11px] font-semibold ${good ? 'text-[#2E8B57]' : 'text-slate-600'}`}>
+        {good ? 'Mailbox exists' : v}
+      </span>
     )
   }
 
@@ -309,23 +294,13 @@ export function SubscribersTableView() {
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setQuickTestNotice(`Bulk test queue scheduled for ${selectedLeadIds.length} contacts.`)
-                setTimeout(() => setQuickTestNotice(null), 4500)
-              }}
-              className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition-colors"
-            >
-              <Send className="w-3 h-3 text-[#3382F9]" />
-              <span>Send Blast Test</span>
-            </button>
 
             <button
               type="button"
               onClick={() => {
                 if (confirm(`Permanently delete ${selectedLeadIds.length} selected contacts?`)) {
-                  deleteSelectedLeads()
+                  const n = selectedLeadIds.length
+                  runWrite(() => deleteSelectedLeads(), `Deleted ${n} contacts.`)
                 }
               }}
               className="px-3 py-1.5 rounded-full bg-[#E11D48]/20 hover:bg-[#E11D48]/30 text-[#FDA4AF] text-xs font-semibold flex items-center gap-1.5 transition-colors"
@@ -361,10 +336,10 @@ export function SubscribersTableView() {
               </TableHead>
               <TableHead className="text-xs font-bold text-slate-700 py-3">Contact &amp; Account</TableHead>
               <TableHead className="text-xs font-bold text-slate-700 py-3">Phone / Quick Dial</TableHead>
-              <TableHead className="text-xs font-bold text-slate-700 py-3">Status &amp; Verification</TableHead>
+              <TableHead className="text-xs font-bold text-slate-700 py-3">Status</TableHead>
               <TableHead className="text-xs font-bold text-slate-700 py-3">Audience Tags</TableHead>
-              <TableHead className="text-xs font-bold text-slate-700 py-3">Health Score</TableHead>
-              <TableHead className="text-xs font-bold text-slate-700 py-3">Last Telemetry</TableHead>
+              <TableHead className="text-xs font-bold text-slate-700 py-3">Verification</TableHead>
+              <TableHead className="text-xs font-bold text-slate-700 py-3">Updated (UTC)</TableHead>
               <TableHead className="text-right text-xs font-bold text-slate-700 py-3 pr-4">Actions</TableHead>
             </TableRow>
           </TableHeader>
@@ -477,14 +452,11 @@ export function SubscribersTableView() {
                       </div>
                     </TableCell>
 
-                    {/* Health / Lead score meter */}
-                    <TableCell className="py-3">
-                      {renderScoreMeter(lead.score)}
-                    </TableCell>
+                    <TableCell className="py-3">{renderVerification(lead)}</TableCell>
 
-                    {/* Last Activity */}
+                    {/* Row's updated_at (insert or last edit) */}
                     <TableCell className="py-3 text-[11px] text-slate-500 font-medium whitespace-nowrap">
-                      {lead.lastActivity}
+                      {lead.lastActivity ? lead.lastActivity.slice(0, 16).replace('T', ' ') : '—'}
                     </TableCell>
 
                     {/* Action Menu: Edit, Send Quick Test, Delete */}
@@ -502,13 +474,6 @@ export function SubscribersTableView() {
                             Lead Management
                           </DropdownMenuLabel>
 
-                          <DropdownMenuItem
-                            onClick={() => handleSendQuickTest(lead)}
-                            className="text-xs font-semibold cursor-pointer rounded-xl px-2.5 py-1.5 text-slate-700 hover:text-[#3382F9] hover:bg-[#EBF3FE] flex items-center gap-2"
-                          >
-                            <Send className="w-3.5 h-3.5 text-[#3382F9]" />
-                            <span>Send Quick Test</span>
-                          </DropdownMenuItem>
 
                           <DropdownMenuItem
                             onClick={() => handleOpenEdit(lead)}
@@ -679,26 +644,15 @@ export function SubscribersTableView() {
                     onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value as LeadStatus })}
                     className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:border-[#3382F9] focus:outline-none bg-white"
                   >
-                    <option value="active">Verified (Active)</option>
-                    <option value="callback-requested">Callback Ready (Hot)</option>
-                    <option value="bounced">Bounced (Risk)</option>
+                    <option value="active">Active</option>
+                    <option value="callback-requested">Callback requested (not emailed)</option>
+                    <option value="bounced">Bounced</option>
                     <option value="unsubscribed">Opted-Out</option>
                   </select>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-700">Lead Health Score (0-100)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={editFormData.score ?? 75}
-                    onChange={(e) => setEditFormData({ ...editFormData, score: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:border-[#3382F9] focus:outline-none font-mono"
-                  />
-                </div>
+              <div className="grid grid-cols-1 gap-3">
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-slate-700">Tags (comma-separated)</label>
                   <input

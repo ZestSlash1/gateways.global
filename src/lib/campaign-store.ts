@@ -12,14 +12,6 @@ import {
   type SendStat,
   type MailboxWarmupRow,
 } from './supabase'
-import type { ListmonkCampaignStats } from './contracts'
-
-export interface LaunchStep {
-  id: string
-  title: string
-  description: string
-  status: 'pending' | 'in-progress' | 'completed' | 'failed'
-}
 
 export interface MailboxStatus {
   id: string
@@ -82,24 +74,25 @@ export interface BlastEvent {
 
 export interface CampaignStore {
   domain: string
+  /** Highest warmup ramp_day among sending mailboxes (calendar days since start; 0 before load). */
   rampDay: number
-  totalRampDays: number
-  isLive: boolean
-  launchModalOpen: boolean
-  launchProgress: number
-  launchSteps: LaunchStep[]
+  /**
+   * Campaign sends over the last STATS_WINDOW_DAYS UTC days, from send_stats
+   * (one row per day, written by the blast worker since SEND_HISTORY_START).
+   */
   stats: {
     totalSent: number
-    deliveredRate: number
-    openRate: number
-    clickRate: number
-    replyRate: number
-    bounceRate: number
-    spamRate: number
-    reputationScore: number
-    deliverabilityScore: number
+    bounced: number
+    clicked: number
+    /** Opens / sends, only over campaigns that had open tracking on; null when none did. */
+    openRate: number | null
   }
+  /** True once loadRealData has completed at least once. */
+  loaded: boolean
+  /** When the nightly warmup job last evaluated a mailbox (its newest audit_log entry). */
+  lastWarmupRun: string | null
   mailboxes: MailboxStatus[]
+  /** send_stats rows since SEND_HISTORY_START, oldest first (at most 30 days). */
   sendStatsRows: SendStat[]
   dataSource: 'mock' | 'supabase' | 'listmonk'
   mailboxWarmup: MailboxWarmupRow[]
@@ -132,21 +125,23 @@ export interface CampaignStore {
   campaigns: Campaign[]
   activeCampaignId: string | null
   recentEvents: BlastEvent[]
-  blastModalOpen: boolean
-  setBlastModalOpen: (open: boolean) => void
   setCampaigns: (campaigns: Campaign[]) => void
-  updateCampaignStats: (
-    id: string,
-    stats: Partial<Campaign> | Partial<ListmonkCampaignStats>
-  ) => void
-  createCampaign: (data: Partial<Campaign>) => Campaign
-  pauseCampaign: (id: string) => void
-  resumeCampaign: (id: string) => void
-  toggleCampaignStatus: (id: string) => void
-  cancelCampaign: (id: string) => void
-  deleteCampaign: (id: string) => void
-  modifyCampaign: (id: string, updates: Partial<Campaign>) => void
-  fireBlast: (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => Promise<void>
+  /** Adds a campaign to the list; persists it in the background unless persist is false. */
+  createCampaign: (data: Partial<Campaign>, options?: { persist?: boolean }) => Campaign
+  /** Inserts the campaign row and waits for it; throws on failure. */
+  saveCampaign: (campaign: Campaign) => Promise<void>
+  pauseCampaign: (id: string) => Promise<void>
+  resumeCampaign: (id: string) => Promise<void>
+  toggleCampaignStatus: (id: string) => Promise<void>
+  cancelCampaign: (id: string) => Promise<void>
+  deleteCampaign: (id: string) => Promise<void>
+  /** Name/subject/body/throttling only; status changes go through pause/resume/cancel. */
+  modifyCampaign: (id: string, updates: Partial<Campaign>) => Promise<void>
+  /** Starts sending; resolves with the server's warmup summary, throws its error. */
+  fireBlast: (
+    campaignId: string,
+    options?: { leads?: any[]; recipients?: string[] }
+  ) => Promise<{ allowed?: number; queuedRemainder?: number; warning?: string }>
   setActiveCampaignId: (id: string | null) => void
   addRecentEvent: (event: BlastEvent) => void
   setRecentEvents: (events: BlastEvent[]) => void
@@ -170,12 +165,9 @@ export interface CampaignStore {
   /** Sets today's warmup cap on the server (clamped to the ramp's floor/target); returns the saved cap. */
   setMailboxDailyCap: (email: string, dailyCap: number) => Promise<number>
 
-  // First-Run Onboarding Checklist & Preview State
+  // First-Run Onboarding Checklist
   testEmailSent: boolean
-  firstRunPreviewMode: boolean
   setTestEmailSent: (sent: boolean) => void
-  setFirstRunPreviewMode: (enabled: boolean) => void
-  setTotalSent: (count: number) => void
   sendTestEmail: (
     toEmail: string,
     content?: { subject?: string; bodyTemplate?: string; from?: string }
@@ -184,39 +176,16 @@ export interface CampaignStore {
   loadRealData: () => Promise<void>
   setDomain: (domain: string) => void
   setRampDay: (day: number) => void
-  setLive: (live: boolean) => void
-  setLaunchModalOpen: (open: boolean) => void
-  setLaunchStepStatus: (stepId: string, status: LaunchStep['status']) => void
-  runLaunchSequence: () => Promise<void>
-  resetLaunch: () => void
 }
 
-const initialSteps: LaunchStep[] = [
-  {
-    id: 'dns',
-    title: 'DNS Authentication Verification',
-    description: 'Validating SPF records, DKIM 2048-bit keys, and DMARC enforcement policy.',
-    status: 'pending',
-  },
-  {
-    id: 'warmup',
-    title: 'Mailbox Warmup Pool Synchronization',
-    description: 'Syncing inbox health scores and reputation metrics across 12 distributed accounts.',
-    status: 'pending',
-  },
-  {
-    id: 'webhook',
-    title: 'Orchestration Webhook Dispatch',
-    description: 'Handshaking with n8n workflow pipeline trigger endpoint.',
-    status: 'pending',
-  },
-  {
-    id: 'routing',
-    title: 'Production Traffic Activation',
-    description: 'Switching dynamic throttling schedule to live ramp protocol.',
-    status: 'pending',
-  },
-]
+/**
+ * send_stats has only been written per day since the blast worker started
+ * recounting it (deployed 2026-09-23). Earlier rows are partial leftovers
+ * (and that day's campaigns and queue rows were deleted), so they are not
+ * shown as history.
+ */
+export const SEND_HISTORY_START = '2026-09-23'
+export const STATS_WINDOW_DAYS = 7
 
 const initialMailboxes: MailboxStatus[] = []
 
@@ -224,26 +193,32 @@ const initialCampaigns: Campaign[] = []
 
 const initialRecentEvents: BlastEvent[] = []
 
+/** POSTs a campaign action to /api/campaigns/blast; throws the server's error after resyncing. */
+async function runCampaignAction(get: () => CampaignStore, body: Record<string, unknown>): Promise<void> {
+  if (typeof window === 'undefined') return
+  let error: string | null = null
+  try {
+    const res = await fetch('/api/campaigns/blast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, domain: get().domain }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.ok === false) error = data.error || `Request failed (HTTP ${res.status})`
+  } catch (err) {
+    error = err instanceof Error ? err.message : 'Network error'
+  }
+  await get().loadRealData()
+  if (error) throw new Error(error)
+}
+
 export const useCampaignStore = create<CampaignStore>((set, get) => {
   return {
     domain: 'gateways.global',
-    rampDay: 4,
-    totalRampDays: 14,
-    isLive: false,
-    launchModalOpen: false,
-    launchProgress: 0,
-    launchSteps: initialSteps,
-    stats: {
-      totalSent: 0,
-      deliveredRate: 0,
-      openRate: 0,
-      clickRate: 0,
-      replyRate: 0,
-      bounceRate: 0,
-      spamRate: 0,
-      reputationScore: 0,
-      deliverabilityScore: 0,
-    },
+    rampDay: 0,
+    stats: { totalSent: 0, bounced: 0, clicked: 0, openRate: null },
+    loaded: false,
+    lastWarmupRun: null,
     mailboxes: initialMailboxes,
     sendStatsRows: [],
     dataSource: 'mock',
@@ -261,18 +236,9 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       occurred: false,
     },
 
-    // First-Run Onboarding Checklist & Preview State
+    // First-Run Onboarding Checklist
     testEmailSent: false,
-    firstRunPreviewMode: false,
     setTestEmailSent: (sent: boolean) => set({ testEmailSent: sent }),
-    setFirstRunPreviewMode: (enabled: boolean) => set({ firstRunPreviewMode: enabled }),
-    setTotalSent: (count: number) =>
-      set((state) => ({
-        stats: {
-          ...state.stats,
-          totalSent: Math.max(0, count),
-        },
-      })),
     sendTestEmail: async (
       toEmail: string,
       content?: { subject?: string; bodyTemplate?: string; from?: string }
@@ -318,122 +284,10 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
     campaigns: initialCampaigns,
     activeCampaignId: null,
     recentEvents: initialRecentEvents,
-    blastModalOpen: false,
-    setBlastModalOpen: (open: boolean) => set({ blastModalOpen: open }),
 
     setCampaigns: (campaigns: Campaign[]) => set({ campaigns }),
 
-    updateCampaignStats: (
-      id: string,
-      statsUpdate: Partial<Campaign> | Partial<ListmonkCampaignStats>
-    ) => {
-      set((state) => {
-        const updatedCampaigns = state.campaigns.map((c) => {
-          if (c.id !== id && String(c.id) !== String(id)) return c
-
-          const sent =
-            'sent' in statsUpdate && typeof statsUpdate.sent === 'number'
-              ? statsUpdate.sent
-              : 'sentCount' in statsUpdate && typeof statsUpdate.sentCount === 'number'
-              ? statsUpdate.sentCount
-              : c.sentCount
-
-          const bounces =
-            'bounces' in statsUpdate && typeof statsUpdate.bounces === 'number'
-              ? statsUpdate.bounces
-              : 'bouncedCount' in statsUpdate && typeof statsUpdate.bouncedCount === 'number'
-              ? statsUpdate.bouncedCount
-              : c.bouncedCount
-
-          const views =
-            'views' in statsUpdate && typeof statsUpdate.views === 'number'
-              ? statsUpdate.views
-              : 'openedCount' in statsUpdate && typeof statsUpdate.openedCount === 'number'
-              ? statsUpdate.openedCount
-              : c.openedCount
-
-          const replied =
-            'repliedCount' in statsUpdate && typeof statsUpdate.repliedCount === 'number'
-              ? statsUpdate.repliedCount
-              : c.repliedCount
-
-          const delivered =
-            'deliveredCount' in statsUpdate && typeof statsUpdate.deliveredCount === 'number'
-              ? statsUpdate.deliveredCount
-              : Math.max(0, sent - bounces)
-
-          const total =
-            'total' in statsUpdate && typeof statsUpdate.total === 'number'
-              ? statsUpdate.total
-              : 'totalLeads' in statsUpdate && typeof statsUpdate.totalLeads === 'number'
-              ? statsUpdate.totalLeads
-              : c.totalLeads
-
-          return {
-            ...c,
-            ...statsUpdate,
-            sentCount: sent,
-            bouncedCount: bounces,
-            openedCount: views,
-            deliveredCount: delivered,
-            repliedCount: replied,
-            totalLeads: total,
-          }
-        })
-
-        const totalSent = updatedCampaigns.reduce(
-          (acc, curr) => acc + (curr.sentCount || 0),
-          0
-        )
-        const totalDelivered = updatedCampaigns.reduce(
-          (acc, curr) => acc + (curr.deliveredCount || 0),
-          0
-        )
-        const totalOpened = updatedCampaigns.reduce(
-          (acc, curr) => acc + (curr.openedCount || 0),
-          0
-        )
-        const totalReplied = updatedCampaigns.reduce(
-          (acc, curr) => acc + (curr.repliedCount || 0),
-          0
-        )
-        const totalBounced = updatedCampaigns.reduce(
-          (acc, curr) => acc + (curr.bouncedCount || 0),
-          0
-        )
-
-        const deliveredRate =
-          totalSent > 0
-            ? Math.round((totalDelivered / totalSent) * 1000) / 10
-            : state.stats.deliveredRate
-        const openRate =
-          totalDelivered > 0
-            ? Math.round((totalOpened / totalDelivered) * 1000) / 10
-            : state.stats.openRate
-        const replyRate =
-          totalDelivered > 0
-            ? Math.round((totalReplied / totalDelivered) * 1000) / 10
-            : state.stats.replyRate
-        const bounceRate =
-          totalSent > 0
-            ? Math.round((totalBounced / totalSent) * 1000) / 10
-            : state.stats.bounceRate
-
-        return {
-          campaigns: updatedCampaigns,
-          stats: {
-            ...state.stats,
-            totalSent: totalSent > 0 ? totalSent : state.stats.totalSent,
-            deliveredRate,
-            openRate,
-            replyRate,
-            bounceRate,
-          },
-        }
-      })
-    },
-
-    createCampaign: (data: Partial<Campaign>) => {
+    createCampaign: (data: Partial<Campaign>, options?: { persist?: boolean }) => {
       const campaignUuid = data.id && isValidUuid(data.id) ? data.id : crypto.randomUUID()
       const newCampaign: Campaign = {
         id: campaignUuid,
@@ -464,7 +318,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       }))
 
       // Asynchronously persist to Supabase
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && options?.persist !== false) {
         insertCampaign(newCampaign).catch((err) => {
           console.warn('[store] Failed to persist campaign to Supabase:', err)
         })
@@ -473,134 +327,75 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       return newCampaign
     },
 
-    pauseCampaign: (id: string) => {
-      set((state) => ({
-        campaigns: state.campaigns.map((c) =>
-          c.id === id ? { ...c, status: 'paused' } : c
-        ),
-      }))
-
-      if (typeof window !== 'undefined') {
-        fetch('/api/campaigns/blast', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            campaignId: id,
-            action: 'pause',
-            domain: get().domain,
-          }),
-        }).catch(() => {
-          // Graceful fallback
-        })
+    saveCampaign: async (campaign: Campaign) => {
+      const { error } = await insertCampaign(campaign)
+      if (error) {
+        set((state) => ({ campaigns: state.campaigns.filter((c) => c.id !== campaign.id) }))
+        throw new Error(`Saving the campaign failed: ${error.message || error}`)
       }
     },
 
-    resumeCampaign: (id: string) => {
+    // Each action updates the list optimistically, then waits for the server:
+    // on failure it reloads the real state and throws the server's error.
+    // (They used to fire-and-forget with .catch(() => {}), so a rejected or
+    // rate-limited request left the UI showing a change that never happened.)
+    pauseCampaign: async (id: string) => {
       set((state) => ({
-        campaigns: state.campaigns.map((c) =>
-          c.id === id ? { ...c, status: 'running' } : c
-        ),
+        campaigns: state.campaigns.map((c) => (c.id === id ? { ...c, status: 'paused' } : c)),
+      }))
+      await runCampaignAction(get, { campaignId: id, action: 'pause' })
+    },
+
+    resumeCampaign: async (id: string) => {
+      set((state) => ({
+        campaigns: state.campaigns.map((c) => (c.id === id ? { ...c, status: 'running' } : c)),
         activeCampaignId: id,
       }))
-
-      if (typeof window !== 'undefined') {
-        fetch('/api/campaigns/blast', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            campaignId: id,
-            action: 'resume',
-            domain: get().domain,
-          }),
-        }).catch(() => {
-          // Graceful fallback
-        })
-      }
+      await runCampaignAction(get, { campaignId: id, action: 'resume' })
     },
 
-    toggleCampaignStatus: (id: string) => {
+    toggleCampaignStatus: async (id: string) => {
       const camp = get().campaigns.find((c) => c.id === id)
       if (!camp) return
       if (camp.status === 'running') {
-        get().pauseCampaign(id)
+        await get().pauseCampaign(id)
       } else {
-        get().resumeCampaign(id)
+        await get().resumeCampaign(id)
       }
     },
 
-    cancelCampaign: (id: string) => {
+    cancelCampaign: async (id: string) => {
       set((state) => ({
-        campaigns: state.campaigns.map((c) =>
-          c.id === id ? { ...c, status: 'completed' as const } : c
-        ),
+        campaigns: state.campaigns.map((c) => (c.id === id ? { ...c, status: 'completed' as const } : c)),
         activeCampaignId: state.activeCampaignId === id ? null : state.activeCampaignId,
       }))
-
-      if (typeof window !== 'undefined') {
-        fetch('/api/campaigns/blast', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            campaignId: id,
-            action: 'cancel',
-            domain: get().domain,
-          }),
-        }).catch(() => {
-          // Graceful fallback
-        })
-      }
+      await runCampaignAction(get, { campaignId: id, action: 'cancel' })
     },
 
-    deleteCampaign: (id: string) => {
+    deleteCampaign: async (id: string) => {
       set((state) => ({
         campaigns: state.campaigns.filter((c) => c.id !== id),
         activeCampaignId: state.activeCampaignId === id ? null : state.activeCampaignId,
       }))
-
-      if (typeof window !== 'undefined') {
-        fetch('/api/campaigns/blast', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            campaignId: id,
-            action: 'delete',
-            domain: get().domain,
-          }),
-        }).catch(() => {
-          // Graceful fallback
-        })
-      }
+      await runCampaignAction(get, { campaignId: id, action: 'delete' })
     },
 
-    modifyCampaign: (id: string, updates: Partial<Campaign>) => {
+    modifyCampaign: async (id: string, updates: Partial<Campaign>) => {
       set((state) => ({
-        campaigns: state.campaigns.map((c) =>
-          c.id === id ? { ...c, ...updates } : c
-        ),
+        campaigns: state.campaigns.map((c) => (c.id === id ? { ...c, ...updates } : c)),
       }))
-
-      if (typeof window !== 'undefined') {
-        fetch('/api/campaigns/blast', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            campaignId: id,
-            action: 'modify',
-            name: updates.name,
-            subject: updates.subject,
-            bodyTemplate: updates.bodyTemplate,
-            status: updates.status,
-            throttling: updates.throttling,
-            domain: get().domain,
-          }),
-        }).catch(() => {
-          // Graceful fallback
-        })
-      }
+      await runCampaignAction(get, {
+        campaignId: id,
+        action: 'modify',
+        name: updates.name,
+        subject: updates.subject,
+        bodyTemplate: updates.bodyTemplate,
+        throttling: updates.throttling,
+      })
     },
 
     fireBlast: async (campaignId: string, options?: { leads?: any[]; recipients?: string[] }) => {
-      if (typeof window === 'undefined') return
+      if (typeof window === 'undefined') return {}
       const campaign = get().campaigns.find((c) => c.id === campaignId)
       const previousStatus = campaign?.status
 
@@ -614,6 +409,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       // A failed launch used to be swallowed, leaving the campaign shown as
       // running while nothing was sent.
       let error: string | null = null
+      let summary: { allowed?: number; queuedRemainder?: number; warning?: string } = {}
       try {
         const res = await fetch('/api/campaigns/blast', {
           method: 'POST',
@@ -635,6 +431,8 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         const body = await res.json().catch(() => ({}))
         if (!res.ok || body?.ok === false) {
           error = body?.error || `Launch failed (HTTP ${res.status})`
+        } else {
+          summary = { allowed: body.allowed, queuedRemainder: body.queuedRemainder, warning: body.warning }
         }
       } catch (err) {
         error = err instanceof Error ? err.message : 'Network error while launching'
@@ -648,6 +446,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         }))
         throw new Error(error)
       }
+      return summary
     },
 
     setActiveCampaignId: (id: string | null) => set({ activeCampaignId: id }),
@@ -765,12 +564,20 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
       if (!isSupabaseConfigured) return
 
       const domain = get().domain
-      const [rows, mailboxRows, warmupRows, auditLogs, campaignRows] = await Promise.all([
-        fetchSendStats(domain),
+      const historyFrom = new Date(Date.now() - 29 * 24 * 3600 * 1000).toISOString().slice(0, 10)
+      const [rows, mailboxRows, warmupRows, auditLogs, campaignRows, lastWarmupLogs] = await Promise.all([
+        fetchSendStats(domain, `${historyFrom > SEND_HISTORY_START ? historyFrom : SEND_HISTORY_START}T00:00:00.000Z`),
         fetchMailboxes(domain),
         fetchMailboxWarmup(),
-        fetchAuditLog({ limit: 20 }),
+        // Every rollback in the alert window (the newest-20 read missed them
+        // once the nightly job's ~8 rows/day pushed them out).
+        fetchAuditLog({
+          actions: ['warmup_rollback'],
+          since: new Date(Date.now() - 48 * 3600 * 1000).toISOString(),
+          limit: 200,
+        }),
         fetchCampaigns(domain),
+        fetchAuditLog({ actions: ['warmup_advance', 'warmup_rollback', 'warmup_hold'], limit: 1 }),
       ])
 
       // Only mailboxes that can send count toward today's capacity: paused
@@ -842,64 +649,33 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
           }
         : { occurred: false }
 
-      // Aggregate from send_stats rows
-      const statsTotals = rows.reduce(
+      // Last STATS_WINDOW_DAYS UTC days of campaign sends (today included).
+      const windowStart = new Date(Date.now() - (STATS_WINDOW_DAYS - 1) * 24 * 3600 * 1000)
+        .toISOString()
+        .slice(0, 10)
+      const windowRows = rows.filter((r) => r.created_at.slice(0, 10) >= windowStart)
+      const windowTotals = windowRows.reduce(
         (acc, r) => ({
-          sent: acc.sent + r.sent_count,
-          delivered: acc.delivered + r.delivered_count,
-          bounced: acc.bounced + r.bounced_count,
-          opened: acc.opened + r.opened_count,
-          clicked: acc.clicked + r.clicked_count,
-          replied: acc.replied + r.replied_count,
+          sent: acc.sent + (r.sent_count || 0),
+          bounced: acc.bounced + (r.bounced_count || 0),
         }),
-        { sent: 0, delivered: 0, bounced: 0, opened: 0, clicked: 0, replied: 0 }
+        { sent: 0, bounced: 0 }
       )
+      // Opens only mean something for campaigns that embedded the pixel
+      // (opt-in, off by default); clicks are tracked for every campaign.
+      const tracked = campaignRows.filter((c) => c.throttling?.trackOpens)
+      const trackedSent = tracked.reduce((sum, c) => sum + (c.sentCount || 0), 0)
+      const trackedOpened = tracked.reduce((sum, c) => sum + (c.openedCount || 0), 0)
+      const openRate = trackedSent > 0 ? Math.round((trackedOpened / trackedSent) * 1000) / 10 : null
+      const clicked = campaignRows.reduce((sum, c) => sum + (c.clickedCount || 0), 0)
 
-      // Also aggregate from live campaigns to reflect real-time blast counts
-      const campaignTotals = campaignRows.reduce(
-        (acc, c) => ({
-          sent: acc.sent + (c.sentCount || 0),
-          delivered: acc.delivered + (c.deliveredCount || 0),
-          bounced: acc.bounced + (c.bouncedCount || 0),
-          opened: acc.opened + (c.openedCount || 0),
-          clicked: acc.clicked + (c.repliedCount || 0),
-          replied: acc.replied + (c.repliedCount || 0),
-        }),
-        { sent: 0, delivered: 0, bounced: 0, opened: 0, clicked: 0, replied: 0 }
-      )
-
-      const totalSent = Math.max(statsTotals.sent, campaignTotals.sent)
-      const totalDelivered = Math.max(
-        statsTotals.delivered,
-        campaignTotals.delivered,
-        totalSent > 0 && statsTotals.bounced === 0 && campaignTotals.bounced === 0 ? totalSent : 0
-      )
-      const totalBounced = Math.max(statsTotals.bounced, campaignTotals.bounced)
-      const totalOpened = Math.max(statsTotals.opened, campaignTotals.opened)
-      const totalClicked = Math.max(statsTotals.clicked, campaignTotals.clicked)
-      const totalReplied = Math.max(statsTotals.replied, campaignTotals.replied)
-
-      const deliveredRate = totalSent ? Math.round((totalDelivered / totalSent) * 1000) / 10 : 100
-      const bounceRate = totalSent ? Math.round((totalBounced / totalSent) * 1000) / 10 : 0
-      const spamRate = totalSent ? Math.round((totalBounced / totalSent) * 10000) / 10000 : 0
-      const openRate = totalDelivered ? Math.round((totalOpened / totalDelivered) * 1000) / 10 : 0
-      const clickRate = totalDelivered ? Math.round((totalClicked / totalDelivered) * 1000) / 10 : 0
-      const replyRate = totalDelivered ? Math.round((totalReplied / totalDelivered) * 1000) / 10 : 0
-
-      // Reputation score: 100 baseline minus bounces and spam penalties. Defaults to 99.4 when clean!
-      const reputationScore = Math.max(
-        0,
-        Math.min(100, Math.round((100 - bounceRate * 2 - spamRate * 10) * 10) / 10)
-      )
-
-      // Merge real Supabase campaigns with any local valid-UUID campaigns
-      const currentCampaigns = get().campaigns
-      let mergedCampaigns = currentCampaigns
-      if (campaignRows.length > 0) {
-        const dbIds = new Set(campaignRows.map((c) => c.id))
-        const localOnly = currentCampaigns.filter((c) => !dbIds.has(c.id) && isValidUuid(c.id))
-        mergedCampaigns = [...localOnly, ...campaignRows]
-      }
+      // Campaigns: the DB is the source of truth (deleted ones disappear);
+      // keep only local campaigns whose insert may not have landed yet.
+      const dbIds = new Set(campaignRows.map((c) => c.id))
+      const mergedCampaigns = [
+        ...get().campaigns.filter((c) => !dbIds.has(c.id) && isValidUuid(c.id) && c.status === 'draft'),
+        ...campaignRows,
+      ]
 
       set({
         rampDay: activeRampDay,
@@ -916,18 +692,10 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
         recentWarmupRollback,
         sendStatsRows: rows,
         dataSource: 'supabase',
+        loaded: true,
+        lastWarmupRun: lastWarmupLogs[0]?.created_at ?? null,
         campaigns: mergedCampaigns,
-        stats: {
-          totalSent,
-          deliveredRate,
-          openRate,
-          clickRate,
-          replyRate,
-          bounceRate,
-          spamRate,
-          deliverabilityScore: Math.round(deliveredRate),
-          reputationScore,
-        },
+        stats: { totalSent: windowTotals.sent, bounced: windowTotals.bounced, clicked, openRate },
         // mailbox_warmup is what the sender enforces; the mailboxes row's
         // daily_limit/sent_today are only set at creation and go stale.
         mailboxes: mailboxRows.map((m) => {
@@ -950,55 +718,5 @@ export const useCampaignStore = create<CampaignStore>((set, get) => {
 
     setDomain: (domain) => set({ domain }),
     setRampDay: (rampDay) => set({ rampDay }),
-    setLive: (isLive) => set({ isLive }),
-    setLaunchModalOpen: (launchModalOpen) => set({ launchModalOpen }),
-    setLaunchStepStatus: (stepId, status) => {
-      set((state) => ({
-        launchSteps: state.launchSteps.map((s) =>
-          s.id === stepId ? { ...s, status } : s
-        ),
-      }))
-    },
-    runLaunchSequence: async () => {
-      const { setLaunchStepStatus, setLive } = get()
-      set({ launchModalOpen: true, launchProgress: 0 })
-
-      const stepIds = ['dns', 'warmup', 'webhook', 'routing']
-      for (let i = 0; i < stepIds.length; i++) {
-        const stepId = stepIds[i]
-        setLaunchStepStatus(stepId, 'in-progress')
-        set({ launchProgress: ((i + 0.5) / stepIds.length) * 100 })
-        await new Promise((resolve) => setTimeout(resolve, 800))
-
-        if (stepId === 'webhook') {
-          try {
-            await fetch('/api/go-live', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                domain: get().domain,
-                rampDay: get().rampDay,
-                timestamp: new Date().toISOString(),
-              }),
-            })
-          } catch {
-            // Graceful fallback to simulated success
-          }
-        }
-
-        setLaunchStepStatus(stepId, 'completed')
-        set({ launchProgress: ((i + 1) / stepIds.length) * 100 })
-      }
-
-      setLive(true)
-    },
-    resetLaunch: () => {
-      set({
-        isLive: false,
-        launchModalOpen: false,
-        launchProgress: 0,
-        launchSteps: initialSteps.map((s) => ({ ...s, status: 'pending' })),
-      })
-    },
   }
 })

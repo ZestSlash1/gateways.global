@@ -21,34 +21,41 @@ export interface IpReputationCheckResult {
   ipAddress: string
   label?: string
   listed: boolean
+  /** At least one blocklist lookup failed, so "not listed" isn't a full all-clear. */
+  incomplete: boolean
   listings: BlacklistListing[]
   checkedAt: string
 }
+
+export type ReputationStatus = 'Good' | 'Needs Attention' | 'Listed' | 'No sends'
 
 export interface MailboxReputationResult {
   mailboxId: string
   email: string
   provider?: string
+  /** Sends over yesterday + today (UTC), from mailbox_warmup. */
   totalSent: number
   bounces: number
-  complaints: number
   bounceRate: number // e.g. 1.5%
-  complaintRate: number // e.g. 0.05%
   ipListed: boolean
   ipListings: BlacklistListing[]
-  score: number // 0 to 100
-  status: 'Good' | 'Needs Attention' | 'Listed'
+  /** 0-100, or null when the mailbox sent nothing in the window (nothing to score). */
+  score: number | null
+  status: ReputationStatus
   /** Paused (resting) mailboxes don't send; their old score isn't current. */
   paused?: boolean
   lastCheckedAt?: string
 }
 
 export interface VisitorReputationSummary {
-  status: 'Good' | 'Needs Attention' | 'Listed'
-  bounceRatePercent: number
+  status: ReputationStatus
+  /** null when the campaign's mailboxes sent nothing yesterday or today. */
+  bounceRatePercent: number | null
   ipListed: boolean
+  /** Some blocklist lookups failed. */
+  ipCheckIncomplete: boolean
   hasActiveBlacklist: boolean
-  score: number
+  score: number | null
   mailboxesCount: number
 }
 
@@ -64,12 +71,13 @@ export function calculateCompositeReputationScore(inputs: {
   complaintRate: number
   ipListed: boolean
   totalSent?: number
-}): number {
+}): number | null {
   const { bounceRate, complaintRate, ipListed, totalSent = 0 } = inputs
 
-  // If no sends yet and clean IP, default to perfect 100
+  // Nothing sent: nothing to score. (This used to return a perfect 100, so
+  // brand-new and deleted-history mailboxes showed as "Good 100".)
   if (totalSent === 0 && !ipListed) {
-    return 100
+    return null
   }
 
   let score = 100
@@ -99,8 +107,9 @@ export function calculateCompositeReputationScore(inputs: {
 /**
  * Derives categorical status label from score and listing state.
  */
-export function getReputationStatus(score: number, ipListed: boolean): 'Good' | 'Needs Attention' | 'Listed' {
+export function getReputationStatus(score: number | null, ipListed: boolean): ReputationStatus {
   if (ipListed) return 'Listed'
+  if (score === null) return 'No sends'
   if (score < 75) return 'Needs Attention'
   return 'Good'
 }
@@ -156,16 +165,13 @@ export async function checkIpReputation(ipId: string): Promise<IpReputationCheck
   const checkedAt = new Date().toISOString()
 
   if (supabase) {
-    try {
-      await supabase.from('ip_reputation_checks').insert({
-        ip_id: ipRecord.id,
-        checked_at: checkedAt,
-        listed: rblResult.listed,
-        listings: rblResult.listings,
-      })
-    } catch (err) {
-      console.warn('[reputation] Non-blocking: failed to save ip_reputation_check:', err)
-    }
+    const { error } = await supabase.from('ip_reputation_checks').insert({
+      ip_id: ipRecord.id,
+      checked_at: checkedAt,
+      listed: rblResult.listed,
+      listings: rblResult.listings,
+    })
+    if (error) console.warn('[reputation] Non-blocking: failed to save ip_reputation_check:', error)
   }
 
   return {
@@ -173,6 +179,7 @@ export async function checkIpReputation(ipId: string): Promise<IpReputationCheck
     ipAddress: ipRecord.ip_address,
     label: ipRecord.label,
     listed: rblResult.listed,
+    incomplete: rblResult.incomplete,
     listings: rblResult.listings,
     checkedAt,
   }
@@ -200,6 +207,7 @@ export async function getLatestIpReputation(ipId: string): Promise<IpReputationC
           ipAddress: data.sending_ips?.ip_address ?? '',
           label: data.sending_ips?.label,
           listed: data.listed,
+          incomplete: Array.isArray(data.listings) && data.listings.some((l: BlacklistListing) => l.status === 'error'),
           listings: data.listings,
           checkedAt: data.checked_at,
         }
@@ -213,164 +221,130 @@ export async function getLatestIpReputation(ipId: string): Promise<IpReputationC
 }
 
 /**
- * Computes composite reputation for a specific mailbox.
+ * Sends and bounces over yesterday + today (UTC) from mailbox_warmup, the
+ * per-mailbox counters the sender enforces. The previous version counted
+ * blast_queue rows, which are deleted with their campaign: every mailbox
+ * then showed "no sends" and a perfect score.
  */
-export async function getMailboxReputation(mailboxId: string): Promise<MailboxReputationResult> {
-  let email = mailboxId
-  let sendingIpId: string | null = null
-  let paused = false
-  let totalSent = 0
-  let bounces = 0
-  let complaints = 0
-
-  if (supabase) {
-    try {
-      const { data: mb } = await supabase
-        .from('mailboxes')
-        .select('id, email, provider, sent_today, sending_ip_id, status')
-        .eq('id', mailboxId)
-        .single()
-
-      if (mb) {
-        email = mb.email
-        paused = mb.status === 'paused'
-        if (mb.sending_ip_id) sendingIpId = mb.sending_ip_id
-      }
-
-      // Exact counts, not a row fetch: PostgREST caps selects at 1,000 rows,
-      // which silently undercounted any mailbox with a real send history.
-      // Bounces are 'bounced' (DSN found by bounce-scanner) or 'failed'
-      // (rejected at SMTP time); this previously counted only 'failed', which
-      // nothing writes for async bounces, so every mailbox showed 0%.
-      const countByStatus = async (statuses: string[]) => {
-        const { count } = await supabase!
-          .from('blast_queue')
-          .select('id', { count: 'exact', head: true })
-          .eq('assigned_mailbox', email)
-          .in('status', statuses)
-        return count ?? 0
-      }
-      const [delivered, bounced] = await Promise.all([countByStatus(['sent']), countByStatus(['bounced', 'failed'])])
-      totalSent = delivered + bounced
-      bounces = bounced
-    } catch {
-      // ignore
+function recentCounts(
+  row: { sent_today?: number; bounces_today?: number; sent_yesterday?: number; bounces_yesterday?: number; last_sent_date?: string | null } | undefined,
+  now: Date = new Date()
+): { sent: number; bounces: number } {
+  if (!row) return { sent: 0, bounces: 0 }
+  const today = now.toISOString().slice(0, 10)
+  const yesterday = new Date(now.getTime() - 24 * 3600 * 1000).toISOString().slice(0, 10)
+  if (row.last_sent_date === today) {
+    return {
+      sent: (row.sent_today || 0) + (row.sent_yesterday || 0),
+      bounces: (row.bounces_today || 0) + (row.bounces_yesterday || 0),
     }
   }
+  // Not rolled over yet today: *_today is yesterday's.
+  if (row.last_sent_date === yesterday) return { sent: row.sent_today || 0, bounces: row.bounces_today || 0 }
+  return { sent: 0, bounces: 0 }
+}
+export { recentCounts as _recentCountsForTesting }
 
-  const bounceRate = totalSent > 0 ? (bounces / totalSent) * 100 : 0
-  const complaintRate = totalSent > 0 ? (complaints / totalSent) * 100 : 0
-
+async function mailboxReputation(
+  mb: { id: string; email: string; status?: string; sending_ip_id?: string | null },
+  warmup: Parameters<typeof recentCounts>[0],
+  ipChecks: IpReputationCheckResult[]
+): Promise<MailboxReputationResult> {
+  const { sent, bounces } = recentCounts(warmup)
+  const bounceRate = sent > 0 ? (Math.min(bounces, sent) / sent) * 100 : 0
   // Single-box setup: a mailbox without an explicit sending_ip_id sends from
   // the (first) discovered sending IP.
-  const ipId = sendingIpId ?? (await listSendingIps())[0]?.id
-  const ipCheck: Pick<IpReputationCheckResult, 'listed' | 'listings' | 'checkedAt'> = ipId
-    ? await getLatestIpReputation(ipId)
-    : { listed: false, listings: [], checkedAt: new Date().toISOString() }
-  const score = calculateCompositeReputationScore({
-    bounceRate,
-    complaintRate,
-    ipListed: ipCheck.listed,
-    totalSent,
-  })
-
+  const ipCheck = (mb.sending_ip_id && ipChecks.find((i) => i.ipId === mb.sending_ip_id)) || ipChecks[0]
+  const ipListed = ipCheck?.listed ?? false
+  // Complaints are not tracked (no feedback loop), so they don't enter the score.
+  const score = calculateCompositeReputationScore({ bounceRate, complaintRate: 0, ipListed, totalSent: sent })
   return {
-    mailboxId,
-    email,
-    totalSent,
+    mailboxId: mb.id,
+    email: mb.email,
+    totalSent: sent,
     bounces,
-    complaints,
     bounceRate: Math.round(bounceRate * 100) / 100,
-    complaintRate: Math.round(complaintRate * 1000) / 1000,
-    ipListed: ipCheck.listed,
-    ipListings: ipCheck.listings,
+    ipListed,
+    ipListings: ipCheck?.listings ?? [],
     score,
-    status: getReputationStatus(score, ipCheck.listed),
-    paused,
-    lastCheckedAt: ipCheck.checkedAt,
+    status: getReputationStatus(score, ipListed),
+    paused: mb.status === 'paused',
+    lastCheckedAt: ipCheck?.checkedAt,
   }
 }
 
 /**
- * Returns full detailed reputation for all sending IPs and fleet mailboxes (Admin view).
+ * Sending IPs' latest blocklist results plus every mailbox's recent delivery
+ * (Admin view). Throws when the mailbox data can't be read, rather than
+ * scoring a made-up mailbox list.
  */
 export async function getAdminReputationOverview(): Promise<{
   ips: IpReputationCheckResult[]
   mailboxes: MailboxReputationResult[]
-  aggregateScore: number
+  /** Mean score of sending (non-paused) mailboxes that sent recently; null when none did. */
+  aggregateScore: number | null
 }> {
+  if (!supabase) throw new Error('Supabase is not configured')
   const ips = await listSendingIps()
-
   const ipResults = await Promise.all(ips.map((i) => getLatestIpReputation(i.id)))
 
-  // Get active mailboxes
-  let mailboxIds: string[] = ['dispatch@gateways.global', 'payments@gateways.global']
-  if (supabase) {
-    try {
-      const { data: mbs } = await supabase.from('mailboxes').select('id, email')
-      if (mbs && mbs.length > 0) {
-        mailboxIds = mbs.map((m) => m.id)
-      }
-    } catch {
-      // ignore
-    }
-  }
+  const [{ data: mbs, error: mbError }, { data: warmupRows, error: warmupError }] = await Promise.all([
+    supabase.from('mailboxes').select('id, email, status, sending_ip_id'),
+    supabase.from('mailbox_warmup').select('mailbox, sent_today, bounces_today, sent_yesterday, bounces_yesterday, last_sent_date'),
+  ])
+  if (mbError) throw new Error(`mailboxes read failed: ${mbError.message}`)
+  if (warmupError) throw new Error(`mailbox_warmup read failed: ${warmupError.message}`)
 
-  const mailboxResults = await Promise.all(mailboxIds.map((id) => getMailboxReputation(id)))
+  const warmupBy = new Map((warmupRows || []).map((w) => [String(w.mailbox).toLowerCase(), w]))
+  const mailboxResults = await Promise.all(
+    (mbs || []).map((mb) => mailboxReputation(mb, warmupBy.get(String(mb.email).toLowerCase()), ipResults))
+  )
 
-  const scores = mailboxResults.map((m) => m.score)
+  const scores = mailboxResults.filter((m) => !m.paused && m.score !== null).map((m) => m.score as number)
   const aggregateScore =
-    scores.length > 0 ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : 95
+    scores.length > 0 ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : null
 
-  return {
-    ips: ipResults,
-    mailboxes: mailboxResults,
-    aggregateScore,
-  }
+  return { ips: ipResults, mailboxes: mailboxResults, aggregateScore }
 }
 
 /**
- * Returns redacted reputation summary for the visitor surface (Visitor view).
- * Scoped to only the mailbox(es) sending the active campaign, with literal IPs redacted.
+ * Redacted reputation summary for the visitor surface, scoped to the
+ * mailboxes sending the campaign (literal IPs redacted). Values are null when
+ * there's nothing to measure -- this used to fill in 0.8% bounces and a
+ * score of 92.
  */
 export async function getVisitorReputationSummary(campaignId?: string): Promise<VisitorReputationSummary> {
   const adminOverview = await getAdminReputationOverview()
 
-  let relevantMailboxes = adminOverview.mailboxes
+  // Default scope: mailboxes that are sending (paused ones aren't in any pool).
+  let relevantMailboxes = adminOverview.mailboxes.filter((m) => !m.paused)
   if (campaignId && supabase) {
-    try {
-      const { data: camp } = await supabase
-        .from('campaigns')
-        .select('throttling')
-        .eq('id', campaignId)
-        .single()
-
-      const selected = camp?.throttling?.selectedMailboxes
-      if (Array.isArray(selected) && selected.length > 0) {
-        const filtered = adminOverview.mailboxes.filter((m) => selected.includes(m.email))
-        if (filtered.length > 0) {
-          relevantMailboxes = filtered
-        }
-      }
-    } catch {
-      // ignore
+    const { data: camp, error } = await supabase.from('campaigns').select('throttling').eq('id', campaignId).maybeSingle()
+    if (error) throw new Error(`campaigns read failed: ${error.message}`)
+    const selected = camp?.throttling?.selectedMailboxes
+    if (Array.isArray(selected) && selected.length > 0) {
+      const wanted = new Set(selected.map((e: string) => String(e).toLowerCase()))
+      const filtered = adminOverview.mailboxes.filter((m) => wanted.has(m.email.toLowerCase()))
+      if (filtered.length > 0) relevantMailboxes = filtered
     }
   }
 
   const ipListed = adminOverview.ips.some((i) => i.listed)
+  const ipCheckIncomplete = adminOverview.ips.length === 0 || adminOverview.ips.some((i) => i.incomplete)
   const totalBounces = relevantMailboxes.reduce((acc, m) => acc + m.bounces, 0)
   const totalSent = relevantMailboxes.reduce((acc, m) => acc + m.totalSent, 0)
-  const bounceRatePercent = totalSent > 0 ? Math.round((totalBounces / totalSent) * 1000) / 10 : 0.8
+  const bounceRatePercent = totalSent > 0 ? Math.round((Math.min(totalBounces, totalSent) / totalSent) * 1000) / 10 : null
 
-  const scores = relevantMailboxes.map((m) => m.score)
-  const avgScore = scores.length > 0 ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 92
+  const scores = relevantMailboxes.filter((m) => m.score !== null).map((m) => m.score as number)
+  const score = scores.length > 0 ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null
 
   return {
-    status: getReputationStatus(avgScore, ipListed),
+    status: getReputationStatus(score, ipListed),
     bounceRatePercent,
     ipListed,
+    ipCheckIncomplete,
     hasActiveBlacklist: ipListed,
-    score: avgScore,
+    score,
     mailboxesCount: relevantMailboxes.length,
   }
 }
@@ -392,14 +366,26 @@ export interface ReputationScanResult {
  * up in the audit trail the day it happens instead of whenever someone next
  * opens the dashboard.
  */
-export async function runReputationScan(domain = REPUTATION_DOMAIN): Promise<ReputationScanResult> {
+export async function runReputationScan(domains?: string[]): Promise<ReputationScanResult> {
   const sendingIps = await listSendingIps()
   const ips = await Promise.all(sendingIps.map((i) => checkIpReputation(i.id)))
 
+  // Every domain mail goes out from (it used to check only gateways.global,
+  // which is resting, and never the getgatewaysglobal.* sending domains).
+  let scanDomains = domains
+  if (!scanDomains) {
+    const { data } = supabase ? await supabase.from('mailboxes').select('email') : { data: null }
+    const fromMailboxes = (data || []).map((m) => String(m.email).split('@')[1]).filter(Boolean)
+    scanDomains = Array.from(new Set([...fromMailboxes, REPUTATION_DOMAIN])).sort()
+  }
+  const domain = scanDomains.join(', ')
+
   // Domain lists only (IP lists were just covered above, per IP).
-  const domainCheck = await checkBlacklists(domain, { bypassCache: true })
+  const domainChecks = await Promise.all(scanDomains.map((d) => checkBlacklists(d, { bypassCache: true })))
   const ipAddresses = new Set(sendingIps.map((i) => i.ip_address))
-  const domainListings = domainCheck.listings.filter((l) => !l.target || !ipAddresses.has(l.target))
+  const domainListings = domainChecks
+    .flatMap((c) => c.listings)
+    .filter((l) => !l.target || !ipAddresses.has(l.target))
 
   const all = [...ips.flatMap((i) => i.listings), ...domainListings]
   const result: ReputationScanResult = {

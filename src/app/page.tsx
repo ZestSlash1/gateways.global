@@ -22,7 +22,6 @@ export default function OverviewPage() {
     stats,
     loadRealData,
     rampDay,
-    totalRampDays,
     totalWarmupCap,
     warmupSentToday,
     warmupRemainingToday,
@@ -34,9 +33,11 @@ export default function OverviewPage() {
     recentWarmupRollback,
     restingYesterday,
     campaigns,
-    firstRunPreviewMode,
+    mailboxes,
+    loaded,
   } = useCampaignStore()
   const leadsCount = useLeadsStore((state) => state.leads.length)
+  const leadsLoaded = useLeadsStore((state) => state.loaded)
   const loadRealLeads = useLeadsStore((state) => state.loadRealData)
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false)
 
@@ -55,17 +56,18 @@ export default function OverviewPage() {
     return () => clearInterval(interval)
   }, [loadRealData, loadRealLeads])
 
-  const totalAudience = Math.max(
-    leadsCount,
-    campaigns.reduce((sum, c) => sum + (c.totalLeads || 0), 0)
+  // Before the first load neither the checklist nor the campaign banner is
+  // known to be right, so neither is shown.
+  const showFirstRun = shouldShowFirstRunChecklist(campaigns.length, loaded)
+  const targetCap = Math.max(
+    0,
+    ...mailboxes.filter((m) => m.status !== 'paused').map((m) => m.targetCap || 0)
   )
-
-  const showFirstRun = shouldShowFirstRunChecklist(stats.totalSent, firstRunPreviewMode)
 
   return (
     <div className="space-y-6 pb-12">
       {/* Onboarding checklist for brand-new tenants, active blast status once sending has started */}
-      {showFirstRun ? <FirstRunChecklist /> : <ActiveBlastBanner />}
+      {!loaded ? null : showFirstRun ? <FirstRunChecklist /> : <ActiveBlastBanner />}
 
       {/* Behance 3-Zone Architecture: Left Stack + Center/Right Stack */}
       <div className="flex flex-col lg:flex-row gap-6 items-start">
@@ -86,9 +88,12 @@ export default function OverviewPage() {
         <div className="flex-1 w-full space-y-5 min-w-0">
           {/* Top 3 KPI Stat Cards */}
           <BehanceStatCards
+            loaded={loaded}
             totalSent={stats.totalSent}
+            bounced={stats.bounced}
             openRate={stats.openRate}
-            newSubscribers={totalAudience}
+            leadsCount={leadsCount}
+            leadsLoaded={leadsLoaded}
           />
 
           {/* Main Campaign Performance Multi-Line Chart */}
@@ -97,11 +102,9 @@ export default function OverviewPage() {
           {/* Bottom Grid: Deliverability Score + Schedule Campaign Timeline */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <DeliverabilityCard
-              score={stats.deliverabilityScore}
-              spamRate={stats.spamRate}
-              bounceRate={stats.bounceRate}
               rampDay={rampDay}
-              totalRampDays={totalRampDays}
+              targetCap={targetCap || undefined}
+              mailboxCaps={mailboxes.filter((m) => m.status !== 'paused').map((m) => m.dailyLimit)}
               dailyCap={totalWarmupCap}
               sentToday={warmupSentToday}
               remainingToday={warmupRemainingToday}
@@ -118,10 +121,10 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      {/* Deep Analytics Row: Device Breakdown, Top Locations Map, Click Rate Matrix */}
+      {/* Mailbox providers of the lead list + engagement */}
       <ExtendedAnalytics />
 
-      {/* CSV Bulk Importer Modal */}
+      {/* CSV importer: saves to the leads table itself */}
       <CsvUploadModal
         isOpen={isCsvModalOpen}
         onClose={() => setIsCsvModalOpen(false)}

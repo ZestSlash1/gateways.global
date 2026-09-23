@@ -68,7 +68,7 @@ export default function VisitorLayout({
             <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200/60 text-xs text-slate-700">
               <UserIcon className="w-3.5 h-3.5 text-slate-400" />
               <span className="font-medium text-[11px] truncate max-w-[160px] sm:max-w-[240px]">
-                {currentUser?.email || 'viewer@gateways.global'}
+                {currentUser?.email || ''}
               </span>
             </div>
 

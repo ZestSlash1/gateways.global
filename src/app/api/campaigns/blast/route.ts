@@ -51,7 +51,6 @@ export async function POST(req: NextRequest) {
     leadCount,
     leads: inputLeads,
     recipients: inputRecipients,
-    status: explicitStatus,
     throttling,
   } = parsed.data
 
@@ -61,8 +60,17 @@ export async function POST(req: NextRequest) {
   if (isSmtpConfigured()) {
     const id = String(campaignId)
 
+    // Every action reports the database result; they all used to answer
+    // ok:true whatever happened.
+    const failed = (what: string, error?: unknown, status = 500) =>
+      NextResponse.json(
+        { ok: false, error: `${what}${error instanceof Error ? `: ${error.message}` : ''}` },
+        { status }
+      )
+
     if (action === 'delete') {
-      await deleteCampaignRecord(id)
+      const res = await deleteCampaignRecord(id)
+      if (!res.ok) return failed('Deleting the campaign failed', res.error)
       return NextResponse.json({ ok: true, campaignId: id, status: 'deleted' })
     }
 
@@ -71,17 +79,26 @@ export async function POST(req: NextRequest) {
       if (name) updates.name = name
       if (subject) updates.subject = subject
       if (bodyTemplate || body) updates.body_template = bodyTemplate || body
-      if (explicitStatus) updates.status = explicitStatus
+      // Status changes go through pause/resume/cancel (setting 'running' here
+      // skipped the queue entirely).
       if (throttling) {
         // Merge: campaigns.throttling also holds selectedMailboxes and
         // trackOpens, which the resume worker reads. Replacing the object
         // with just the pacing fields emptied the campaign's mailbox pool.
-        const { data: existing } = supabase
-          ? await supabase.from('campaigns').select('throttling').eq('id', id).maybeSingle()
-          : { data: null }
-        updates.throttling = { ...((existing?.throttling as Record<string, unknown>) || {}), ...throttling }
+        if (!supabase) return failed('Supabase is not configured')
+        const { data: existing, error: readError } = await supabase
+          .from('campaigns')
+          .select('throttling')
+          .eq('id', id)
+          .maybeSingle()
+        // A failed read must not save pacing-only throttling over the
+        // campaign's mailbox pool.
+        if (readError) return failed('Reading the campaign failed', new Error(readError.message))
+        if (!existing) return failed('Campaign not found', undefined, 404)
+        updates.throttling = { ...((existing.throttling as Record<string, unknown>) || {}), ...throttling }
       }
-      await updateCampaignRecord(id, updates)
+      const res = await updateCampaignRecord(id, updates)
+      if (!res.ok) return failed('Saving the campaign failed', res.error)
       return NextResponse.json({ ok: true, campaignId: id, status: 'modified' })
     }
 
@@ -89,13 +106,30 @@ export async function POST(req: NextRequest) {
     // under each mailbox's warmup cap). It used to fall through to the start
     // path below, which re-queued every active lead -- duplicate sends.
     if (action === 'resume') {
-      await updateCampaignStatus(id, 'running')
+      // Nothing queued means nothing to resume: "Start Sending" on a draft
+      // used to flip it to running, then the resume job marked it completed
+      // with 0 sent.
+      if (supabase) {
+        const { count, error } = await supabase
+          .from('blast_queue')
+          .select('id', { count: 'exact', head: true })
+          .eq('campaign_id', id)
+          .eq('status', 'pending')
+        if (error) return failed('Checking the queue failed', new Error(error.message))
+        if (!count) {
+          return failed('This campaign has nothing queued to send. Create a new campaign to send to a list.', undefined, 400)
+        }
+      }
+      const res = await updateCampaignStatus(id, 'running')
+      if (!res.ok) return failed('Resuming the campaign failed')
       return NextResponse.json({ ok: true, campaignId: id, status: 'running' })
     }
 
     if (action === 'pause' || action === 'cancel') {
-      await updateCampaignStatus(id, action === 'pause' ? 'paused' : 'completed')
-      return NextResponse.json({ ok: true, campaignId: id, status: action === 'pause' ? 'paused' : 'completed' })
+      const next = action === 'pause' ? 'paused' : 'completed'
+      const res = await updateCampaignStatus(id, next)
+      if (!res.ok) return failed(`${action === 'pause' ? 'Pausing' : 'Cancelling'} the campaign failed`)
+      return NextResponse.json({ ok: true, campaignId: id, status: next })
     }
 
     // The whole selected pool sends, each mailbox under its own warmup cap
@@ -160,7 +194,8 @@ export async function POST(req: NextRequest) {
 
     const requestedCount = explicitRecipients.length > 0
       ? (leadCount ? Math.min(leadCount, explicitRecipients.length) : explicitRecipients.length)
-      : (leadCount || activeDbLeadsCount || 1)
+      : (leadCount || activeDbLeadsCount)
+    if (requestedCount === 0) return failed('There are no recipients to send to.', undefined, 400)
 
     // Today's allowance across the pool. Anything beyond it stays queued and
     // drips out on later days via the resume job, so a spent allowance is
@@ -173,7 +208,8 @@ export async function POST(req: NextRequest) {
     )
     const queuedRemainder = requestedCount - allowedToday
 
-    await updateCampaignStatus(id, 'running')
+    const started = await updateCampaignStatus(id, 'running')
+    if (!started.ok) return failed('Starting the campaign failed (campaign row not found or not writable)')
 
     // Fire-and-forget: a real blast runs for minutes-to-hours under throttling,
     // far longer than an HTTP request should stay open. The dashboard polls

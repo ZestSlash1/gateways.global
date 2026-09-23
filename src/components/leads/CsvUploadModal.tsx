@@ -27,6 +27,7 @@ import {
   AuditProgress,
 } from '@/lib/csv-importer'
 import { useModalA11y } from '@/components/ui/modal-trap'
+import { useLeadsStore, type Lead } from '@/lib/leads-store'
 
 function formatRemainingTime(seconds: number | null): string {
   if (seconds === null) return 'Estimating time...'
@@ -40,7 +41,8 @@ function formatRemainingTime(seconds: number | null): string {
 interface CsvUploadModalProps {
   isOpen: boolean
   onClose: () => void
-  onImportComplete?: (result: ParseResult) => void
+  /** Called after the contacts were saved to the leads table. */
+  onImportComplete?: (summary: { inserted: number; skipped: number }) => void
 }
 
 const OVERRIDABLE_STATUSES: ReadonlySet<ContactStatus> = new Set([
@@ -62,6 +64,10 @@ export function CsvUploadModal({
   const [auditProgress, setAuditProgress] = useState<AuditProgress | null>(null)
   const [auditError, setAuditError] = useState<string | null>(null)
   const [isSuccess, setIsSuccess] = useState(false)
+  const [isImporting, setIsImporting] = useState(false)
+  const [importMessage, setImportMessage] = useState<string | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
+  const addLeads = useLeadsStore((state) => state.addLeads)
   const [parseError, setParseError] = useState<string | null>(null)
   const [overriddenIncludes, setOverriddenIncludes] = useState<Set<string>>(new Set())
   const [expandedCategory, setExpandedCategory] = useState<ContactStatus | null>(null)
@@ -76,6 +82,8 @@ export function CsvUploadModal({
     setAuditProgress(null)
     setAuditError(null)
     setIsSuccess(false)
+    setImportMessage(null)
+    setImportError(null)
     setParseError(null)
     setOverriddenIncludes(new Set())
     setExpandedCategory(null)
@@ -189,24 +197,49 @@ export function CsvUploadModal({
     ? parseResult.contacts.filter(isContactImportable).length
     : 0
 
-  const handleConfirmImport = () => {
+  // Saves the importable rows to the leads table here, for every page that
+  // opens this modal. (The dashboard's "Import Contacts" passed no handler,
+  // so it showed "imported successfully" and saved nothing.)
+  const handleConfirmImport = async () => {
     if (!parseResult) return
-    setIsSuccess(true)
-
-    // Normalize any deliverable or explicitly-overridden row to 'valid' at hand-off time
-    // so the leads store's existing `status === 'valid'` import filter picks it up.
-    const finalResult: ParseResult = {
-      ...parseResult,
-      contacts: parseResult.contacts.map((c) =>
-        isContactImportable(c) ? { ...c, status: 'valid' as const } : c
-      ),
+    setIsImporting(true)
+    setImportError(null)
+    const stamp = Date.now()
+    const leads: Lead[] = parseResult.contacts.filter(isContactImportable).map((c, idx) => ({
+      id: `lead-import-${stamp}-${idx}`,
+      email: c.email,
+      firstName: c.firstName || '',
+      lastName: c.lastName || '',
+      // Only what the file provided -- no invented company, phone or score.
+      company: c.company || '',
+      phone: c.phone || '',
+      status: 'active',
+      tags: ['Imported'],
+      score: 0,
+      lastActivity: '',
+      customFields: {
+        source: file?.name ? `CSV: ${file.name}` : 'CSV Upload',
+        // What the pre-import check actually established for this address.
+        verification: parseResult.reacherActive ? c.status : `syntax/MX only (${c.status})`,
+      },
+    }))
+    try {
+      const summary = await addLeads(leads)
+      setIsSuccess(true)
+      setImportMessage(
+        `Saved ${summary.inserted.toLocaleString()} new contact${summary.inserted === 1 ? '' : 's'}.` +
+          (summary.skipped > 0
+            ? ` ${summary.skipped.toLocaleString()} were already in your list and were left unchanged.`
+            : '')
+      )
+      onImportComplete?.(summary)
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setIsImporting(false)
     }
-
-    setTimeout(() => {
-      onImportComplete?.(finalResult)
-      handleClose()
-    }, 1200)
   }
+
 
 
   return (
@@ -263,7 +296,7 @@ export function CsvUploadModal({
                 Click to browse or drag and drop file
               </p>
               <p className="text-xs text-slate-400 mt-0.5">
-                Supports .CSV, .XLSX, .TSV, .TXT up to 50MB
+                Supports .CSV, .XLSX, .TSV, .TXT
               </p>
             </div>
             <input
@@ -337,7 +370,7 @@ export function CsvUploadModal({
                     : parseResult.valid.toLocaleString()}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
-                  {parseResult.reacherActive ? "Deliverable (Won't Bounce)" : 'Valid Leads'}
+                  {parseResult.reacherActive ? 'Deliverable (mailbox exists)' : 'Valid Leads'}
                 </div>
               </div>
 
@@ -448,7 +481,7 @@ export function CsvUploadModal({
                 </div>
 
                 <div className="flex justify-between items-center text-[10px] text-slate-400 font-medium">
-                  <span>Checking MX records &amp; mailbox ping (RFC 5321)</span>
+                  <span>Checking syntax, MX records and suppression{parseResult?.reacherActive ? ', plus a mailbox ping (Reacher)' : ''}</span>
                   <span>Batch verification</span>
                 </div>
               </div>
@@ -551,7 +584,7 @@ export function CsvUploadModal({
                     >
                       <span className="font-medium text-slate-800 truncate mr-2">{c.email}</span>
                       <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#E8F8EE] text-[#2E8B57] shrink-0">
-                        {c.engagementTier} Tier
+                        {c.status === 'deliverable' ? 'Mailbox verified' : 'Syntax + MX OK'}
                       </span>
                     </div>
                   ))}
@@ -561,10 +594,15 @@ export function CsvUploadModal({
         )}
 
         {/* Success Alert */}
-        {isSuccess && (
+        {isSuccess && importMessage && (
           <div className="p-3 rounded-xl bg-[#E8F8EE] border border-[#6DC786]/30 flex items-center gap-2 text-xs font-bold text-[#2E8B57]">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>Contacts imported successfully! Reach updated.</span>
+            <span>{importMessage}</span>
+          </div>
+        )}
+        {importError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+            {importError}
           </div>
         )}
 
@@ -591,17 +629,17 @@ export function CsvUploadModal({
               onClick={handleClose}
               className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-full hover:bg-slate-100 transition-colors text-center cursor-pointer"
             >
-              Cancel
+              {isSuccess ? 'Close' : 'Cancel'}
             </button>
 
             {file && parseResult && (
               <button
                 type="button"
-                disabled={importableCount === 0 || isSuccess || isAuditing}
+                disabled={importableCount === 0 || isSuccess || isAuditing || isImporting}
                 onClick={handleConfirmImport}
                 className="w-full sm:w-auto dispatch-pill-dark px-5 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
               >
-                <span>Confirm &amp; Import ({importableCount})</span>
+                <span>{isImporting ? 'Saving…' : `Confirm & Import (${importableCount})`}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}

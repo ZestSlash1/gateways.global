@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useCampaignStore } from '@/lib/campaign-store'
 import { useBlastDraftStore } from '@/lib/blast-draft-store'
 import { insertAuditLog, insertLeadRows } from '@/lib/supabase'
+import { composeBodyTemplate } from '@/lib/compose-email'
 import {
   Step1CampaignType,
 } from '@/components/campaigns/wizard/Step1CampaignType'
@@ -46,10 +47,10 @@ import {
 } from 'lucide-react'
 
 const STEP_DEFINITIONS = [
-  { step: 1, title: 'Campaign Type', icon: PhoneCall, desc: 'Strategy & Direct Goal' },
-  { step: 2, title: 'Audience Setup', icon: Users, desc: 'Segments & CSV Fleet' },
-  { step: 3, title: 'Content Studio', icon: Mail, desc: 'Callback Phone Copy & AI' },
-  { step: 4, title: 'Review & Schedule', icon: Rocket, desc: 'Jitter Throttling & Launch' },
+  { step: 1, title: 'Campaign', icon: PhoneCall, desc: 'Name and goal' },
+  { step: 2, title: 'Audience', icon: Users, desc: 'Upload and check the list' },
+  { step: 3, title: 'Content', icon: Mail, desc: 'Subject and email' },
+  { step: 4, title: 'Review & Launch', icon: Rocket, desc: 'Mailboxes, pacing, test send' },
 ] as const
 
 // The wizard previously lived only in React state, with no persistence at
@@ -98,7 +99,7 @@ function clearWizardDraft() {
 
 export default function NewCampaignPage() {
   const router = useRouter()
-  const { domain, createCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
+  const { domain, createCampaign, saveCampaign, deleteCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
     useCampaignStore()
   const activeDomain = domain || 'gateways.global'
   const draftStore = useBlastDraftStore()
@@ -111,6 +112,7 @@ export default function NewCampaignPage() {
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1)
   const [stepError, setStepError] = useState<string | null>(null)
   const [isLaunching, setIsLaunching] = useState(false)
+  const [launchNotice, setLaunchNotice] = useState<string | null>(null)
 
   // Replace the store's mock mailbox/stats defaults with real data from
   // Supabase, since this wizard is reachable directly without visiting the
@@ -339,43 +341,9 @@ export default function NewCampaignPage() {
     setCurrentStep(targetStep)
   }
 
-  // Compose the final email body: raw HTML (Raw Code & Upload tab) takes
-  // priority when present, since that's what the live preview renders too.
-  // Otherwise fall back to the plain-text synthesis from the visual blocks.
-  const isRealCallbackNumber = (raw: string): boolean => {
-    const digits = raw.replace(/\D/g, '')
-    if (digits.length < 10) return false
-    // Exchange 555 is reserved for fictional numbers (the studio's placeholder).
-    return digits.slice(-7, -4) !== '555'
-  }
-
-  const composeBodyTemplate = () => {
-    const cleanRawHtml = String(rawHtml || '').trim()
-    if (cleanRawHtml.length > 0) {
-      return rawHtml
-    }
-
-    return (blocks || [])
-      .filter((b) => b && b.enabled)
-      .map((b) => {
-        if (b.type === 'callback-phone') {
-          // Only ever emit a hotline the operator actually configured. The
-          // studio ships a fictional 555 placeholder; sending that (or any
-          // hardcoded fallback) in real mail would give recipients a number
-          // that isn't ours.
-          const number = callbackPhoneSettings?.phoneNumber || ''
-          if (!isRealCallbackNumber(number)) return ''
-          return `
----
-📞 Direct Callback Hotline: ${callbackPhoneSettings?.displayFormattedNumber || number}
-🟢 ${callbackPhoneSettings?.hoursText || ''}
-Click to call: tel:${number}
----`
-        }
-        return String(b.content || '')
-      })
-      .join('\n\n')
-  }
+  // The body that is sent: raw HTML when supplied, else the blocks as text
+  // (shared with the studio preview, see lib/compose-email.ts).
+  const composeBody = () => composeBodyTemplate(blocks || [], String(rawHtml || ''), callbackPhoneSettings)
 
   // Final Launch Action
   const handleLaunchCampaign = async () => {
@@ -385,104 +353,129 @@ Click to call: tel:${number}
       return
     }
 
+    // Only Step 2's sendable list is sent. The launch used to queue every
+    // parsed row, so leads shown as undeliverable, typo-domain, risky or
+    // unverifiable were mailed anyway.
+    const sendable = new Set(sendableEmails.map((e) => e.trim().toLowerCase()))
+    if (sendable.size === 0) {
+      setStepError('No sendable leads: every uploaded address was excluded by the checks in step 2.')
+      return
+    }
+
     setIsLaunching(true)
     setStepError(null)
+    setLaunchNotice(null)
 
-    try {
-      // 1. Synthesize the email body, preferring raw HTML when supplied
-      const bodyTemplate = composeBodyTemplate()
-
-      const eligibleCount =
-        sendableEmails.length > 0 ? sendableEmails.length : parsedData.leads.length
-
-      // 2. Create campaign in campaign store
-      const newCampaign = createCampaign({
-        name: campaignName,
-        domain: activeDomain,
-        subject,
-        bodyTemplate,
-        status: scheduleType === 'now' ? 'running' : 'draft',
-        totalLeads: eligibleCount,
-        throttling: {
-          minDelaySeconds: throttling.minDelaySeconds,
-          maxDelaySeconds: throttling.maxDelaySeconds,
-          maxPerHour: throttling.maxPerHour,
-          selectedMailboxes: throttling.selectedMailboxes,
-          trackOpens: throttling.trackOpens ?? false,
-        },
+    const KNOWN = new Set(['email', 'firstname', 'first name', 'first_name', 'lastname', 'last name', 'last_name', 'company', 'company name', 'phone', 'phone number'])
+    const leadsPayload = (parsedData?.leads || [])
+      .map((l: Record<string, unknown>) => {
+        const rawEmail =
+          l.email ||
+          l.Email ||
+          l['Email Address'] ||
+          l['email_address'] ||
+          l['contact_email'] ||
+          Object.values(l).find((v) => typeof v === 'string' && v.includes('@')) ||
+          ''
+        const email = String(rawEmail || '').trim().toLowerCase()
+        // Every other CSV column becomes a merge field ({{title}}, {{city}}...);
+        // they used to be dropped (the code read a customFields key that
+        // parsed rows never have), so those tags sent blank.
+        const metadata: Record<string, string> = {}
+        for (const [key, value] of Object.entries(l)) {
+          if (KNOWN.has(key.trim().toLowerCase()) || value === null || value === undefined) continue
+          if (typeof value === 'string' && value.includes('@') && value.trim().toLowerCase() === email) continue
+          metadata[key] = String(value)
+        }
+        return {
+          email,
+          firstName: String(l.firstName || l.FirstName || l['First Name'] || '').trim(),
+          lastName: String(l.lastName || l.LastName || l['Last Name'] || '').trim(),
+          company: String(l.company || l.Company || l['Company Name'] || '').trim(),
+          phone: String(l.phone || l.Phone || l['Phone Number'] || '').trim(),
+          metadata,
+        }
       })
+      .filter((l) => sendable.has(l.email))
+    // One row per address.
+    const seen = new Set<string>()
+    const uniqueLeads = leadsPayload.filter((l) => (seen.has(l.email) ? false : (seen.add(l.email), true)))
 
-      // 3. Record Supabase Audit Log
+    let campaignId: string | null = null
+    try {
+      const bodyTemplate = composeBody()
+
+      // Saved as a draft first (and waited for): the start request needs the
+      // row, and a failed start must not leave a "running" campaign behind.
+      const newCampaign = createCampaign(
+        {
+          name: campaignName,
+          domain: activeDomain,
+          subject,
+          bodyTemplate,
+          status: 'draft',
+          totalLeads: uniqueLeads.length,
+          throttling: {
+            minDelaySeconds: throttling.minDelaySeconds,
+            maxDelaySeconds: throttling.maxDelaySeconds,
+            maxPerHour: throttling.maxPerHour,
+            selectedMailboxes: throttling.selectedMailboxes,
+            trackOpens: throttling.trackOpens ?? false,
+          },
+        },
+        { persist: false }
+      )
+      await saveCampaign(newCampaign)
+      campaignId = newCampaign.id
+
+      // New addresses are added to the lead list; existing leads are left
+      // as they are (this used to reset them to 'active', score 50).
+      const leadRows = uniqueLeads.map((l) => ({
+        id: crypto.randomUUID(),
+        domain: activeDomain,
+        email: l.email,
+        first_name: l.firstName,
+        last_name: l.lastName,
+        company: l.company,
+        phone: l.phone,
+        status: 'active' as const,
+        tags: ['wizard-upload', campaignName],
+        score: 0,
+        custom_fields: l.metadata,
+      }))
+      const { error: leadsError } = await insertLeadRows(leadRows)
+      if (leadsError) console.warn('[wizard] Adding new leads to the lead list failed:', leadsError)
+
+      const result = await fireBlast(newCampaign.id, { leads: uniqueLeads })
+
       await insertAuditLog({
         actor: 'user',
-        action: 'campaign_created_callback_studio',
+        action: 'campaign_launched',
         campaign_id: newCampaign.id,
         detail: {
-          campaignType,
           campaignName,
-          domain: activeDomain,
-          totalUploaded: parsedData.leads.length,
-          eligibleCount,
-          callbackPhone: callbackPhoneSettings.displayFormattedNumber,
-          scheduleType,
+          uploaded: parsedData.leads.length,
+          queued: uniqueLeads.length,
+          allowedToday: result.allowed,
           selectedMailboxes: throttling.selectedMailboxes,
-          timestamp: new Date().toISOString(),
         },
       })
 
-      // 4. If Launch Now, trigger blast sequence
-      if (scheduleType === 'now') {
-        const leadsPayload = (parsedData?.leads || [])
-          .map((l: any) => {
-            const rawEmail =
-              l.email ||
-              l.Email ||
-              l['Email Address'] ||
-              l['email_address'] ||
-              l['contact_email'] ||
-              Object.values(l).find((v) => typeof v === 'string' && v.includes('@')) ||
-              ''
-            const email = String(rawEmail || '').trim().toLowerCase()
-            return {
-              email,
-              firstName: String(l.firstName || l.FirstName || l['First Name'] || '').trim(),
-              lastName: String(l.lastName || l.LastName || l['Last Name'] || '').trim(),
-              company: String(l.company || l.Company || l['Company Name'] || '').trim(),
-              phone: String(l.phone || l.Phone || l['Phone Number'] || '').trim(),
-              metadata: l.customFields || {},
-            }
-          })
-          .filter((l) => l.email.length > 0 && l.email.includes('@'))
-
-        if (leadsPayload.length > 0) {
-          const leadRows = leadsPayload.map((l) => ({
-            id: crypto.randomUUID(),
-            domain: activeDomain,
-            email: l.email,
-            first_name: l.firstName,
-            last_name: l.lastName,
-            company: l.company,
-            phone: l.phone,
-            status: 'active' as const,
-            tags: ['wizard-upload', campaignName],
-            score: 50,
-            custom_fields: l.metadata,
-          }))
-
-          insertLeadRows(leadRows).catch((err) => {
-            console.warn('[wizard] Non-blocking: failed to save leads to Supabase:', err)
-          })
-        }
-
-        await fireBlast(newCampaign.id, { leads: leadsPayload })
-      }
-
-      // 5. Clear draft and redirect to /campaigns
       draftStore.resetDraft()
       clearWizardDraft()
-      router.push('/campaigns')
-    } catch (err: any) {
-      setStepError(err.message || 'Failed to dispatch campaign. Please verify fleet and try again.')
+      if (result.warning) {
+        // Shown on this page before leaving, so the multi-day drip isn't a surprise.
+        setLaunchNotice(result.warning)
+        setTimeout(() => router.push('/campaigns'), 6000)
+      } else {
+        router.push('/campaigns')
+      }
+    } catch (err: unknown) {
+      // Nothing was queued: remove the draft so a retry doesn't leave duplicates.
+      if (campaignId) await deleteCampaign(campaignId).catch(() => {})
+      setStepError(
+        `${err instanceof Error ? err.message : 'Launch failed.'} Nothing was sent.`
+      )
     } finally {
       setIsLaunching(false)
     }
@@ -505,16 +498,9 @@ Click to call: tel:${number}
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
                 Create Outreach Campaign
               </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#3382F9]/10 text-[#3382F9] border border-[#3382F9]/20">
-                {activeDomain}
-              </span>
-              <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#6DC786]/20 text-[#15803D] border border-[#6DC786]/30">
-                <PhoneCall className="w-2.5 h-2.5" />
-                <span>Callback Enabled</span>
-              </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              4-Step Callback-Centric Email Studio with Local AI Copilot.
+              Name it, upload the list, write the email, pick sending mailboxes. Sends are held to each mailbox&apos;s daily warmup cap.
             </p>
           </div>
         </div>
@@ -652,9 +638,7 @@ Click to call: tel:${number}
           <Step4ReviewSchedule
             campaignName={campaignName}
             campaignType={campaignType}
-            validLeadsCount={
-              sendableEmails.length > 0 ? sendableEmails.length : parsedData.leads.length
-            }
+            validLeadsCount={sendableEmails.length}
             subject={subject}
             throttling={throttling}
             setThrottling={setThrottling}
@@ -669,7 +653,7 @@ Click to call: tel:${number}
             onSendTestEmail={(email) =>
               sendTestEmail(email, {
                 subject,
-                bodyTemplate: composeBodyTemplate(),
+                bodyTemplate: composeBody(),
                 // Match the real launch (fireBlast passes the same first
                 // selected mailbox as from_email) so the test preview
                 // actually reflects which mailbox will send the campaign,
@@ -683,6 +667,12 @@ Click to call: tel:${number}
             domain={activeDomain}
             validationError={stepError || undefined}
           />
+        )}
+
+        {launchNotice && (
+          <div className="mt-6 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
+            Campaign started. {launchNotice} Opening Campaigns…
+          </div>
         )}
 
         {/* Wizard Bottom Navigation Strip */}

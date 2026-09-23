@@ -14,14 +14,11 @@ import {
   UploadCloud,
   Download,
   UserPlus,
-  PhoneCall,
-  Activity,
   ShieldCheck,
-  Flame,
-  ArrowUpRight,
+  Ban,
+  BadgeCheck,
   CheckCircle2,
   X,
-  Sparkles,
   Building2,
   Mail,
   Phone,
@@ -34,13 +31,21 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog'
-import { type ParseResult } from '@/lib/csv-importer'
+import { fetchAllSuppressions } from '@/lib/supabase'
 
 export default function LeadsPage() {
-  const { leads, addLeads, exportLeadsCsv, loadRealData } = useLeadsStore()
+  const { leads, addLeads, exportLeadsCsv, loadRealData, loaded, loadError } = useLeadsStore()
 
+  // suppression_list is what actually blocks a send (checked by email, across
+  // every sending domain). leads.status is never updated by bounces or
+  // unsubscribes, so the cards used to show ~100% "clean".
+  const [suppressions, setSuppressions] = useState<Map<string, string> | null>(null)
+  const [suppressionError, setSuppressionError] = useState<string | null>(null)
   useEffect(() => {
     loadRealData()
+    fetchAllSuppressions()
+      .then((rows) => setSuppressions(new Map(rows.map((r) => [r.email.toLowerCase(), r.reason]))))
+      .catch((err) => setSuppressionError(err instanceof Error ? err.message : String(err)))
   }, [loadRealData])
 
   // Modal controls
@@ -56,104 +61,77 @@ export default function LeadsPage() {
     phone: '',
     company: '',
     status: 'active' as LeadStatus,
-    score: 85,
-    tags: 'Enterprise, High-Intent',
+    tags: '',
   })
 
-  // Calculate Metrics for the Summary Row
+  // Summary row
   const totalLeadsCount = leads.length
-
-  const callbackLeadsCount = leads.filter(
-    (l) => l.status === 'callback-requested' || l.tags.some((t) => t.toLowerCase().includes('callback'))
-  ).length
-  const callbackPercentage = Math.round((callbackLeadsCount / Math.max(1, leads.length)) * 100)
-
-  const avgHealthScore = Math.round(
-    leads.reduce((acc, l) => acc + l.score, 0) / Math.max(1, leads.length)
-  )
-
-  const bouncedCount = leads.filter((l) => l.status === 'bounced').length
-  const unsubscribedCount = leads.filter((l) => l.status === 'unsubscribed').length
-  const activeCount = leads.length - bouncedCount - unsubscribedCount
-  const cleanRate = (
-    (activeCount / Math.max(1, leads.length)) *
-    100
-  ).toFixed(1)
-  const scoreTier = avgHealthScore >= 80 ? 'High' : avgHealthScore >= 50 ? 'Medium' : 'Low'
+  const suppressedLeads = suppressions ? leads.filter((l) => suppressions.has(l.email.toLowerCase())) : []
+  const suppressedByReason = suppressedLeads.reduce<Record<string, number>>((acc, l) => {
+    const reason = suppressions?.get(l.email.toLowerCase()) || 'other'
+    acc[reason] = (acc[reason] || 0) + 1
+    return acc
+  }, {})
+  // Mailable = would be queued by "send to all active leads": status active
+  // and not suppressed.
+  const mailableCount = suppressions
+    ? leads.filter((l) => l.status === 'active' && !suppressions.has(l.email.toLowerCase())).length
+    : null
+  const verifiedCount = leads.filter((l) => l.customFields?.verification === 'deliverable').length
+  const notActiveCount = leads.filter((l) => l.status !== 'active').length
+  const reasonLabel: Record<string, string> = {
+    hard_bounce: 'hard bounce',
+    complaint: 'complaint',
+    unsubscribe: 'unsubscribed',
+    manual: 'manual',
+  }
 
   // Handle CSV Import Completion
-  const handleImportComplete = (result: ParseResult) => {
-    const validContacts = result.contacts.filter((c) => c.status === 'valid')
-
-    const mappedLeads: Lead[] = validContacts.map((c, idx) => {
-      const cleanEmail = c.email
-
-      return {
-        id: `lead-import-${Date.now()}-${idx}`,
-        email: cleanEmail,
-        firstName: c.firstName || cleanEmail.split('@')[0],
-        lastName: c.lastName || '',
-        // Leave blank rather than inventing a company/phone/score the file
-        // didn't actually provide — these are real leads, not demo data.
-        company: c.company || '',
-        phone: c.phone || '',
-        status: 'active',
-        tags: ['Imported'],
-        score: 0,
-        lastActivity: 'Just now (Imported)',
-        customFields: {
-          source: 'CSV Upload',
-        },
-      }
-    })
-
-    addLeads(mappedLeads)
+  const handleImportComplete = (summary: { inserted: number; skipped: number }) => {
     setImportNotification(
-      `Successfully imported and hygiened ${mappedLeads.length} contacts into your audience registry.`
+      `Saved ${summary.inserted.toLocaleString()} new contacts` +
+        (summary.skipped > 0 ? ` (${summary.skipped.toLocaleString()} already in the list, left unchanged).` : '.')
     )
-    setTimeout(() => {
-      setImportNotification(null)
-    }, 6000)
+    setTimeout(() => setImportNotification(null), 8000)
   }
 
   // Handle Add Contact Form Submission
-  const handleAddContactSubmit = (e: React.FormEvent) => {
+  const handleAddContactSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newContact.email.trim()) return
 
     const createdLead: Lead = {
       id: `lead-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`,
-      firstName: newContact.firstName.trim() || 'New',
-      lastName: newContact.lastName.trim() || 'Contact',
+      firstName: newContact.firstName.trim(),
+      lastName: newContact.lastName.trim(),
       email: newContact.email.trim().toLowerCase(),
       phone: newContact.phone.trim(),
-      company: newContact.company.trim() || 'Custom Enterprise',
+      company: newContact.company.trim(),
       status: newContact.status,
-      score: Math.min(100, Math.max(1, Number(newContact.score) || 85)),
+      score: 0,
       tags: newContact.tags
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean),
-      lastActivity: 'Just now',
+      lastActivity: '',
       customFields: {
         source: 'Manual entry',
       },
     }
 
-    addLeads([createdLead])
-    setAddContactModalOpen(false)
-    setNewContact({
-      firstName: '',
-      lastName: '',
-      email: '',
-      phone: '',
-      company: '',
-      status: 'active',
-      score: 85,
-      tags: 'Enterprise, High-Intent',
-    })
-    setImportNotification(`Added contact ${createdLead.email} to audience.`)
-    setTimeout(() => setImportNotification(null), 4000)
+    try {
+      const { inserted } = await addLeads([createdLead])
+      setImportNotification(
+        inserted > 0
+          ? `Added ${createdLead.email}.`
+          : `${createdLead.email} is already in your list; it was left unchanged.`
+      )
+      setAddContactModalOpen(false)
+      setNewContact({ firstName: '', lastName: '', email: '', phone: '', company: '', status: 'active', tags: '' })
+    } catch (err) {
+      setImportNotification(err instanceof Error ? err.message : String(err))
+    }
+    setTimeout(() => setImportNotification(null), 6000)
   }
 
   return (
@@ -222,145 +200,51 @@ export default function LeadsPage() {
         </div>
       </div>
 
-      {/* Metric Summary Row */}
+      {loadError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+          Couldn&apos;t load all leads ({loadError}). The list below may be incomplete.
+        </div>
+      )}
+
+      {/* Summary row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Metric 1: Total Leads */}
-        <div className="dispatch-card p-5 flex flex-col justify-between group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">
-              Total Audience Reach
-            </span>
-            <span className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-[#3382F9]">
-              <Users className="w-3.5 h-3.5" />
-            </span>
-          </div>
+        <SummaryCard title="Leads" icon={<Users className="w-3.5 h-3.5" />} value={loaded ? totalLeadsCount.toLocaleString() : '—'}>
+          Contacts in the lead list.
+          {notActiveCount > 0 && ` ${notActiveCount.toLocaleString()} have a status other than active.`}
+        </SummaryCard>
 
-          <div className="mt-4 flex items-end justify-between">
-            <div>
-              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2E8B57] bg-[#E8F8EE] px-2 py-0.5 rounded-full mb-1.5 border border-[#6DC786]/20">
-                <ArrowUpRight className="w-3 h-3" />
-                <span>{activeCount.toLocaleString()} mailable</span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                {totalLeadsCount.toLocaleString()}
-              </div>
-            </div>
+        <SummaryCard
+          title="Mailable"
+          icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+          value={!loaded || mailableCount === null ? '—' : mailableCount.toLocaleString()}
+        >
+          Status active and not on the suppression list: who &quot;send to all active leads&quot; would queue.
+        </SummaryCard>
 
-            <div className="text-right text-[10px] text-slate-400 font-medium">
-              {(bouncedCount + unsubscribedCount).toLocaleString()} suppressed
-            </div>
-          </div>
-        </div>
+        <SummaryCard
+          title="Suppressed"
+          icon={<Ban className="w-3.5 h-3.5" />}
+          value={suppressionError ? '?' : !loaded || !suppressions ? '—' : suppressedLeads.length.toLocaleString()}
+        >
+          {suppressionError
+            ? `Couldn't read the suppression list: ${suppressionError}`
+            : suppressions
+              ? suppressedLeads.length > 0
+                ? `Never mailed: ${Object.entries(suppressedByReason)
+                    .map(([r, n]) => `${n.toLocaleString()} ${reasonLabel[r] || r}`)
+                    .join(', ')}. ${suppressions.size.toLocaleString()} addresses suppressed in total.`
+                : `None of these leads are suppressed (${suppressions.size.toLocaleString()} addresses suppressed in total).`
+              : 'Checking the suppression list…'}
+        </SummaryCard>
 
-        {/* Metric 2: Callback Ready % */}
-        <div className="dispatch-card p-5 flex flex-col justify-between group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">
-              Callback Priority Rate
-            </span>
-            <span className="w-6 h-6 rounded-full bg-[#FEF4E6] flex items-center justify-center text-[#F79009]">
-              <Flame className="w-3.5 h-3.5 fill-[#F79009]" />
-            </span>
-          </div>
-
-          <div className="mt-4 flex items-end justify-between">
-            <div>
-              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#D97706] bg-[#FEF4E6] px-2 py-0.5 rounded-full mb-1.5 border border-[#F79009]/20">
-                <PhoneCall className="w-3 h-3" />
-                <span>Hot Inbound</span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                {callbackPercentage}%
-              </div>
-            </div>
-
-            <div className="text-right text-[10px] text-slate-500 font-mono font-bold">
-              {callbackLeadsCount} ready to dial
-            </div>
-          </div>
-        </div>
-
-        {/* Metric 3: Average Health Score */}
-        <div className="dispatch-card p-5 flex flex-col justify-between group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">
-              Avg. Lead Health Score
-            </span>
-            <span className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-[#2E8B57]">
-              <Activity className="w-3.5 h-3.5" />
-            </span>
-          </div>
-
-          <div className="mt-4 flex items-end justify-between">
-            <div>
-              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#3382F9] bg-[#EBF3FE] px-2 py-0.5 rounded-full mb-1.5 border border-[#3382F9]/20">
-                <Sparkles className="w-3 h-3" />
-                <span>{scoreTier} average</span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                {avgHealthScore}
-                <span className="text-sm font-normal text-slate-400">/100</span>
-              </div>
-            </div>
-
-            {/* Circular Mini Gauge */}
-            <div className="relative flex items-center justify-center">
-              <svg width="44" height="44" viewBox="0 0 44 44">
-                <circle
-                  cx="22"
-                  cy="22"
-                  r="18"
-                  fill="none"
-                  stroke="#E2E8F0"
-                  strokeWidth="3.5"
-                />
-                <circle
-                  cx="22"
-                  cy="22"
-                  r="18"
-                  fill="none"
-                  stroke="#3382F9"
-                  strokeWidth="3.5"
-                  strokeDasharray="113"
-                  strokeDashoffset={113 - (113 * avgHealthScore) / 100}
-                  strokeLinecap="round"
-                  transform="rotate(-90 22 22)"
-                />
-              </svg>
-              <span className="absolute text-[9px] font-bold font-mono text-slate-700">
-                {avgHealthScore}%
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Metric 4: Clean Rate / Deliverability */}
-        <div className="dispatch-card p-5 flex flex-col justify-between group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">
-              Clean / Deliverable Rate
-            </span>
-            <span className="w-6 h-6 rounded-full bg-[#E8F8EE] flex items-center justify-center text-[#2E8B57]">
-              <ShieldCheck className="w-3.5 h-3.5" />
-            </span>
-          </div>
-
-          <div className="mt-4 flex items-end justify-between">
-            <div>
-              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2E8B57] bg-[#E8F8EE] px-2 py-0.5 rounded-full mb-1.5 border border-[#6DC786]/20">
-                <CheckCircle2 className="w-3 h-3" />
-                <span>Not bounced or unsubscribed</span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                {cleanRate}%
-              </div>
-            </div>
-
-            <div className="text-right text-[10px] text-slate-400 font-medium">
-              {bouncedCount.toLocaleString()} bounced · {unsubscribedCount.toLocaleString()} unsubscribed
-            </div>
-          </div>
-        </div>
+        <SummaryCard
+          title="Mailbox-verified"
+          icon={<BadgeCheck className="w-3.5 h-3.5" />}
+          value={loaded ? verifiedCount.toLocaleString() : '—'}
+        >
+          Confirmed by a mailbox check at import. Leads imported before verification results were saved
+          (including the current list) show as not verified.
+        </SummaryCard>
       </div>
 
       {/* Segments Manager Component */}
@@ -466,31 +350,20 @@ export default function LeadsPage() {
                   onChange={(e) => setNewContact({ ...newContact, status: e.target.value as LeadStatus })}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:border-[#3382F9] focus:outline-none bg-white"
                 >
-                  <option value="active">Active (Verified)</option>
-                  <option value="callback-requested">Callback Ready (Hot)</option>
+                  <option value="active">Active</option>
+                  <option value="callback-requested">Callback requested (not emailed)</option>
                   <option value="bounced">Bounced</option>
                   <option value="unsubscribed">Opted-Out</option>
                 </select>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-700">Health Score (1-100)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={newContact.score}
-                  onChange={(e) => setNewContact({ ...newContact, score: Number(e.target.value) })}
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:border-[#3382F9] focus:outline-none font-mono"
-                />
-              </div>
+            <div className="grid grid-cols-1 gap-3">
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-700">Tags (comma-separated)</label>
                 <input
                   type="text"
-                  placeholder="Enterprise, Callback-Hot, Fintech"
+                  placeholder="optional"
                   value={newContact.tags}
                   onChange={(e) => setNewContact({ ...newContact, tags: e.target.value })}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:border-[#3382F9] focus:outline-none"
@@ -516,6 +389,31 @@ export default function LeadsPage() {
           </form>
         </DialogContent>
       </Dialog>
+    </div>
+  )
+}
+
+function SummaryCard({
+  title,
+  icon,
+  value,
+  children,
+}: {
+  title: string
+  icon: React.ReactNode
+  value: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="dispatch-card p-5 flex flex-col justify-between group">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-slate-600">{title}</span>
+        <span className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-[#3382F9]">{icon}</span>
+      </div>
+      <div className="mt-4">
+        <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">{value}</div>
+        <div className="mt-1.5 text-[11px] leading-snug text-slate-500">{children}</div>
+      </div>
     </div>
   )
 }

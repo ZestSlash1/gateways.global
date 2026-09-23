@@ -13,33 +13,11 @@ import {
   AlertTriangle,
   CheckCircle2,
 } from 'lucide-react'
+import type { IpReputationCheckResult, MailboxReputationResult } from '@/lib/server/reputation-service'
 
-interface BlacklistListing {
-  list: string
-  status: 'clean' | 'listed' | 'error'
-  details?: string
-}
-
-interface IpReputationData {
-  id: string
-  ipId: string
-  ipAddress: string
-  label?: string
-  listed: boolean
-  listings: BlacklistListing[]
-  checkedAt: string
-}
-
-interface MailboxReputationData {
-  mailboxId: string
-  email: string
-  bounceRate: number
-  complaintRate: number
-  score: number
-  status: 'Good' | 'Needs Attention' | 'Listed'
-  totalSent: number
-  paused?: boolean
-}
+// Shapes returned by /api/reputation (see lib/server/reputation-service.ts).
+type IpReputationData = IpReputationCheckResult & { id?: string }
+type MailboxReputationData = MailboxReputationResult
 
 interface ReputationApiResponse {
   ok: boolean
@@ -47,7 +25,7 @@ interface ReputationApiResponse {
   reputation: {
     ips: IpReputationData[]
     mailboxes: MailboxReputationData[]
-    aggregateScore: number
+    aggregateScore: number | null
   }
 }
 
@@ -56,21 +34,26 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
   const [loading, setLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [expandedIp, setExpandedIp] = useState<string | null>(null)
+  // Load/scan failures are shown (they used to leave an empty card).
+  const [error, setError] = useState<string | null>(null)
+  const [loadedAt, setLoadedAt] = useState(0)
 
   const loadReputation = async () => {
     try {
       const res = await fetch('/api/reputation?scope=admin')
-      if (res.ok) {
-        const json: ReputationApiResponse = await res.json()
-        if (json.reputation) {
-          setData(json.reputation)
-          if (json.reputation.ips.length > 0 && !expandedIp) {
-            setExpandedIp(json.reputation.ips[0].ipId)
-          }
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.reputation) {
+        setData(json.reputation)
+        setError(null)
+        setLoadedAt(Date.now())
+        if (json.reputation.ips.length > 0 && !expandedIp) {
+          setExpandedIp(json.reputation.ips[0].ipId)
         }
+      } else {
+        setError(json.error || `Reputation couldn't be loaded (HTTP ${res.status}).`)
       }
     } catch {
-      // ignore
+      setError("Reputation couldn't be loaded (network error).")
     } finally {
       setLoading(false)
     }
@@ -83,10 +66,14 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
   const handleManualScan = async () => {
     setIsRefreshing(true)
     try {
-      await fetch('/api/cron/reputation-scan', { method: 'POST' })
+      const res = await fetch('/api/cron/reputation-scan', { method: 'POST' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.ok === false) {
+        setError(json.error || `Blocklist scan failed (HTTP ${res.status}).`)
+      }
       await loadReputation()
     } catch {
-      // ignore
+      setError('Blocklist scan failed (network error).')
     } finally {
       setIsRefreshing(false)
     }
@@ -113,7 +100,7 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
               Sending IP & Fleet Reputation
             </h3>
             <p className="text-[11px] text-slate-400">
-              Live DNSBL lookups & per-mailbox delivery health
+              Latest blocklist check per IP (daily 06:15 UTC, or refresh) · mailbox sends yesterday + today
             </p>
           </div>
         </div>
@@ -128,6 +115,14 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
           <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-indigo-600' : ''}`} />
         </button>
       </div>
+
+      {error && (
+        <div className="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">{error}</div>
+      )}
+
+      {!loading && data && ips.length === 0 && (
+        <div className="py-3 text-center text-xs text-slate-500">No sending IP found (sending_ips is empty and MX discovery returned nothing).</div>
+      )}
 
       {loading && !data && (
         <div className="py-6 text-center text-xs text-slate-400">
@@ -170,10 +165,13 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                     className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase ${
                       ip.listed
                         ? 'bg-rose-100 text-rose-800'
+                        : ip.incomplete
+                        ? 'bg-amber-100 text-amber-800'
                         : 'bg-emerald-100 text-emerald-800'
                     }`}
+                    title={ip.incomplete ? 'Some blocklist lookups failed, so this is not a full all-clear' : undefined}
                   >
-                    {ip.listed ? 'LISTED' : 'CLEAN'}
+                    {ip.listed ? 'LISTED' : ip.incomplete ? 'PARTLY CHECKED' : 'NOT LISTED'}
                   </span>
                   {isExpanded ? (
                     <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
@@ -208,14 +206,15 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                           }`}
                           title={list.details}
                         >
-                          {list.status === 'listed' ? 'LISTED' : list.status === 'error' ? 'UNKNOWN' : 'CLEAN'}
+                          {list.status === 'listed' ? 'LISTED' : list.status === 'error' ? 'LOOKUP FAILED' : 'NOT LISTED'}
                         </span>
                       </div>
                     ))}
                   </div>
                   {ip.checkedAt && (
                     <span className="text-[9px] text-slate-400 font-mono block pt-1">
-                      Last checked: {new Date(ip.checkedAt).toLocaleTimeString()}
+                      Checked {new Date(ip.checkedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC
+                      {loadedAt - new Date(ip.checkedAt).getTime() > 36 * 3600 * 1000 && ' (over a day old)'}
                     </span>
                   )}
                 </div>
@@ -229,7 +228,7 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
       {mailboxes.length > 0 && (
         <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-            Mailbox Health & Bounce Telemetry
+            Mailboxes: bounces over yesterday + today (UTC)
           </span>
           <div className="space-y-1.5">
             {mailboxes.map((mb) => (
@@ -248,9 +247,9 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                     className={
                       mb.bounceRate > 2.0 ? 'text-rose-600 font-bold' : 'text-slate-600'
                     }
-                    title={`${mb.totalSent} recorded sends`}
+                    title={`${mb.totalSent} sent, ${mb.bounces} bounced or blocked`}
                   >
-                    {mb.totalSent > 0 ? `B: ${mb.bounceRate.toFixed(1)}%` : 'no sends'}
+                    {mb.totalSent > 0 ? `${mb.totalSent} sent · ${mb.bounceRate.toFixed(1)}% bounced` : 'no sends'}
                   </span>
                   <span className="text-slate-300">•</span>
                   <span
@@ -258,7 +257,7 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                       mb.paused ? 'bg-slate-100 text-slate-500' : 'bg-slate-200/70 text-slate-700'
                     }`}
                   >
-                    {mb.paused ? 'Paused' : mb.status}
+                    {mb.paused ? 'Paused' : mb.status === 'No sends' ? '—' : mb.status}
                   </span>
                 </div>
               </div>

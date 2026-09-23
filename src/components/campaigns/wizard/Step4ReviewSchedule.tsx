@@ -71,7 +71,6 @@ export function Step4ReviewSchedule({
   domain = 'gateways.global',
   validationError,
 }: Step4ReviewScheduleProps) {
-  const { totalWarmupCap, warmupRemainingToday, rampDay } = useCampaignStore()
   const [testEmail, setTestEmail] = useState('')
   const [isSendingTest, setIsSendingTest] = useState(false)
   const [testResult, setTestResult] = useState<string | null>(null)
@@ -91,15 +90,6 @@ export function Step4ReviewSchedule({
     setThrottling({ ...throttling, selectedMailboxes: updated })
   }
 
-  // Calculate deliverability confidence score
-  const confidence: ConfidenceResult = calculateDeliverabilityConfidence({
-    mailboxes,
-    selectedEmails: throttling.selectedMailboxes,
-    subject,
-    body: 'Sample body with callback phone',
-    minDelay: throttling.minDelaySeconds,
-    maxDelay: throttling.maxDelaySeconds,
-  })
 
   // Handle test email send
   const handleSendTest = async () => {
@@ -115,7 +105,7 @@ export function Step4ReviewSchedule({
     try {
       const res = await onSendTestEmail(testEmail)
       if (res.success) {
-        setTestResult(`Test email dispatched successfully! Ref: ${res.messageId}`)
+        setTestResult(`Accepted by the mail server (message ID ${res.messageId}). Check the inbox and the spam folder.`)
       } else {
         setTestError(res.error || 'Failed to send test email.')
       }
@@ -126,9 +116,17 @@ export function Step4ReviewSchedule({
     }
   }
 
-  const avgDelay = Math.round((throttling.minDelaySeconds + throttling.maxDelaySeconds) / 2)
-  const effectiveCapacity = throttling.selectedMailboxes.length * (3600 / Math.max(1, avgDelay))
-  const projectedPerHour = Math.min(throttling.maxPerHour, Math.round(effectiveCapacity))
+  // What the selected pool can send today, per the warmup caps the sender
+  // enforces (UTC day). The old "~N sends/hr" ignored the caps entirely.
+  const selectedPool = mailboxes.filter(
+    (m) => m.status !== 'paused' && throttling.selectedMailboxes.includes(m.email)
+  )
+  const poolCapToday = selectedPool.reduce((sum, m) => sum + (m.dailyLimit || 0), 0)
+  const poolLeftToday = selectedPool.reduce((sum, m) => sum + Math.max(0, (m.dailyLimit || 0) - (m.sentToday || 0)), 0)
+  const daysAtTodaysCaps =
+    validLeadsCount <= poolLeftToday || poolCapToday === 0
+      ? 1
+      : 1 + Math.ceil((validLeadsCount - poolLeftToday) / poolCapToday)
 
   return (
     <div className="space-y-8">
@@ -157,52 +155,39 @@ export function Step4ReviewSchedule({
         </div>
       )}
 
-      {/* 1. Deliverability Confidence Banner */}
-      <div className="p-6 rounded-3xl bg-gradient-to-r from-[#0A041A] to-[#1E1238] text-white border border-indigo-950/60 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-        <div className="space-y-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-[#6DC786]" />
-            <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-              Deliverability Confidence Rating
-            </span>
-          </div>
-          <div className="text-2xl sm:text-3xl font-extrabold flex items-center gap-3">
-            <span>{confidence.score}%</span>
-            <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#6DC786]/20 text-[#6DC786] border border-[#6DC786]/30">
-              {confidence.status} Protection
-            </span>
-          </div>
-          <p className="text-xs text-slate-300 max-w-xl">
-            Calculated from {throttling.selectedMailboxes.length} warmed mailboxes, {avgDelay}s jitter pacing,
-            and locked anti-spam compliance headers on {domain}.
-          </p>
+      {/* 1. What will happen */}
+      <div className="p-6 rounded-3xl bg-gradient-to-r from-[#0A041A] to-[#1E1238] text-white border border-indigo-950/60 shadow-xl space-y-2">
+        <div className="text-xs font-bold text-slate-300 uppercase tracking-wider">What launching does</div>
+        <div className="text-sm">
+          Queues <strong>{validLeadsCount.toLocaleString()}</strong> recipients across{' '}
+          <strong>{selectedPool.length}</strong> sending mailbox{selectedPool.length === 1 ? '' : 'es'}.
+          Today they can send <strong>{poolLeftToday.toLocaleString()}</strong> more (caps total{' '}
+          {poolCapToday.toLocaleString()}/day, UTC).
         </div>
-
-        <div className="p-4 rounded-2xl bg-white/5 border border-white/10 shrink-0 w-full md:w-auto text-center md:text-right">
-          <div className="text-xs text-slate-400 font-medium">Inbound Callback Hook</div>
-          <div className="text-sm font-bold text-white flex items-center justify-center md:justify-end gap-1.5 mt-1">
-            <PhoneCall className="w-3.5 h-3.5 text-[#3382F9]" />
-            <span>{callbackPhoneSettings.displayFormattedNumber}</span>
-          </div>
-          <div className="text-[10px] text-[#6DC786] mt-0.5">🟢 Live Dispatch Desk Connected</div>
+        <div className="text-xs text-slate-300">
+          {selectedPool.length === 0
+            ? 'Select at least one mailbox that is not paused.'
+            : daysAtTodaysCaps <= 1
+              ? 'Everything fits in today\'s caps.'
+              : `At today's caps that takes about ${daysAtTodaysCaps} days; the rest stays queued and sends as caps refresh (and grow after clean days).`}
         </div>
+        {callbackPhoneSettings.phoneNumber && (
+          <div className="text-xs text-slate-300">Callback number in the email: {callbackPhoneSettings.displayFormattedNumber}</div>
+        )}
       </div>
 
-      {/* 2. Throttling & Jitter Controls */}
+      {/* 2. Throttling & Jitter Controls */}      {/* 2. Throttling & Jitter Controls */}
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs space-y-6">
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#3382F9]" />
-              <span>Delay Jitter & Volume Controls</span>
+              <span>Pacing</span>
             </h3>
             <p className="text-xs text-slate-500">
-              Randomized delays mimic human typing behavior to avoid ESP batch detection.
+              A random wait between consecutive sends from the same mailbox. Daily volume is set by the warmup caps, not here.
             </p>
           </div>
-          <span className="px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-slate-100 text-slate-700">
-            ~{projectedPerHour} sends/hr
-          </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -261,7 +246,7 @@ export function Step4ReviewSchedule({
           {/* Max per Hour */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <label className="text-xs font-bold text-slate-800">Fleet Hourly Cap</label>
+              <label className="text-xs font-bold text-slate-800">Max per hour, per mailbox</label>
               <span className="text-xs font-mono font-bold text-[#3382F9]">
                 {throttling.maxPerHour} / hr
               </span>
@@ -277,7 +262,7 @@ export function Step4ReviewSchedule({
               }
               className="w-full accent-[#3382F9] cursor-pointer"
             />
-            <span className="text-[10px] text-slate-400 mt-1 block">Safe upper throughput limit</span>
+            <span className="text-[10px] text-slate-400 mt-1 block">Only adds spacing; the daily warmup cap still applies</span>
           </div>
         </div>
 
@@ -399,14 +384,11 @@ export function Step4ReviewSchedule({
             <h3 className="text-sm font-bold text-slate-900">Send Live Test Preview</h3>
           </div>
           <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-slate-500">Today&apos;s Warmup Allowance:</span>
-            <span className="font-mono font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
-              {warmupRemainingToday} / {totalWarmupCap} remaining (Day {rampDay})
-            </span>
+            <span className="text-slate-500">Uses 1 send of the first selected mailbox&apos;s cap</span>
           </div>
         </div>
         <p className="text-xs text-slate-500">
-          Send a real verification email with your callback banner to verify formatting on mobile & desktop before blasting.
+          Sends this email for real, from the first selected mailbox, so you can check formatting, where it lands, and SPF/DKIM/DMARC ("Show original" in Gmail).
         </p>
 
         <div className="flex flex-col sm:flex-row gap-2 pt-1">
@@ -455,96 +437,25 @@ export function Step4ReviewSchedule({
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Calendar className="w-4 h-4 text-[#3382F9]" />
-              <span>Launch Execution Schedule</span>
+              <span>Launch</span>
             </h3>
-            <p className="text-xs text-slate-500">
-              Choose whether to initiate blast sequence immediately or schedule for business hours.
-            </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div
-            onClick={() => setScheduleType('now')}
-            className={`p-4 rounded-2xl border-2 transition-all cursor-pointer ${
-              scheduleType === 'now'
-                ? 'bg-blue-50/40 border-[#3382F9] shadow-sm'
-                : 'bg-white border-slate-200'
-            }`}
-          >
-            <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
-              <Zap className="w-4 h-4 text-[#3382F9]" />
-              <span>Launch Immediately</span>
-            </div>
-            <p className="text-[11px] text-slate-500">
-              Starts dispatching immediately with dynamic jitter across selected mailboxes.
-            </p>
-          </div>
-
-          <div
-            onClick={() => setScheduleType('scheduled')}
-            className={`p-4 rounded-2xl border-2 transition-all cursor-pointer ${
-              scheduleType === 'scheduled'
-                ? 'bg-blue-50/40 border-[#3382F9] shadow-sm'
-                : 'bg-white border-slate-200'
-            }`}
-          >
-            <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
-              <Clock className="w-4 h-4 text-[#F79009]" />
-              <span>Schedule for Later</span>
-            </div>
-            <p className="text-[11px] text-slate-500">
-              Queues campaign to begin at specified date and time in recipient timezones.
-            </p>
-          </div>
-        </div>
-
-        {scheduleType === 'scheduled' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Dispatch Date
-              </label>
-              <input
-                type="date"
-                value={scheduledDate}
-                onChange={(e) => setScheduledDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 focus:outline-none focus:border-[#3382F9]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Start Time (EST)
-              </label>
-              <input
-                type="time"
-                value={scheduledTime}
-                onChange={(e) => setScheduledTime(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 focus:outline-none focus:border-[#3382F9]"
-              />
-            </div>
-          </div>
-        )}
+        <p className="text-xs text-slate-500">
+          The campaign starts when you launch. There is no scheduler; to start later, come back and launch then.
+        </p>
 
         {/* Final Launch Button Strip */}
         <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="text-xs text-slate-500 space-y-1">
             <div>
-              Ready to dispatch <strong className="text-slate-800">{validLeadsCount}</strong> contacts for{' '}
+              <strong className="text-slate-800">{validLeadsCount.toLocaleString()}</strong> recipients will be queued for{' '}
               <strong className="text-slate-800">{campaignName}</strong>.
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
-              <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
-              <span>
-                <strong>Today&apos;s Warmup Allowance:</strong>{' '}
-                <span className="font-mono font-bold text-indigo-600">{warmupRemainingToday} sends allowed today</span>{' '}
-                (Day {rampDay} cap: {totalWarmupCap}).
-                {validLeadsCount > warmupRemainingToday && (
-                  <span className="text-amber-600 font-semibold block sm:inline sm:ml-1">
-                    — Remainder of {validLeadsCount - warmupRemainingToday} queued in blast_queue for tomorrow.
-                  </span>
-                )}
-              </span>
+            <div className="text-[11px] text-slate-600">
+              {poolLeftToday.toLocaleString()} can send today from the selected mailboxes
+              {validLeadsCount > poolLeftToday && `; the other ${(validLeadsCount - poolLeftToday).toLocaleString()} stay queued for the following days`}.
             </div>
           </div>
 
@@ -555,7 +466,7 @@ export function Step4ReviewSchedule({
             className="inline-flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#0A041A] via-[#1E1238] to-[#3382F9] hover:brightness-110 text-white font-extrabold text-sm shadow-xl shadow-indigo-950/25 transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
           >
             {isLaunching ? (
-              <span>Dispatching Engine...</span>
+              <span>Launching…</span>
             ) : (
               <>
                 <Rocket className="w-4 h-4 text-emerald-400" />
