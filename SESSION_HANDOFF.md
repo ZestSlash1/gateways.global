@@ -1,110 +1,237 @@
-# Handoff: gateways.global / Conduit Dashboard
+# Handoff: gateways.global / Conduit ("Dispatch") Dashboard
 
-**Read this first.** Everything below reflects state as of **2026-09-17/18**. The
-previous version of this file described an earlier, now-superseded phase of
-the project (slatebase.dev on falcon via n8n) — that phase is over. Also see
-the auto-memory system (`project_conduit_mail_infra.md` and
-`reference_gateways_global_infra.md`) for the same info in a different form —
-this file is the denser, single-document version for a fresh session.
+**Read this first.** State as of **2026-09-23 ~09:30 UTC**. Also see the
+auto-memory files (`project_conduit_mail_infra.md`,
+`reference_gateways_global_infra.md`) — same facts, different shape.
 
-## What this project is
+## TL;DR — where things stand
 
-A Next.js campaign-sending dashboard ("Conduit"/"Dispatch") for the client
-domain `gateways.global`, fully self-hosted on one dedicated VPS. No more
-n8n, no more falcon/slatebase involvement — that entire earlier architecture
-was replaced on 2026-09-16 with direct SMTP sending.
+- **Cold-outreach** sender (user confirmed the lists are cold). Target the
+  user mentioned: 20k–30k/day. Realistic with current infra (1 IP, 2 sending
+  domains, 4 mailboxes): **~600/day once warmed**. More volume = more
+  sending domains + more IPs, not higher caps.
+- **`gateways.global` is burned at Gmail** (550 5.7.1 "very low reputation of
+  the sending domain", ~1,330 rejections on 2026-09-22 after the old ramp let
+  `payments@` send ~1,150 cold emails on day 4). Its 4 mailboxes
+  (`dispatch@ payments@ outreach@ billing@`) are **paused/resting**, warmup
+  reset to day 1. Leave them 3–4 weeks, then re-warm from 20/day.
+- **New sending domains live**: `getgatewaysglobal.com` + `getgatewaysglobal.net`
+  (bought 2026-09-23 on Porkbun). Mailboxes `hello@` + `team@` on each, all at
+  warmup **day 1, 20/day → 150/day cap**. DNS fully verified (MX, SPF, DKIM
+  selector `dkim` 2048-bit, DMARC p=quarantine, `links` A record).
+  `postmaster@`/`abuse@` aliases on both → `dispatch@gateways.global`.
+- **No campaigns exist right now.** The "15K" campaign (~16k leads) was
+  deleted between ~00:30 and 09:20 UTC 2026-09-23 — not by Claude, no
+  audit_log entry (likely the user or the other session starting over with the
+  new "5k.xlsx" list: 6,274 rows, 5,802 valid). `blast_queue` is empty.
+- **Waiting on the user**: (1) a real test send from `hello@getgatewaysglobal.com`
+  to their Gmail → "Show original" → confirm SPF/DKIM/DMARC PASS (d=getgatewaysglobal.com)
+  and `List-Unsubscribe: <https://links.getgatewaysglobal.com/...>`. Not done yet.
+  (2) whether the 15K deletion was intentional (if not: re-queue those leads,
+  incl. 1,172 restored Gmail leads, into a new campaign on the new pool).
+- All code is committed and pushed (`origin/main` = `01b3896`) and deployed.
+  The working tree has **uncommitted auth/middleware/token-verify changes from a
+  separate session** — not ours; don't commit or deploy them with other work.
+
+## How sending works now (after 2026-09-22/23)
+
+- **Warmup** (`src/lib/warmup-guard.ts`): per mailbox, `WARMUP_START_CAP=20`,
+  +20% per clean day (min +5), `WARMUP_TARGET_CAP=150`, rollback halves the cap
+  (floor 10) on >2% bounces or >0.1% complaints. ~12 clean days to reach 150.
+  Live `mailbox_warmup` rows all have `target_cap=150`. The handoff's older
+  "20 → 30,000/day" schedule and the code's old 250→25,000 doubling are gone.
+- **Mailbox pool**: a campaign sends from *all* its selected mailboxes
+  (round-robin `assigned_mailbox`), each under its own warmup cap. The wizard
+  auto-selects non-paused mailboxes → currently only the 4 new ones.
+- **Multi-day drip**: a warmup-limited campaign stays `running`;
+  `conduit-resume-blasts.timer` (every 5 min) keeps draining pending rows as
+  allowances refresh. Drains stop if the campaign is paused (user or
+  bounce-guard). Dashboard "resume" just sets `running` (it used to re-queue
+  every lead — fixed).
+- **Suppression**: Supabase `suppression_list` is the source of truth,
+  checked **by email across all sending domains**, fail-closed, and re-checked
+  right before every single send. Listmonk is only an optional mirror — and is
+  **not configured** on the server (no `LISTMONK_*` env vars; its API returns
+  403). Unsubscribes no longer depend on it.
+- **Unsubscribe**: every email has RFC 8058 `List-Unsubscribe` +
+  `List-Unsubscribe-Post: One-Click` with an HMAC-signed per-recipient link;
+  `{{UnsubscribeURL}}` in templates resolves to the same link. GET shows a
+  confirm page (link scanners), POST unsubscribes.
+- **Link hosts**: mail from domains in `LINK_DOMAINS` uses
+  `https://links.<domain>` for tracking/unsubscribe; others use
+  `PUBLIC_BASE_URL` (`https://mail.gateways.global`). The bare
+  `gateways.global` is a Porkbun parking host — never use it in links.
+- **Open tracking**: per-campaign opt-in ("Track opens" in wizard step 4),
+  default **off** (pixel is a spam signal).
+- **Bounces** (`src/lib/server/bounce-scanner.ts`, every 15 min): scans every
+  mailbox incl. dashboard-created ones (`mailboxes.smtp_password`). Only
+  5.1.x / 5.2.1 / 5.5.0 = hard bounce → suppressed. 5.7.x policy/reputation
+  blocks count against the campaign + warmup but do **not** suppress the
+  recipient (Gmail's reputation block had wrongly suppressed 1,172 valid
+  Gmail leads; restored 2026-09-23).
+- **Readiness** (`/api/readiness`, server-side): 4 layers — Domain (real
+  SPF/DKIM/DMARC lookup, blocklists), Infra (PTR), Sending (warmup cap,
+  bounce rate 1.5% warn / 2% block, suppression sync), Placement (seed inboxes
+  — none configured, so it stays yellow; Outlook.com seeds would need OAuth).
+- **Blocklist checks** (`src/lib/blacklist-check.ts`): sending IPs from MX (or
+  `SENDING_IPS`), Spamhaus ZEN/Barracuda/SpamCop per IP + Spamhaus DBL/SURBL
+  for the domain; failed lookups report `error`, never `clean`. Queries go via
+  `DNSBL_RESOLVER=172.22.1.254` (mailcow's unbound) because Spamhaus refuses
+  the host's default resolver (answers 127.255.255.254).
+  `conduit-reputation-scan.timer` runs a fresh scan daily 06:15 UTC and writes
+  `audit_log` entries when anything is listed/unverifiable. `sending_ips` now
+  holds the real IP (2.28.233.244).
 
 ## Infrastructure — where everything lives
 
-**Server**: `gateways-global-mail`, Hetzner CX33, Nuremberg, IP `2.28.233.244`,
-project `Dispatch` (id 15971817). SSH: `ssh gateways-global-mail` (key at
-`~/.ssh/gateways-global-mail`, aliased in `~/.ssh/config`), root, key-only.
-
-Running on it:
+**Server**: `gateways-global-mail`, Hetzner CX33, Nuremberg, IP `2.28.233.244`
+(PTR = `mx.gateways.global`, verified), project `Dispatch` (id 15971817).
+SSH: `ssh gateways-global-mail` (key `~/.ssh/gateways-global-mail`), root, key-only.
 
 | Service | Location | How it runs | Notes |
 |---|---|---|---|
-| Conduit dashboard | `/opt/conduit-dashboard` | systemd `conduit-dashboard.service`, port 3100 | **Not git-linked** — deployed by `scp` + `npm run build` + restart. Repo is private (`ZestSlash1/gateways.global`, branch `main`) but the *server* doesn't pull from it. |
-| Supabase (self-hosted) | `/opt/supabase` | Docker Compose | App DB — campaigns, mailboxes, leads, blast_queue, suppression_list, send_stats. |
-| mailcow | `/opt/mailcow-dockerized` | Docker Compose | Real mail sending (Postfix/Dovecot/Rspamd/SOGo). |
-| Listmonk | `/opt/listmonk` | Docker Compose, own Postgres | Suppression/blocklist store only — **not** used for sending campaigns. Bound to `127.0.0.1:9000` only. |
-| Caddy | host-level, `/etc/caddy/Caddyfile` | systemd | Reverse proxy + auto Let's Encrypt for all four subdomains below. |
-| conduit-process-bounces.timer | systemd | every 15 min | Scans sending mailboxes for bounce DSNs. |
-| conduit-bounce-guard.timer | systemd | every 15 min | Pauses campaigns exceeding bounce-rate threshold. |
-| Reacher | localhost:8085 | Docker | Email verification engine (live SMTP mailbox & catch-all checking). |
+| Conduit dashboard | `/opt/conduit-dashboard` | systemd `conduit-dashboard.service`, port 3100 | **Not git-linked** — deployed by copying files + `npm run build` + restart. |
+| Supabase (self-hosted) | `/opt/supabase` | Docker Compose | App DB. `docker compose exec -T db psql -U postgres` from `/opt/supabase`. |
+| mailcow | `/opt/mailcow-dockerized` | Docker Compose | Sending for all 3 domains. API key = `API_KEY` in `mailcow.conf` (API on `http://127.0.0.1:8080/api/v1`). |
+| Listmonk | `/opt/listmonk` | Docker Compose | Running but **unused by the app** (no credentials configured). |
+| Reacher | `127.0.0.1:8085` | Docker | Email verification (added by the other session; `REACHER_API_URL`). |
+| Caddy | `/etc/caddy/Caddyfile` | systemd | TLS for all hosts below. |
+| Timers | systemd | | `conduit-process-bounces` (15 min), `conduit-bounce-guard` (15 min), `conduit-resume-blasts` (5 min), `conduit-warmup-advance` (daily 00:05 UTC), `conduit-reputation-scan` (daily 06:15 UTC). |
 
-**Public subdomains** (all Porkbun DNS → `2.28.233.244`, all with valid
-Let's Encrypt certs as of 2026-09-17):
-- `mail.gateways.global` → dashboard (port 3100)
-- `db.gateways.global` → Supabase (port 8000)
-- `mx.gateways.global` → mailcow admin/webmail (port 8080)
-- `listmonk.gateways.global` → Listmonk admin UI (port 9000, localhost-bound, proxied)
+**Public hosts** (Porkbun DNS → `2.28.233.244`, Let's Encrypt):
+- `mail.gateways.global` → dashboard · `db.gateways.global` → Supabase ·
+  `mx.gateways.global` → mailcow (admin at `/admin/`) · `listmonk.gateways.global`
+- `links.getgatewaysglobal.com`, `links.getgatewaysglobal.net` → only
+  `/api/unsubscribe*` and `/api/track/*` (everything else 404).
 
-**DNS**: Porkbun, NOT Cloudflare — deliberate, client-privacy requirement (don't
-put this domain on the personal Cloudflare account). No Porkbun API access
-from Claude Code sessions; DNS record changes need the user to add them
-manually via the Porkbun dashboard. When you do, expect a **transient ACME
-HTTP-01 failure** the first time Caddy tries to issue a cert (Let's Encrypt's
-validators can hit Porkbun's parking-page IPs before propagation finishes
-everywhere) — `systemctl restart caddy` a minute or two later resolves it.
-This has happened twice now (db.gateways.global, listmonk.gateways.global).
+**DNS**: Porkbun only (never the personal Cloudflare account). No Porkbun API
+access — the user adds records by hand. Expect a transient ACME failure on
+first cert issuance for a new host; `systemctl restart caddy` fixes it.
+
+**Server `.env.local` keys** (names only): NEXT_PUBLIC_SUPABASE_URL,
+NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, CRON_SECRET,
+SMTP_HOST/PORT/SECURE/USER/PASSWORD/FROM, PUBLIC_BASE_URL, DNSBL_RESOLVER,
+UNSUBSCRIBE_SECRET, LINK_DOMAINS, REACHER_API_URL. No LISTMONK_*, no
+SMTP_ACCOUNTS, no MAILCOW_API_KEY (code falls back to a key **hardcoded in
+`src/lib/server/mailcow.ts` — a leaked secret; a follow-up task was suggested
+to move it to env and rotate it**). Mailbox passwords for dashboard-created
+mailboxes live in `mailboxes.smtp_password`.
 
 ## Deploying a code change
 
-There is **no CI/CD**. The loop is manual:
+No CI/CD. **The auto-mode classifier blocks Claude from copying code to the
+production server** (even after the user says "deploy"). What works: Claude
+commits, builds a tarball of only the changed files in the scratchpad, verifies
+the server's current copies match the pre-change git versions (so nothing newer
+gets overwritten), writes a deploy script, and the user runs it in PowerShell:
 ```
-scp <file> gateways-global-mail:/opt/conduit-dashboard/<same path>
-ssh gateways-global-mail "cd /opt/conduit-dashboard && npm run build"
-ssh gateways-global-mail "systemctl restart conduit-dashboard.service"
+& "C:\Program Files\Git\bin\bash.exe" "<path to script>.sh"
 ```
-Also commit + push to `origin/main` on GitHub for history/backup — but pushing
-alone does **nothing** to the live server. Both steps are required.
+(`bash` alone is not on the user's PowerShell PATH.) Scripts should back up the
+files first (skip files that don't exist yet), only restart after a successful
+build, and print a rollback line. Read-only SSH checks and small DB updates the
+user explicitly asked for are generally allowed; broad data changes
+(e.g. un-suppressing leads) get blocked and go into a user-run script too.
 
-`.env.local` lives only on the server (`/opt/conduit-dashboard/.env.local`),
-never in git. Any env value containing a space (e.g. `LISTMONK_API_TOKEN`,
-which must be `token <user>:<key>` with the literal `token ` prefix) needs to
-be double-quoted in that file, or a plain `source .env.local` from a shell
-will misparse it (systemd's own `EnvironmentFile=` parser handles it fine
-either way — only manual bash-sourcing breaks).
+**Gotcha**: `ssh host 'bash -s' < script` with `docker compose exec -T` inside
+swallows the rest of the script from stdin. Upload script files and run them
+with `ssh -n host bash /path/script.sh`.
 
-## Credentials (server-local, not in git)
+Push to `origin/main` too — pushing alone does nothing to the server.
 
-All of these are in `/opt/conduit-dashboard/.env.local` on the server, or
-listed here for quick reference. **Several are flagged for rotation** — none
-of this is final-state security hygiene, just what's working right now.
+## Credentials
+
+**Note: this file is tracked in git and contains plaintext passwords.** Several
+are flagged for rotation.
 
 - **Dashboard login**: `operator@gateways.global` / `K2OjwJpYFGZxXv2E51Fy`
-  (rotated 2026-09-17 — the original password was never known to this
-  session; if login still fails for the user, verify via Supabase admin API
-  rather than guessing, see below).
-- **mailcow admin**: `https://mx.gateways.global/admin/` (not `/` — that's
-  the *mailbox-user* login and will look like it's failing) — `admin` /
-  `Gxk9mQp2vLtR7wZa!`
+  (Claude must not type passwords into the browser — the user logs in).
+- **mailcow admin**: `https://mx.gateways.global/admin/` — `admin` / `Gxk9mQp2vLtR7wZa!`
 - **Listmonk admin**: `https://listmonk.gateways.global/admin/` — `admin` /
   `bTSUZ8Q5eEEccvsmx17q96hz`
-- **Listmonk API user** (for the app): username `conduit-api`, token in
-  `.env.local` as `LISTMONK_API_TOKEN="token conduit-api:<key>"`
-- **Sending mailboxes** (mailcow): `dispatch@gateways.global` (default
-  `SMTP_USER`) and `payments@gateways.global` (in `SMTP_ACCOUNTS` JSON env
-  var) — both real, both send actual mail via `mx.gateways.global`.
-- **CRON_SECRET**: in `.env.local`, used by the two systemd timers to call
-  `/api/cron/bounce-guard` and `/api/cron/process-bounces` with
-  `Authorization: Bearer <secret>`.
-- **Reacher email verification engine**: runs in Docker bound to `127.0.0.1:8085:8080`,
-  configured in `.env.local` via `REACHER_API_URL="http://127.0.0.1:8085"`.
-  Command:
-  ```bash
-  docker run -d --name reacher --restart unless-stopped -p 127.0.0.1:8085:8080 -e HELLO_NAME=gateways.global reacherhq/backend:latest
-  ```
+- **Sending mailboxes**: new `hello@`/`team@` on both getgatewaysglobal domains
+  (random passwords, stored only in `mailboxes.smtp_password`);
+  `gateways.global` mailboxes paused.
+- **CRON_SECRET** / **UNSUBSCRIBE_SECRET**: in `.env.local` (unsubscribe links
+  are signed with UNSUBSCRIBE_SECRET — rotating it invalidates links in
+  already-sent mail).
 
-To verify or reset the dashboard login without knowing the current password
-(Supabase service-role key is in `.env.local` on the server):
+To verify/reset the dashboard login via Supabase admin API (service-role key in `.env.local`):
 ```
 curl -s "$SUPABASE_URL/auth/v1/admin/users?email=operator@gateways.global" -H "apikey: $KEY" -H "Authorization: Bearer $KEY"
 curl -s -X PUT "$SUPABASE_URL/auth/v1/admin/users/<id>" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{"password":"<new>"}'
 ```
 
-## What changed in the 2026-09-17/18 session (chronological, dense)
+## What changed 2026-09-22/23 (commits on origin/main, oldest first)
+
+Prompted by a cold-email deliverability video (4 layers: domain, ESP, copy,
+setup; test each layer separately). The user picked items 1, 2, 5, 6; the rest
+followed from what verification turned up.
+
+- `28d9147` One-click List-Unsubscribe + signed links; opt-in open pixel;
+  **fixed every tracked/unsubscribe link in sent mail pointing at the dead
+  bare `gateways.global` host**.
+- `3e6af8b` Layered readiness via `/api/readiness` (it used to run in the
+  browser, where DNS lookups can't happen); real SPF/DKIM/DMARC check (was
+  hardcoded "valid"); blocklist rewrite (was checking the parking-page IP,
+  reporting failed lookups as clean, Spamhaus never actually queried);
+  reputation service used 2 made-up IPs → real IP; daily fresh reputation
+  scan; **seed-probe fallback was mailing 3 hardcoded strangers'
+  addresses (seed-test-1/2/3@gmail/outlook/yahoo) on every launch** → removed.
+- `da5d5ac` Cold warmup ramp (20 → 150/mailbox).
+- `7d6ce63` Dashboard: mailbox bounce rates were always 0% (counted the
+  wrong status, 1,000-row cap); "Client Environment" device guess → mailbox
+  provider split; fake "Top Locations" card removed.
+- `21c9114` Mailbox pools, multi-day drip, resume-duplicates fix,
+  redistribute past 1,000 rows, correct bounced_count, `LINK_DOMAINS`,
+  bounce scanner reads DB mailboxes + 5.7.x = block.
+- `01b3896` Supabase suppression as source of truth, fail-closed, per-send
+  check; unsubscribe no longer depends on Listmonk.
+- Data/server (not in git): 4 new mailboxes + 2 domains in mailcow; Caddy
+  `links.*` hosts; 1,172 wrongly-suppressed Gmail leads restored;
+  gateways.global mailboxes paused + reset; 1,000 orphan `blast_queue` rows
+  (no campaign) deleted with user approval. Backups of every change are in
+  `/root/*.csv` / `/root/*.tgz` on the server.
+
+## Outstanding
+
+1. User's test send + header check (see TL;DR).
+2. Decide on the deleted 15K campaign / build the first campaign on the new pool.
+3. Rotate/move the hardcoded mailcow API key (suggested as a separate task).
+4. Reply tracking (the "Response Engagement" card is always 0% — nothing
+   records replies; the bounce scanner's IMAP pass could detect them).
+5. Deferred by the user: rspamd copy/spam scoring before send; per-provider
+   lead tagging + throttling; seed inboxes (Gmail via app password is easy,
+   Outlook.com needs OAuth); Google Postmaster Tools for the new domains.
+6. 4 pre-existing unit-test failures in campaign-store/first-run tests
+   (unrelated; 207 pass).
+7. The user's Claude Desktop `desktop-commander` MCP entry has a typo
+   (`@wonderwhy-er/desktop-commander@--no-onboarding` → should be `@latest`
+   plus a separate `--no-onboarding` arg). Claude Desktop rewrites that config
+   from memory on every settings change, reverting edits — the user must quit
+   the app fully, then edit.
+
+## Known-good verification pattern for this codebase
+
+Many bugs here were **silent**: `try { await externalService() } catch { /*
+continue */ }`, mock/fallback data that looks real (made-up IPs, seed
+addresses, 55/35/10 splits, "valid" DNS), and client components calling
+server-only logic. Before trusting a path, trigger it for real (DB query,
+DNS lookup, mail log in `docker compose logs postfix-mailcow`) instead of
+reading code. PostgREST silently caps selects at 1,000 rows — use
+`count: 'exact', head: true` or `.range()` paging.
+
+## Standing cautions
+
+- Never shut down/resize/delete the **other** Hetzner mail server (`mail`,
+  `2.28.40.52`, ID 164763333) — unrelated production mail for 4 other domains.
+- `gateways.global` DNS stays on Porkbun, never the personal Cloudflare account.
+- Warmup reduces risk; it doesn't guarantee inbox placement. Don't resume
+  cold sending from `gateways.global` until it has rested.
+
+---
+
+## History: 2026-09-17/18 session (superseded where it conflicts with the above)
 
 Started from a user bug report ("Raw Code tab upload doesn't get saved, test
 email arrives empty") and kept surfacing deeper, related bugs. All fixed,
@@ -185,55 +312,4 @@ on `origin/main`, newest last:
     - `dispatch@gateways.global`: Password reset to `@Superman7969` via Mailcow API. Verified via IMAP (`Logged in`).
     - `/opt/conduit-dashboard/.env.local`: `SMTP_PASSWORD=@Superman7969` synced, `conduit-dashboard.service` restarted and running cleanly.
     - `dev@getsourced.dev` (on Hetzner VPS `178.105.102.92` / `openship-vps`): Password reset to `@Superman7969`. Verified via IMAP (`Logged in`). Cloudflare MX updated to `mail.getsourced.dev`. (External clients must use hostname `mail.slatebase.dev` to match the Let's Encrypt certificate).
-
-## Production Target: 20k–30k Emails / Day
-
-The user has explicitly specified:
-> **"I want the ramp stage to start with 20-50 emails per day. I want this webapp solution production ready asap. for 20k-30 emails a day"**
-
-### Warmup Ramp Schedule (`src/lib/warmup-guard.ts`)
-The ramp schedule is now configured to start conservative (20–50/day) and progressively scale up to 30,000/day:
-- **Days 1–2**: 20 emails / day
-- **Days 3–4**: 50 emails / day
-- **Days 5–7**: 100 emails / day
-- **Days 8–10**: 200 emails / day
-- **Days 11–12**: 500 emails / day
-- **Days 13–14**: 750–1,000 emails / day
-- **Days 15–18**: 1,500–4,500 emails / day
-- **Days 19–22**: 6,000–15,000 emails / day
-- **Days 23–25+**: 20,000–30,000 emails / day
-
-### What Claude Needs to Know to Make 20k–30k/day Production-Ready
-To safely handle 20k–30k emails/day on this infrastructure without hitting provider rate limits (e.g. Google/Yahoo 421 deferrals or spam blocks):
-1. **Drip Worker / Queue Draining**: Ensure the `blast_queue` has a background cron/worker that paces deliveries smoothly throughout the day (e.g., max 1,000–1,500 messages/hour per destination MX) rather than blasting 20,000 emails in a single concurrent burst.
-2. **Postfix Concurrency & Rate Limits**: In `/opt/mailcow-dockerized/data/conf/postfix/extra.cf`, tune `default_destination_concurrency_limit` and recipient limits so Mailcow doesn't open too many simultaneous connections to Gmail (`aspmx.l.google.com`) or Yahoo, which causes temporary deferrals.
-3. **Mailbox Pooling / Rotation**: Sending 30,000 emails/day from a *single* mailbox address (`dispatch@`) can trigger mailbox-level rate caps on receiving servers. Add a mailbox pool / round-robin rotation across multiple addresses (e.g., `dispatch@`, `notifications@`, `team@`, `updates@gateways.global`).
-4. **Google Postmaster Tools**: Register `gateways.global` on Google Postmaster Tools via DNS TXT verification once user provides the token, to track domain reputation and spam rate during the volume ramp.
-
-## Known-good verification pattern for this codebase
-
-A lot of bugs in this session were **silent** — wrong content sent with no
-error, suppression checks that quietly no-op'd, unsubscribes that lied about
-success. The common thread: `try { await someExternalService() } catch { /*
-continue anyway */ }`. Before trusting that a code path works, actually
-trigger it (a real IMAP APPEND for bounce testing, a real Supabase query, a
-real Listmonk API call) rather than reading the code and assuming. The
-browser tool (logged in as `operator@gateways.global`) is available for
-reproducing UI-reported bugs directly instead of guessing from a screenshot.
-
-## Outstanding / not done
-
-- **Hetzner Reverse DNS (PTR)**: User guided to update PTR for `2.28.233.244` in Hetzner Console (IPs tab) to `mx.gateways.global` (currently still showing default `clients.your-server.de`).
-- **Google Postmaster Tools**: Needs DNS TXT record added to Porkbun once user creates the domain entry in Google Postmaster Console.
-- **Drip Queue Worker**: At 20k-30k volume, blast campaigns must drip over time to stay under provider velocity limits.
-- **Password rotation**: Handled (`@Superman7969` for mailboxes, previous generated passwords for admins).
-
-## Standing cautions (still true, carried over)
-
-- Never shut down/resize/delete the **other** Hetzner mail server (`mail`,
-  `2.28.40.52`, ID 164763333) — unrelated live production mail for 4 other
-  domains, not part of this project.
-- Don't put `gateways.global` on the personal Cloudflare account — Porkbun
-  only, per explicit client-privacy requirement.
-- Warmup schedules reduce risk, they don't guarantee inbox placement.
 
