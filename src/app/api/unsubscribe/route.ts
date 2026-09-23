@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { unsubscribeRequestSchema } from '@/lib/schemas'
 import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
-import { blocklistSubscriber } from '@/lib/listmonk'
+import { blocklistSubscriber, getListmonkConfig } from '@/lib/listmonk'
 import { insertSuppressionItem } from '@/lib/supabase'
 import { decodeEmailParam, verifyUnsubscribeToken } from '@/lib/server/unsubscribe-link'
 
@@ -34,15 +34,18 @@ async function handleUnsubscribe(
   domain: string,
   reason: string
 ): Promise<NextResponse> {
-  // Listmonk's blocklist is what actually stops future sends (checked via
-  // isBlocklisted()/filterSuppressed() before every campaign blast), so a
-  // failure here must be reported as a failure - silently swallowing it and
-  // returning ok:true would tell the recipient they're unsubscribed while
-  // they're still on the send list.
-  try {
-    await blocklistSubscriber(email)
-  } catch (err) {
-    console.error('[Unsubscribe] Failed to blocklist in Listmonk:', err)
+  // Supabase suppression_list is what gates sends (checked by
+  // filterSuppressed() before a campaign and by the blast worker before every
+  // single email), so this write must succeed -- or the recipient is told
+  // they're unsubscribed while still on the send list. A duplicate means
+  // they're already suppressed, which is success.
+  const { error } = await insertSuppressionItem({
+    domain,
+    email,
+    reason: reason === 'link_click' || reason === 'unsubscribe' ? 'unsubscribe' : 'manual',
+  })
+  if (error && (error as { code?: string }).code !== '23505') {
+    console.error('[Unsubscribe] Failed to record suppression:', error)
     return NextResponse.json(
       {
         ok: false,
@@ -52,16 +55,13 @@ async function handleUnsubscribe(
     )
   }
 
-  // Best-effort durable audit trail in Supabase alongside the Listmonk
-  // blocklist entry that actually gates sends. Non-fatal if it fails.
-  try {
-    await insertSuppressionItem({
-      domain,
-      email,
-      reason: reason === 'link_click' || reason === 'unsubscribe' ? 'unsubscribe' : 'manual',
-    })
-  } catch (err) {
-    console.error('[Unsubscribe] Failed to record audit entry in Supabase:', err)
+  // Mirror to Listmonk when it's configured; not required for correctness.
+  if (getListmonkConfig().authHeader) {
+    try {
+      await blocklistSubscriber(email)
+    } catch (err) {
+      console.error('[Unsubscribe] Listmonk mirror failed (suppression already recorded):', err)
+    }
   }
 
   return NextResponse.json({

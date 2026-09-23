@@ -69,35 +69,24 @@ test('List-Unsubscribe headers follow RFC 8058 one-click, HTTPS only', () => {
   assert.ok(!headers['List-Unsubscribe'].includes('mailto:'))
 })
 
-test('/api/unsubscribe: one-click POST with a signed link unsubscribes', async () => {
+test('/api/unsubscribe: one-click POST with a signed link records the suppression', async () => {
   const { POST } = await import('@/app/api/unsubscribe/route')
-  const blocklisted: string[] = []
-  const realFetch = globalThis.fetch
-  // Stand-in for Listmonk's create-subscriber call, which is what actually gates sends.
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith('/api/subscribers') && init?.method === 'POST') {
-      blocklisted.push(JSON.parse(String(init.body)).email)
-      return new Response('{}', { status: 200 })
-    }
-    return realFetch(input, init)
-  }) as typeof fetch
-  try {
-    const url = buildUnsubscribeUrl('oneclick@example.com', 'camp-1').replace('https://mail.gateways.global', 'http://localhost:3000')
-    const res = await POST(
-      new NextRequest(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: 'List-Unsubscribe=One-Click',
-      })
-    )
-    assert.equal(res.status, 200)
-    const json = await res.json()
-    assert.equal(json.ok, true)
-    assert.equal(json.email, 'oneclick@example.com')
-    assert.deepEqual(blocklisted, ['oneclick@example.com'])
-  } finally {
-    globalThis.fetch = realFetch
-  }
+  const { fetchSuppressedEmails } = await import('@/lib/supabase')
+  const url = buildUnsubscribeUrl('oneclick@example.com', 'camp-1').replace('https://mail.gateways.global', 'http://localhost:3000')
+  const res = await POST(
+    new NextRequest(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    })
+  )
+  assert.equal(res.status, 200)
+  const json = await res.json()
+  assert.equal(json.ok, true)
+  assert.equal(json.email, 'oneclick@example.com')
+  // Recorded where sends are gated, with no dependency on Listmonk being reachable
+  const suppressed = await fetchSuppressedEmails(['OneClick@example.com'])
+  assert.equal(suppressed.get('oneclick@example.com'), 'unsubscribe')
 })
 
 test('/api/unsubscribe: forged signature is rejected', async () => {
@@ -138,4 +127,14 @@ test('sending domains in LINK_DOMAINS get links on their own links.<domain> host
   } finally {
     delete process.env.LINK_DOMAINS
   }
+})
+
+test('filterSuppressed uses the recorded suppression list, not Listmonk', async () => {
+  const { insertSuppressionItem } = await import('@/lib/supabase')
+  const { filterSuppressed } = await import('@/lib/suppression')
+  await insertSuppressionItem({ domain: 'gateways.global', email: 'gone@example.com', reason: 'unsubscribe' })
+  // A different sending domain still honors it: opt-outs apply to the sender, not one domain
+  const result = await filterSuppressed('getgatewaysglobal.com', ['Gone@example.com', 'fine@example.com'])
+  assert.deepEqual(result.sendable, ['fine@example.com'])
+  assert.deepEqual(result.suppressed, [{ email: 'Gone@example.com', reason: 'unsubscribe' }])
 })

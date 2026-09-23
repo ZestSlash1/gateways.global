@@ -1,6 +1,14 @@
 import 'server-only'
 
-import { supabase, fetchLeads, insertBlastQueue, insertLeadRows, isValidUuid, type LeadRow } from '@/lib/supabase'
+import {
+  supabase,
+  fetchLeads,
+  fetchSuppressedEmails,
+  insertBlastQueue,
+  insertLeadRows,
+  isValidUuid,
+  type LeadRow,
+} from '@/lib/supabase'
 import { sendMail } from '@/lib/server/mailer'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
 import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
@@ -205,6 +213,21 @@ async function drainMailbox(input: {
 
   for (const row of rowsToSend) {
     if (!(await isCampaignRunning(campaignId))) break
+
+    // Campaigns drip over days or weeks under warmup caps, so someone can
+    // unsubscribe or hard-bounce after being queued. Checked per send; a
+    // lookup error stops this drain (fail closed) rather than sending blind.
+    let suppressedReason: string | undefined
+    try {
+      suppressedReason = (await fetchSuppressedEmails([row.recipient_email])).get(row.recipient_email.toLowerCase())
+    } catch (err) {
+      console.error('[blast-worker] Suppression check failed; pausing this drain:', err)
+      break
+    }
+    if (suppressedReason) {
+      await dropSuppressedRow(campaignId, row.recipient_email, suppressedReason)
+      continue
+    }
     const outcome = await sendOneTrackedEmail({
       campaignId,
       domain: input.domain,
@@ -569,6 +592,16 @@ async function updateCampaignCounts(campaignId: string): Promise<void> {
   } catch (err) {
     console.error('[blast-worker] Failed to update campaign counts:', err)
   }
+}
+
+/** Removes a suppressed recipient's pending row so it's never sent or retried. */
+async function dropSuppressedRow(campaignId: string, recipientEmail: string, reason: string): Promise<void> {
+  if (!supabase) return
+  let query = supabase.from('blast_queue').delete().eq('recipient_email', recipientEmail).eq('status', 'pending')
+  if (isValidUuid(campaignId)) query = query.eq('campaign_id', campaignId)
+  const { error } = await query
+  if (error) console.error('[blast-worker] Failed to drop suppressed row:', error)
+  else console.log(`[blast-worker] Skipped ${recipientEmail}: suppressed (${reason})`)
 }
 
 async function markCampaignStatus(campaignId: string, status: 'completed' | 'paused' | 'running'): Promise<void> {

@@ -784,6 +784,35 @@ export async function fetchSuppressionList(domain: string): Promise<SuppressionI
   }
 }
 
+/**
+ * Which of `emails` are suppressed (any reason, any sending domain -- someone
+ * who opted out of one domain's mail has opted out of this sender). Throws on
+ * a database error so callers fail closed instead of treating everyone as
+ * sendable.
+ */
+export async function fetchSuppressedEmails(emails: string[]): Promise<Map<string, string>> {
+  const wanted = Array.from(new Set(emails.map((e) => (e || '').toLowerCase().trim()).filter(Boolean)))
+  const found = new Map<string, string>()
+  if (wanted.length === 0) return found
+
+  if (!supabase) {
+    for (const item of mockSuppressionList) {
+      if (wanted.includes(item.email.toLowerCase())) found.set(item.email.toLowerCase(), item.reason)
+    }
+    return found
+  }
+
+  for (let i = 0; i < wanted.length; i += 500) {
+    const { data, error } = await supabase
+      .from('suppression_list')
+      .select('email, reason')
+      .in('email', wanted.slice(i, i + 500))
+    if (error) throw new Error(`Suppression lookup failed: ${error.message}`)
+    for (const row of data || []) found.set(String(row.email).toLowerCase(), row.reason)
+  }
+  return found
+}
+
 export async function insertSuppressionItem(
   item: Omit<SuppressionItem, 'id' | 'created_at'> & { id?: string; created_at?: string }
 ): Promise<{ data: SuppressionItem | null; error: any }> {

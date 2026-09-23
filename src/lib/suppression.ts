@@ -7,7 +7,8 @@
  * so that `npm run build` and tests pass per coordination rules.
  */
 
-import { isBlocklisted } from './listmonk'
+import { isBlocklisted, getListmonkConfig } from './listmonk'
+import { fetchSuppressedEmails } from './supabase'
 
 export interface SuppressedRecipient {
   email: string
@@ -57,8 +58,22 @@ export async function filterSuppressed(
     }
   }
 
-  for (let i = 0; i < toCheck.length; i += SUPPRESSION_CHECK_CONCURRENCY) {
-    const batch = toCheck.slice(i, i + SUPPRESSION_CHECK_CONCURRENCY)
+  // Supabase suppression_list is the source of truth (unsubscribes and
+  // bounces are always written there). Throws on error: failing closed is
+  // the point -- Listmonk lookups used to fail *open*, returning "not
+  // blocklisted" for every address while Listmonk was rejecting the app.
+  const recorded = await fetchSuppressedEmails(toCheck)
+  const remaining: string[] = []
+  for (const clean of toCheck) {
+    const reason = recorded.get(clean.toLowerCase())
+    if (reason) suppressed.push({ email: clean, reason })
+    else remaining.push(clean)
+  }
+
+  // Listmonk is an optional mirror; only consult it when it's configured.
+  const listmonkConfigured = Boolean(getListmonkConfig().authHeader)
+  for (let i = 0; listmonkConfigured && i < remaining.length; i += SUPPRESSION_CHECK_CONCURRENCY) {
+    const batch = remaining.slice(i, i + SUPPRESSION_CHECK_CONCURRENCY)
     const results = await Promise.all(
       batch.map(async (clean) => ({ clean, blocked: await isBlocklisted(clean) }))
     )
@@ -70,6 +85,8 @@ export async function filterSuppressed(
       }
     }
   }
+
+  if (!listmonkConfigured) sendable.push(...remaining)
 
   return { sendable, suppressed }
 }
