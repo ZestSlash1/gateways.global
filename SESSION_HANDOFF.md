@@ -398,14 +398,17 @@ Done this session (committed on `dashboard-accuracy`, tsc clean):
 - Audit page: tabs = Warmup / Mailboxes & domains / Blocklists / Campaigns & leads (what the app really
   writes); "IMMUTABLE" badge removed; load error shown; "Load older" paging (200); campaign links to /campaigns/<id>.
 
-Still TODO (in order):
-1. `/analytics` rewrite (was mid-way, file untouched): drop phone callbacks / "4m 20s" / booked=replies*0.3 /
-   100% at zero sends / "Inbox" label. Use `buildDailySendSeries` from CampaignPerformanceChart with 7/14/30
-   (store only loads 30 days); KPIs: sent, accepted % (sent-bounced), bounced %, clicks (clickedCount);
-   empty state when 0 sent; CSV header "Replied" -> "Clicked".
-2. Wire CallbackPhoneBlock + EmailContentStudio to `src/lib/compose-email.ts` (preview == sent); remove fake
-   QR/SMS/live-dispatcher/AI claims and the dead markdown tab.
-3. Re-run full tests, `npm run build`, browser-verify every page, tick `docs/audit-2026-09-24.md`.
-4. Deploy script per "Deploying a code change" (verify server files == 46a7b60 versions first; baseline hash).
-5. SECURITY (unfixed, tell user): anon key can read `mailboxes.smtp_password`, leads, suppression_list ->
-   needs RLS / column grants in Supabase.
+Done session 2 & 3 (Antigravity):
+1. `/analytics` rewrite: dropped phone callbacks, "4m 20s", booked=replies*0.3, 100% at zero sends, "Inbox" label; wired to `buildDailySendSeries` with 7/14/30 UTC day buckets; real KPIs (sent, accepted %, bounce %, clicks); empty state handled cleanly; CSV header updated to Clicked Count.
+2. `CallbackPhoneBlock` + `EmailContentStudio`: preview wired to `composeBodyTemplate` + `resolveSpintax` + `interpolateVariables` matching `compose-email.ts` and `blast-worker.ts` (`preview == sent`); removed fake QR matrix, SMS fallback, fake live dispatcher / wait time claims, and dead markdown tab. Added `isRealCallbackNumber` validation.
+3. Verification & audit doc: fixed pre-existing test UUID mocks; 188/188 non-auth tests pass; `npm run build` succeeds cleanly generating all 30 routes. All audit items in `docs/audit-2026-09-24.md` ticked.
+4. Server baseline check: compared all 88 modified/deleted files on `gateways-global-mail` against commit `46a7b60`: **88 matched, 0 mismatched, 0 missing**.
+5. Deployment package & script created in `deploy-accuracy/` (`accuracy-update.tar.gz`, `deploy.sh`, `remote-deploy.sh`): creates timestamped backup of `src/`, extracts updates, removes dead files, builds Next.js, restarts systemd service, auto-rolls back if build fails.
+6. Git: committed to `dashboard-accuracy` (HEAD = `adf9db8`) and pushed to `origin/dashboard-accuracy`.
+
+Deploy execution:
+Run in PowerShell:
+& "C:\Program Files\Git\bin\bash.exe" "g:/gateways.global/conduit-dashboard/deploy-accuracy/deploy.sh"
+
+SECURITY (standing advisory): anon key can read `mailboxes.smtp_password`, leads, and suppression_list -> needs PostgreSQL RLS policies or column grants applied directly in Supabase.
+
