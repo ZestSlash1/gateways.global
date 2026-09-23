@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { WARMUP_START_CAP, WARMUP_TARGET_CAP } from '@/lib/warmup-guard'
 import crypto from 'crypto'
 import { supabase } from '@/lib/supabase'
 import { createMailcowMailbox } from '@/lib/server/mailcow'
@@ -129,8 +130,8 @@ export async function POST(req: Request) {
         mailbox: email,
         started_at: new Date().toISOString(),
         ramp_day: 2,
-        daily_cap: 250,
-        target_cap: 25000,
+        daily_cap: WARMUP_START_CAP,
+        target_cap: WARMUP_TARGET_CAP,
         sent_today: 0,
         bounces_today: 0,
         complaints_today: 0,
@@ -155,8 +156,8 @@ export async function POST(req: Request) {
             provider: 'Custom SMTP',
             quota_mb: 10240,
             warmup_day: 2,
-            initial_cap: 250,
-            target_cap: 25000,
+            initial_cap: WARMUP_START_CAP,
+            target_cap: WARMUP_TARGET_CAP,
             spf_dkim_inherited: true,
           },
         })

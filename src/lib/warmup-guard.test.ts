@@ -12,85 +12,47 @@ import {
   _resetWarmupStateForTesting,
   _getWarmupStateForTesting,
   _getAuditLogsForTesting,
+  WARMUP_START_CAP,
+  WARMUP_TARGET_CAP,
+  WARMUP_FLOOR_CAP,
 } from './warmup-guard'
 
 beforeEach(() => {
   _resetWarmupStateForTesting()
 })
 
-test('B.1a ramp math: growth tapers through adaptive brackets up to target cap', () => {
-  // Bracket 1: daily_cap < 2000 -> growth = 2.0
-  const step1 = calculateAdaptiveRamp({
-    daily_cap: 250,
-    target_cap: 25000,
-    sent_yesterday: 250,
-    bounces_yesterday: 1, // 0.4% < 2%
+test('cold ramp: +20% per clean day (at least +5) from 20 up to the 150 target', () => {
+  const walk: number[] = [WARMUP_START_CAP]
+  let cap = WARMUP_START_CAP
+  for (let day = 1; cap < WARMUP_TARGET_CAP; day++) {
+    const step = calculateAdaptiveRamp({
+      daily_cap: cap,
+      target_cap: WARMUP_TARGET_CAP,
+      sent_yesterday: cap,
+      bounces_yesterday: 0,
+      complaints_yesterday: 0,
+      consecutive_clean_days: day - 1,
+      ramp_day: day,
+    })
+    assert.equal(step.is_rollback, false)
+    assert.equal(step.new_ramp_day, day + 1)
+    cap = step.new_cap
+    walk.push(cap)
+  }
+  assert.deepEqual(walk, [20, 25, 30, 36, 43, 52, 62, 74, 89, 107, 128, 150])
+})
+
+test('cold ramp: never exceeds the target cap', () => {
+  const step = calculateAdaptiveRamp({
+    daily_cap: 140,
+    target_cap: 150,
+    sent_yesterday: 140,
+    bounces_yesterday: 0,
     complaints_yesterday: 0,
-    consecutive_clean_days: 0,
-    ramp_day: 1,
-  })
-  assert.equal(step1.new_cap, 500, '250 * 2.0 = 500')
-  assert.equal(step1.new_ramp_day, 2)
-  assert.equal(step1.new_consecutive_clean_days, 1)
-  assert.equal(step1.is_rollback, false)
-
-  const step2 = calculateAdaptiveRamp({
-    daily_cap: 1000,
-    target_cap: 25000,
-    sent_yesterday: 1000,
-    bounces_yesterday: 5,
-    complaints_yesterday: 0,
-    consecutive_clean_days: 2,
-    ramp_day: 3,
-  })
-  assert.equal(step2.new_cap, 2000, '1000 * 2.0 = 2000')
-
-  // Bracket 2: daily_cap < 8000 -> growth = 1.5
-  const step3 = calculateAdaptiveRamp({
-    daily_cap: 2000,
-    target_cap: 25000,
-    sent_yesterday: 2000,
-    bounces_yesterday: 10,
-    complaints_yesterday: 0,
-    consecutive_clean_days: 3,
-    ramp_day: 4,
-  })
-  assert.equal(step3.new_cap, 3000, '2000 * 1.5 = 3000')
-
-  const step4 = calculateAdaptiveRamp({
-    daily_cap: 4500,
-    target_cap: 25000,
-    sent_yesterday: 4500,
-    bounces_yesterday: 15,
-    complaints_yesterday: 1,
-    consecutive_clean_days: 5,
-    ramp_day: 6,
-  })
-  assert.equal(step4.new_cap, 6750, '4500 * 1.5 = 6750')
-
-  // Bracket 3: daily_cap < 15000 -> growth = 1.3
-  const step5 = calculateAdaptiveRamp({
-    daily_cap: 10000,
-    target_cap: 25000,
-    sent_yesterday: 10000,
-    bounces_yesterday: 50,
-    complaints_yesterday: 1,
-    consecutive_clean_days: 7,
-    ramp_day: 8,
-  })
-  assert.equal(step5.new_cap, 13000, '10000 * 1.3 = 13000')
-
-  // Bracket 4: daily_cap >= 15000 -> growth = 1.15, bounded by target_cap 25000
-  const step6 = calculateAdaptiveRamp({
-    daily_cap: 22000,
-    target_cap: 25000,
-    sent_yesterday: 22000,
-    bounces_yesterday: 80,
-    complaints_yesterday: 2,
     consecutive_clean_days: 10,
     ramp_day: 11,
   })
-  assert.equal(step6.new_cap, 25000, 'min(22000 * 1.15 = 25300, 25000) = 25000')
+  assert.equal(step.new_cap, 150)
 })
 
 test('B.1a ramp math: holds cap when sent_yesterday is 0 (first day or skipped)', () => {
@@ -144,19 +106,19 @@ test('B.1a rollback: rolls back to 50% cap when complaint rate exceeds 0.1%', ()
   assert.ok(result.rollback_reason && result.rollback_reason.includes('Spam complaint breach'))
 })
 
-test('B.1a rollback floor: never drops below 50 minimum', () => {
+test('B.1a rollback floor: never drops below the 10/day floor', () => {
   const result = calculateAdaptiveRamp({
-    daily_cap: 80,
+    daily_cap: 12,
     target_cap: 25000,
-    sent_yesterday: 80,
-    bounces_yesterday: 10,
+    sent_yesterday: 12,
+    bounces_yesterday: 3,
     complaints_yesterday: 0,
     consecutive_clean_days: 1,
     ramp_day: 2,
   })
 
   assert.equal(result.is_rollback, true)
-  assert.equal(result.new_cap, 50, '80 * 0.5 = 40, but floor is 50')
+  assert.equal(result.new_cap, WARMUP_FLOOR_CAP, '12 * 0.5 = 6, but floor is 10')
 })
 
 test('warmup-guard: requesting valid amount under the day cap succeeds', async () => {
@@ -263,14 +225,14 @@ test('warmup-guard: advanceDailyWarmup executes adaptive ramp and records audit 
   const results = await advanceDailyWarmup(mailbox, '2026-09-18')
   assert.equal(results.length, 1)
   assert.equal(results[0].old_cap, 250)
-  assert.equal(results[0].new_cap, 500)
+  assert.equal(results[0].new_cap, 300)
   assert.equal(results[0].ramp_day, 2)
   assert.equal(results[0].action, 'warmup_advance')
   assert.equal(results[0].is_rollback, false)
 
   // Verify recorded state in store
   const stored = _getWarmupStateForTesting(mailbox)
-  assert.equal(stored?.daily_cap, 500)
+  assert.equal(stored?.daily_cap, 300)
   assert.equal(stored?.ramp_day, 2)
   assert.equal(stored?.sent_today, 0)
   assert.equal(stored?.sent_yesterday, 250)
@@ -280,7 +242,7 @@ test('warmup-guard: advanceDailyWarmup executes adaptive ramp and records audit 
   const auditLogs = _getAuditLogsForTesting()
   assert.equal(auditLogs.length, 1)
   assert.equal(auditLogs[0].action, 'warmup_advance')
-  assert.equal(auditLogs[0].detail.new_cap, 500)
+  assert.equal(auditLogs[0].detail.new_cap, 300)
 })
 
 test('warmup-guard: advanceDailyWarmup triggers rollback when bounces breached', async () => {
@@ -390,39 +352,39 @@ test('warmup-guard: two mailboxes warm up independently without interfering with
   assert.equal(stateB?.bounces_today, 0)
 })
 
-test('calculateStepBackRamp: correctly steps back 1 day and scales down daily cap', () => {
-  // Day 5 cap 2625 -> Day 4 cap 1750
+test('calculateStepBackRamp: steps back along the same curve the ramp climbs', () => {
+  // Day 5 cap 43 -> Day 4 cap 36
   const back1 = calculateStepBackRamp({
-    daily_cap: 2625,
+    daily_cap: 43,
     ramp_day: 5,
   })
   assert.equal(back1.new_ramp_day, 4)
-  assert.equal(back1.new_cap, 1750)
+  assert.equal(back1.new_cap, 36)
 
-  // Day 2 cap 500 -> Day 1 cap 250
+  // Day 2 cap 25 -> Day 1 cap 20 (the start cap)
   const back2 = calculateStepBackRamp({
-    daily_cap: 500,
+    daily_cap: 25,
     ramp_day: 2,
   })
   assert.equal(back2.new_ramp_day, 1)
-  assert.equal(back2.new_cap, 250)
+  assert.equal(back2.new_cap, WARMUP_START_CAP)
 
-  // Day 1 clamp: cannot step below Day 1, cap never drops below 50 floor
+  // Day 1 clamp: cannot step below Day 1
   const backFloor = calculateStepBackRamp({
-    daily_cap: 250,
+    daily_cap: 20,
     ramp_day: 1,
   })
   assert.equal(backFloor.new_ramp_day, 1)
-  assert.equal(backFloor.new_cap, 250)
+  assert.equal(backFloor.new_cap, 20)
 
   // Explicit target day: jump from Day 5 to Day 2
   const jumpBack = calculateStepBackRamp({
-    daily_cap: 2625,
+    daily_cap: 43,
     ramp_day: 5,
     target_day: 2,
   })
   assert.equal(jumpBack.new_ramp_day, 2)
-  assert.equal(jumpBack.new_cap, 500)
+  assert.equal(jumpBack.new_cap, 25)
 })
 
 test('warmup-guard: stepBackDailyWarmup rolls back stored mailbox record and writes audit log', async () => {
@@ -432,14 +394,14 @@ test('warmup-guard: stepBackDailyWarmup rolls back stored mailbox record and wri
       mailbox,
       started_at: '2026-09-14T00:00:00Z',
       ramp_day: 5,
-      daily_cap: 2625,
+      daily_cap: 43,
       target_cap: 25000,
       sent_today: 100,
       bounces_today: 0,
       complaints_today: 0,
       bounces_yesterday: 0,
       complaints_yesterday: 0,
-      sent_yesterday: 1750,
+      sent_yesterday: 36,
       consecutive_clean_days: 4,
       last_sent_date: '2026-09-19',
     },
@@ -450,11 +412,11 @@ test('warmup-guard: stepBackDailyWarmup rolls back stored mailbox record and wri
   assert.equal(results[0].action, 'warmup_step_back')
   assert.equal(results[0].old_ramp_day, 5)
   assert.equal(results[0].new_ramp_day, 4)
-  assert.equal(results[0].new_cap, 1750)
+  assert.equal(results[0].new_cap, 36)
 
   const stored = _getWarmupStateForTesting(mailbox)
   assert.equal(stored?.ramp_day, 4)
-  assert.equal(stored?.daily_cap, 1750)
+  assert.equal(stored?.daily_cap, 36)
   assert.equal(stored?.sent_today, 0, 'Resets sent_today for the rolled back day')
 
   // Verify audit log

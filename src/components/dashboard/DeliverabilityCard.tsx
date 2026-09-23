@@ -33,10 +33,10 @@ export function DeliverabilityCard({
   bounceRate = 0,
   rampDay = 2,
   totalRampDays = 25,
-  dailyCap = 250,
+  dailyCap = 20,
   sentToday = 0,
-  remainingToday = 250,
-  targetCap = 25000,
+  remainingToday = 20,
+  targetCap = 150,
   bounceRateYesterday = 0,
   complaintRateYesterday = 0,
   sentYesterday = 0,
@@ -44,17 +44,17 @@ export function DeliverabilityCard({
   complaintsYesterday = 0,
   recentRollback,
 }: DeliverabilityCardProps) {
-  // Adaptive warmup progression path (B.1a illustrative trajectory up to 25k target)
+  // Cold-outreach ramp (see WARMUP_* in lib/warmup-guard.ts): +20%/clean day from 20 to 150
   const adaptiveTiers = [
-    { label: 'Day 1', cap: '250', minDay: 1 },
-    { label: 'Day 2', cap: '500', minDay: 2 },
-    { label: 'Day 3', cap: '1k', minDay: 3 },
-    { label: 'Day 4', cap: '2k', minDay: 4 },
-    { label: 'Day 5', cap: '3k', minDay: 5 },
-    { label: 'Day 6', cap: '4.5k', minDay: 6 },
-    { label: 'Day 8', cap: '10k', minDay: 8 },
-    { label: 'Day 10', cap: '17k', minDay: 10 },
-    { label: 'Day 12+', cap: '25k', minDay: 12 },
+    { label: 'Day 1', cap: '20', minDay: 1 },
+    { label: 'Day 2', cap: '25', minDay: 2 },
+    { label: 'Day 3', cap: '30', minDay: 3 },
+    { label: 'Day 4', cap: '36', minDay: 4 },
+    { label: 'Day 5', cap: '43', minDay: 5 },
+    { label: 'Day 6', cap: '52', minDay: 6 },
+    { label: 'Day 8', cap: '74', minDay: 8 },
+    { label: 'Day 10', cap: '107', minDay: 10 },
+    { label: 'Day 12+', cap: '150', minDay: 12 },
   ]
 
   return (

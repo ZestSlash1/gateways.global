@@ -366,7 +366,7 @@ export function ConnectMailboxModal({ open, onOpenChange, onMailboxCreated }: Co
                   <Flame className="w-3.5 h-3.5 text-amber-500" />
                   <span>Adaptive Warmup (B.1a)</span>
                 </div>
-                <div className="text-[10px] text-slate-500">Day 2 • 250 cap → 25k target</div>
+                <div className="text-[10px] text-slate-500">Day 1 • 20 cap → 150 target</div>
               </div>
 
               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">

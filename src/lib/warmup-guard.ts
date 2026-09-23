@@ -1,5 +1,19 @@
 import { supabase } from './supabase'
 
+/**
+ * Cold-outreach ramp. Sized per mailbox: to send more, add mailboxes (and
+ * sending domains), don't raise the ceiling. The previous ramp started at
+ * 250/day, doubled on every clean day and topped out at 25,000/day per
+ * mailbox -- day 4 of it let one mailbox send ~1,150 cold emails, and Gmail
+ * started rejecting gateways.global for "very low reputation of the sending
+ * domain" (550 5.7.1).
+ */
+export const WARMUP_START_CAP = 20
+export const WARMUP_TARGET_CAP = 150
+export const WARMUP_FLOOR_CAP = 10
+const WARMUP_GROWTH = 1.2
+const WARMUP_MIN_STEP = 5
+
 export interface WarmupCapResult {
   cap: number
   rampDay: number
@@ -105,7 +119,7 @@ export function calculateStepBackRamp(input: StepBackRampInput): StepBackRampRes
 
   if (ramp_day <= 1 || new_ramp_day === ramp_day) {
     return {
-      new_cap: Math.max(50, daily_cap),
+      new_cap: Math.max(WARMUP_FLOOR_CAP, Math.min(daily_cap, WARMUP_START_CAP)),
       new_ramp_day: 1,
     }
   }
@@ -115,25 +129,11 @@ export function calculateStepBackRamp(input: StepBackRampInput): StepBackRampRes
 
   for (let i = 0; i < steps; i++) {
     const dayAtStep = ramp_day - i - 1
-    if (dayAtStep === 1) {
-      curr_cap = 250
-    } else if (dayAtStep === 2) {
-      curr_cap = 500
-    } else if (curr_cap <= 1000) {
-      curr_cap = Math.round(curr_cap / 2.0)
-    } else if (curr_cap <= 4000) {
-      curr_cap = Math.round(curr_cap / 1.5)
-    } else if (curr_cap <= 12000) {
-      curr_cap = Math.round(curr_cap / 1.5)
-    } else if (curr_cap <= 20000) {
-      curr_cap = Math.round(curr_cap / 1.3)
-    } else {
-      curr_cap = Math.round(curr_cap / 1.15)
-    }
+    curr_cap = dayAtStep === 1 ? WARMUP_START_CAP : Math.round(curr_cap / WARMUP_GROWTH)
   }
 
   return {
-    new_cap: Math.max(50, curr_cap),
+    new_cap: Math.max(WARMUP_FLOOR_CAP, curr_cap),
     new_ramp_day,
   }
 }
@@ -149,7 +149,7 @@ export function calculateStepBackRamp(input: StepBackRampInput): StepBackRampRes
 export function calculateAdaptiveRamp(state: AdaptiveRampInput): AdaptiveRampResult {
   const {
     daily_cap,
-    target_cap = 25000,
+    target_cap = WARMUP_TARGET_CAP,
     sent_yesterday,
     bounces_yesterday,
     complaints_yesterday,
@@ -172,7 +172,7 @@ export function calculateAdaptiveRamp(state: AdaptiveRampInput): AdaptiveRampRes
     growth_factor = 1.0
   } else if (bounce_rate > 0.02 || complaint_rate > 0.001) {
     // Threshold breach: > 2% bounce or > 0.1% complaint
-    new_cap = Math.max(Math.round(daily_cap * 0.5), 50)
+    new_cap = Math.max(Math.round(daily_cap * 0.5), WARMUP_FLOOR_CAP)
     new_consecutive_clean_days = 0
     is_rollback = true
     rollback_reason =
@@ -182,17 +182,9 @@ export function calculateAdaptiveRamp(state: AdaptiveRampInput): AdaptiveRampRes
     growth_factor = 0.5
   } else {
     new_consecutive_clean_days += 1
-    // Progressive growth brackets
-    if (daily_cap < 2000) {
-      growth_factor = 2.0
-    } else if (daily_cap < 8000) {
-      growth_factor = 1.5
-    } else if (daily_cap < 15000) {
-      growth_factor = 1.3
-    } else {
-      growth_factor = 1.15
-    }
-    new_cap = Math.min(Math.round(daily_cap * growth_factor), target_cap)
+    // Slow, steady growth: +20% per clean day (at least +5), capped at target.
+    growth_factor = WARMUP_GROWTH
+    new_cap = Math.min(Math.max(Math.round(daily_cap * WARMUP_GROWTH), daily_cap + WARMUP_MIN_STEP), target_cap)
   }
 
   const new_ramp_day = ramp_day + 1
@@ -219,7 +211,7 @@ export function _resetWarmupStateForTesting(initialRecords?: MailboxWarmupRecord
   if (initialRecords) {
     for (const r of initialRecords) {
       const defaults: Partial<MailboxWarmupRecord> = {
-        target_cap: 25000,
+        target_cap: WARMUP_TARGET_CAP,
         bounces_today: 0,
         complaints_today: 0,
         bounces_yesterday: 0,
@@ -299,9 +291,9 @@ export async function getTodaysWarmupCap(
             .eq('mailbox', normalizedMailbox)
         }
 
-        const dailyCap = row.daily_cap ?? 250
+        const dailyCap = row.daily_cap ?? WARMUP_START_CAP
         const rampDay = row.ramp_day ?? 1
-        const targetCap = row.target_cap ?? 25000
+        const targetCap = row.target_cap ?? WARMUP_TARGET_CAP
         const consecutiveCleanDays = row.consecutive_clean_days ?? 0
         const bounceRateYesterday = bouncesYesterday / Math.max(sentYesterday, 1)
         const complaintRateYesterday = complaintsYesterday / Math.max(sentYesterday, 1)
@@ -324,8 +316,8 @@ export async function getTodaysWarmupCap(
           mailbox: normalizedMailbox,
           started_at: new Date().toISOString(),
           ramp_day: 1,
-          daily_cap: 250,
-          target_cap: 25000,
+          daily_cap: WARMUP_START_CAP,
+          target_cap: WARMUP_TARGET_CAP,
           sent_today: 0,
           bounces_today: 0,
           complaints_today: 0,
@@ -339,10 +331,10 @@ export async function getTodaysWarmupCap(
 
         await supabase.from('mailbox_warmup').insert([newRecord])
         return {
-          cap: 250,
+          cap: WARMUP_START_CAP,
           rampDay: 1,
           sentToday: 0,
-          targetCap: 25000,
+          targetCap: WARMUP_TARGET_CAP,
           bouncesYesterday: 0,
           complaintsYesterday: 0,
           sentYesterday: 0,
@@ -363,8 +355,8 @@ export async function getTodaysWarmupCap(
       mailbox: normalizedMailbox,
       started_at: new Date().toISOString(),
       ramp_day: 1,
-      daily_cap: 250,
-      target_cap: 25000,
+      daily_cap: WARMUP_START_CAP,
+      target_cap: WARMUP_TARGET_CAP,
       sent_today: 0,
       bounces_today: 0,
       complaints_today: 0,
@@ -498,8 +490,8 @@ export async function recordWarmupSent(
       mailbox: normalizedMailbox,
       started_at: new Date().toISOString(),
       ramp_day: 1,
-      daily_cap: 250,
-      target_cap: 25000,
+      daily_cap: WARMUP_START_CAP,
+      target_cap: WARMUP_TARGET_CAP,
       sent_today: 0,
       bounces_today: 0,
       complaints_today: 0,
@@ -567,8 +559,8 @@ export async function recordBounceOrComplaint(
       mailbox: normalizedMailbox,
       started_at: new Date().toISOString(),
       ramp_day: 1,
-      daily_cap: 250,
-      target_cap: 25000,
+      daily_cap: WARMUP_START_CAP,
+      target_cap: WARMUP_TARGET_CAP,
       sent_today: 0,
       bounces_today: 0,
       complaints_today: 0,
@@ -629,8 +621,8 @@ export async function advanceDailyWarmup(
           }
 
           const rampResult = calculateAdaptiveRamp({
-            daily_cap: row.daily_cap ?? 250,
-            target_cap: row.target_cap ?? 25000,
+            daily_cap: row.daily_cap ?? WARMUP_START_CAP,
+            target_cap: row.target_cap ?? WARMUP_TARGET_CAP,
             sent_yesterday: sentYesterday,
             bounces_yesterday: bouncesYesterday,
             complaints_yesterday: complaintsYesterday,
@@ -809,7 +801,7 @@ export async function stepBackDailyWarmup(
         for (const rawRow of data) {
           const row = rawRow as MailboxWarmupRecord
           const oldRampDay = row.ramp_day ?? 1
-          const oldCap = row.daily_cap ?? 250
+          const oldCap = row.daily_cap ?? WARMUP_START_CAP
 
           const stepBackResult = calculateStepBackRamp({
             daily_cap: oldCap,
@@ -897,7 +889,7 @@ export async function stepBackDailyWarmup(
 
   for (const record of recordsToProcess) {
     const oldRampDay = record.ramp_day ?? 1
-    const oldCap = record.daily_cap ?? 250
+    const oldCap = record.daily_cap ?? WARMUP_START_CAP
 
     const stepBackResult = calculateStepBackRamp({
       daily_cap: oldCap,
