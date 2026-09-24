@@ -7,6 +7,7 @@ import type {
 } from '@/lib/contracts'
 import { supabase, updateCampaignStatus } from '@/lib/supabase'
 import { requireRole } from '@/lib/server/auth'
+import { notifyMobileOperatorsBounceGuard } from '@/app/api/mobile/notifications'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -186,6 +187,20 @@ async function runBounceGuard(
             : 'complaint_rate_exceeded'
         actionTaken = 'paused'
         campaignsPaused++
+        // Amendment 4: Bounce-guard notification is try/catch and fire-and-forget
+        // (failure never blocks pause or fails cron).
+        try {
+          notifyMobileOperatorsBounceGuard({
+            campaignId: c.id,
+            campaignName: c.name,
+            bounceRate: bounceRatePercent,
+            reason: trippedReason,
+          }).catch((err) => {
+            console.error('[BounceGuard Notification] Background dispatch failed:', err)
+          })
+        } catch (err) {
+          console.error('[BounceGuard Notification] Dispatch error:', err)
+        }
       }
 
       evaluations.push({
@@ -258,6 +273,20 @@ async function runBounceGuard(
         if (pauseResult.ok) {
           actionTaken = 'paused'
           campaignsPaused++
+          // Amendment 4: Bounce-guard notification is try/catch and fire-and-forget
+          // (failure never blocks pause or fails cron).
+          try {
+            notifyMobileOperatorsBounceGuard({
+              campaignId: campaign.id,
+              campaignName: campaign.name,
+              bounceRate: bounceRatePercent,
+              reason: trippedReason,
+            }).catch((err) => {
+              console.error('[BounceGuard Notification] Background dispatch failed:', err)
+            })
+          } catch (err) {
+            console.error('[BounceGuard Notification] Dispatch error:', err)
+          }
         } else {
           console.error(
             `[BounceGuard] Circuit breaker tripped but failed to pause campaign ${campaign.id}`
