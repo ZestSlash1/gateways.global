@@ -12,7 +12,7 @@ import {
   type ListmonkCreateCampaignInput,
 } from '@/lib/listmonk'
 import { isSmtpConfigured } from '@/lib/server/mailer'
-import { dispatchBlastDirect } from '@/lib/server/blast-worker'
+import { dispatchBlastDirect, redistributeMailboxPool } from '@/lib/server/blast-worker'
 import { supabase, updateCampaignStatus, updateCampaignRecord, deleteCampaignRecord, fetchLeads } from '@/lib/supabase'
 import { checkWarmupAllowed } from '@/lib/warmup-guard'
 
@@ -99,6 +99,19 @@ export async function POST(req: NextRequest) {
       }
       const res = await updateCampaignRecord(id, updates)
       if (!res.ok) return failed('Saving the campaign failed', res.error)
+
+      if (
+        updates.throttling &&
+        Array.isArray((updates.throttling as any).selectedMailboxes) &&
+        (updates.throttling as any).selectedMailboxes.length > 0
+      ) {
+        try {
+          await redistributeMailboxPool(id, (updates.throttling as any).selectedMailboxes)
+        } catch (queueErr) {
+          console.warn('[campaigns/blast] Non-fatal: failed to redistribute queue on modify:', queueErr)
+        }
+      }
+
       return NextResponse.json({ ok: true, campaignId: id, status: 'modified' })
     }
 

@@ -13,17 +13,24 @@ const PASSING_NEW_LAYERS = {
 
 test('blacklist-check: checks IP lists per sending IP plus domain lists for a domain', async () => {
   clearBlacklistCache()
-  const res = await checkBlacklists('gateways.global')
-  assert.equal(typeof res.listed, 'boolean')
-  assert.equal(typeof res.incomplete, 'boolean')
-  assert.equal(res.listed, false)
-  for (const provider of [...MAJOR_RBL_PROVIDERS, ...DOMAIN_RBL_PROVIDERS]) {
-    assert.ok(res.listings.some((l) => l.list === provider.name), `missing ${provider.name}`)
+  const prev = process.env.SENDING_IPS
+  process.env.SENDING_IPS = '198.51.100.1'
+  try {
+    const res = await checkBlacklists('gateways.global')
+    assert.equal(typeof res.listed, 'boolean')
+    assert.equal(typeof res.incomplete, 'boolean')
+    assert.equal(res.listed, false)
+    for (const provider of [...MAJOR_RBL_PROVIDERS, ...DOMAIN_RBL_PROVIDERS]) {
+      assert.ok(res.listings.some((l) => l.list === provider.name), `missing ${provider.name}`)
+    }
+    // Domain lists are queried with the domain; IP lists never with the domain.
+    assert.ok(res.listings.filter((l) => l.list === 'Spamhaus DBL').every((l) => l.target === 'gateways.global'))
+    assert.ok(res.listings.filter((l) => l.list === 'Spamhaus ZEN').every((l) => l.target !== 'gateways.global'))
+    assert.ok(!res.listings.some((l) => l.list === 'MXToolbox RBL'))
+  } finally {
+    if (prev === undefined) delete process.env.SENDING_IPS
+    else process.env.SENDING_IPS = prev
   }
-  // Domain lists are queried with the domain; IP lists never with the domain.
-  assert.ok(res.listings.filter((l) => l.list === 'Spamhaus DBL').every((l) => l.target === 'gateways.global'))
-  assert.ok(res.listings.filter((l) => l.list === 'Spamhaus ZEN').every((l) => l.target !== 'gateways.global'))
-  assert.ok(!res.listings.some((l) => l.list === 'MXToolbox RBL'))
 })
 
 test('blacklist-check: a failed lookup is reported as error, never clean', async () => {
