@@ -510,6 +510,47 @@ SECURITY (standing advisory): anon key can read `mailboxes.smtp_password`, leads
 - **Production Build**: `npm run build` succeeded cleanly generating all 30 routes.
 - **Git State**: Auth/middleware changes from the separate session remain uncommitted and untouched.
 
+---
+
+## 2026-09-24 Session 6 (Antigravity): External Seed Inboxes, Campaign Mailbox Pool Management & Rebalancing
+
+### 1. External Seed Inboxes UI & API (`/api/seeds` + Settings)
+- **API (`src/app/api/seeds/route.ts`)**:
+  - Full CRUD endpoint (`GET`, `POST`, `PATCH`, `DELETE`) for managing external seed inboxes (`seed_accounts` table).
+  - Automatically identifies ESP provider (`gmail`, `outlook`, `yahoo`, `icloud`, `custom`) and auto-configures standard IMAP host and port (e.g. `imap.gmail.com:993`, `outlook.office365.com:993`).
+  - Supports toggling `is_active` status and updating credentials.
+- **UI (`src/components/settings/SeedInboxesTab.tsx`)**:
+  - Embedded as a dedicated tab in Conduit Settings.
+  - Allows adding seed mailboxes with credentials (app passwords), filtering active/inactive seeds, and viewing placement history.
+- **Placement Scanner Integration (`src/lib/server/placement-scanner.ts`)**:
+  - Scanner now checks seed inboxes using real credentials from `seed_accounts` to measure real inbox vs spam folder delivery.
+- **Unit Tests**: Added `src/app/api/seeds/route.test.ts` (2 tests, all passing).
+
+### 2. Campaign Mailbox Pool Management & Live Queue Rebalancing
+- **User Request**: "add modify or remove mailboxes in this tab and make sure its working." (Modify Campaign modal).
+- **UI (`src/components/campaigns/CampaignsTableView.tsx`)**:
+  - Embedded "Sending Mailbox Pool" section in the Modify Campaign modal.
+  - Lists all workspace mailboxes with selection checkboxes, email, provider, warmup stage, status pill (paused vs active), and daily limits.
+  - Quick action buttons: "Select All Active", "Clear", and "+ Add Mailbox".
+  - Live combined warmup capacity calculation (`Combined capacity: X emails/day today`).
+  - Validation blocking save if 0 mailboxes are selected.
+  - Integrated `ConnectMailboxModal` directly into the modal for seamless provisioning of new mailboxes without losing context.
+- **Backend Queue Rebalancing (`src/app/api/campaigns/blast/route.ts`)**:
+  - On `action === 'modify'`, when `selectedMailboxes` changes, it updates `campaigns.throttling` in Supabase and automatically calls `redistributeMailboxPool(id, selectedMailboxes)`.
+  - Reassigns all pending `blast_queue` rows across the updated mailbox pool round-robin without modifying previously sent or in-flight records.
+- **Unit Tests**:
+  - Added `src/components/campaigns/campaign-modify-mailboxes.test.ts` (2 tests, all passing).
+  - Fixed `src/components/dashboard/send-readiness.test.ts` mock for resilient offline/local DNS test execution.
+
+### 3. Verification & Live Deployment
+- **Unit Tests**: 194/194 non-auth tests passing (`npx tsx --test`).
+- **TypeScript**: `npx tsc --noEmit` clean (0 errors).
+- **Production Build**: `npm run build` succeeded cleanly generating all 31 routes.
+- **Live Deployment**:
+  - Packaged tarball and deployed via `deploy-accuracy/deploy.sh` to Hetzner host `gateways-global-mail` (`/opt/conduit-dashboard`).
+  - Remote build succeeded, verified backup created at `/opt/conduit-dashboard/backup-src-20260924114745.tar.gz`, and systemd service `conduit-dashboard.service` restarted cleanly.
+
+
 
 
 
