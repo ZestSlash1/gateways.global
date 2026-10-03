@@ -89,22 +89,29 @@ export function getSafeSupabaseConfig(): SupabaseServerConfig | null {
 
 let _supabaseAdminInstance: SupabaseClient | null = null
 
+/** Test seam: set or clear the Supabase admin client instance for unit tests. */
+export function setSupabaseAdminClientForTests(client: SupabaseClient | null): void {
+  _supabaseAdminInstance = client
+}
+
 /**
  * Returns a singleton Supabase administrative client using the service role key.
  * Returns null if Supabase secrets are not configured.
  */
 export function getSupabaseAdminClient(): SupabaseClient | null {
+  if (_supabaseAdminInstance) {
+    return _supabaseAdminInstance
+  }
+
   const config = getSafeSupabaseConfig()
   if (!config) return null
 
-  if (!_supabaseAdminInstance) {
-    _supabaseAdminInstance = createClient(config.url, config.serviceRoleKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    })
-  }
+  _supabaseAdminInstance = createClient(config.url, config.serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  })
   return _supabaseAdminInstance
 }
 
@@ -181,6 +188,87 @@ export function clearAuthCookies(res: NextResponse): void {
 // ============================================================================
 
 /**
+ * Extracts session token strictly from cookies first (NextRequest cookies or Cookie header).
+ * Enforces Amendment Point 4: Webapp cookie authentication runs first.
+ */
+export function extractCookieTokenFromRequest(req: Request | NextRequest): string | null {
+  // 1. NextRequest cookies object if available
+  if ('cookies' in req && typeof (req as NextRequest).cookies?.get === 'function') {
+    const nextCookie = (req as NextRequest).cookies.get(AUTH_COOKIE_NAME)?.value
+    if (nextCookie) return nextCookie
+
+    const allCookies = (req as NextRequest).cookies.getAll?.()
+    if (Array.isArray(allCookies)) {
+      for (const cookie of allCookies) {
+        if (cookie.name === 'supabase-auth-token' && cookie.value) {
+          return cookie.value
+        }
+        if (cookie.name.startsWith('sb-') && cookie.name.includes('-auth-token') && cookie.value) {
+          try {
+            const parsed = JSON.parse(cookie.value)
+            if (Array.isArray(parsed) && parsed[0]) return parsed[0]
+            if (parsed.access_token) return parsed.access_token
+          } catch {
+            return cookie.value
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Parse raw Cookie header
+  const rawCookieHeader = req.headers.get('cookie')
+  if (rawCookieHeader) {
+    const cookies: Record<string, string> = {}
+    const items = rawCookieHeader.split(';')
+    for (const item of items) {
+      const idx = item.indexOf('=')
+      if (idx > 0) {
+        const key = item.slice(0, idx).trim()
+        const val = item.slice(idx + 1).trim()
+        try {
+          cookies[key] = decodeURIComponent(val)
+        } catch {
+          cookies[key] = val
+        }
+      }
+    }
+
+    if (cookies[AUTH_COOKIE_NAME]) {
+      return cookies[AUTH_COOKIE_NAME]
+    }
+    if (cookies['supabase-auth-token']) {
+      return cookies['supabase-auth-token']
+    }
+    for (const [name, val] of Object.entries(cookies)) {
+      if (name.startsWith('sb-') && name.includes('-auth-token') && val) {
+        try {
+          const jsonVal = JSON.parse(val)
+          if (Array.isArray(jsonVal) && jsonVal[0]) return jsonVal[0]
+          if (jsonVal.access_token) return jsonVal.access_token
+        } catch {
+          return val
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Extracts Bearer token from Authorization header strictly as mobile fallback when no cookie exists.
+ */
+export function extractBearerTokenFromRequest(req: Request | NextRequest): string | null {
+  const authHeader = req.headers.get('authorization')
+  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim()
+    if (token) return token
+  }
+  return null
+}
+
+/**
  * Retrieves the current authenticated SessionUser from the request.
  * Returns null if not authenticated.
  *
@@ -201,8 +289,31 @@ export async function getSessionUser(req: Request | NextRequest): Promise<Sessio
     }
   }
 
-  // 2. Extract access token
-  const token = extractTokenFromRequest(req)
+  // 2. Allow cron secret or admin script authentication
+  const cronSecret = process.env.CRON_SECRET || process.env.CRON_API_KEY
+  const requestCronSecret = req.headers.get('x-cron-secret')
+  if (cronSecret && requestCronSecret && requestCronSecret === cronSecret) {
+    return {
+      id: 'cron-system',
+      email: 'cron@gateways.global',
+      role: 'admin',
+      metadata: { source: 'cron-secret' },
+    }
+  }
+
+  // 3. Cookie auth runs FIRST exactly as today.
+  // Bearer-token auth is strictly a fallback when no cookie session exists.
+  const cookieToken = extractCookieTokenFromRequest(req)
+  const token = cookieToken || extractBearerTokenFromRequest(req)
+
+  if (cronSecret && token && token === cronSecret) {
+    return {
+      id: 'cron-system',
+      email: 'cron@gateways.global',
+      role: 'admin',
+      metadata: { source: 'cron-secret' },
+    }
+  }
 
   // 3. Verify token with Supabase client if configured
   const supabase = getSupabaseAdminClient()
@@ -210,9 +321,10 @@ export async function getSessionUser(req: Request | NextRequest): Promise<Sessio
     try {
       const { data, error } = await supabase.auth.getUser(token)
       if (!error && data?.user) {
+        // Role MUST strictly come from app_metadata (service-managed) or service role,
+        // and NEVER from user_metadata (which is user-editable).
         const rawRole =
           data.user.app_metadata?.role ||
-          data.user.user_metadata?.role ||
           (data.user.role === 'admin' ? 'admin' : undefined)
 
         const role = parseRole(rawRole)

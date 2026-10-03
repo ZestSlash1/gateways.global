@@ -172,7 +172,7 @@ export interface BounceGuardEvaluation {
   complaintRatePercent: number
   tripped: boolean
   trippedReason?: 'bounce_rate_exceeded' | 'complaint_rate_exceeded' | 'both'
-  actionTaken: 'paused' | 'none'
+  actionTaken: 'paused' | 'pause_failed' | 'none'
 }
 
 export interface BounceGuardResult {

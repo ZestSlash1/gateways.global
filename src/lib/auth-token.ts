@@ -132,9 +132,18 @@ export function extractRoleFromRequest(req: Request | NextRequest): Role {
     }
   }
 
-  // 2. Extract JWT token
+  // 2. Extract JWT token or check cron secret
+  const cronSecret = process.env.CRON_SECRET || process.env.CRON_API_KEY
+  const requestCronSecret = req.headers.get('x-cron-secret')
+  if (cronSecret && requestCronSecret && requestCronSecret === cronSecret) {
+    return 'admin'
+  }
+
   const token = extractTokenFromRequest(req)
   if (token) {
+    if (cronSecret && token === cronSecret) {
+      return 'admin'
+    }
     const payload = decodeJwtPayload(token)
     if (payload) {
       const rawRole =
