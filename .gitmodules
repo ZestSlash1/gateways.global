@@ -1,0 +1,3 @@
+[submodule "services/opendots"]
+	path = services/opendots
+	url = https://github.com/CopilotKit/OpenDots.git

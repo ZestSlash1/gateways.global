@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // OpenDots (submodule, overlay, build tree) has its own lint/typecheck.
+    "services/**",
   ]),
 ]);
 

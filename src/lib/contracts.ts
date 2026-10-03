@@ -192,6 +192,8 @@ export type RateLimitKey =
   | 'dns_verify'
   | 'unsubscribe'
   | 'test_email'
+  | 'agent_turn'
+  | 'agent_proposal'
 
 export interface RateLimitConfig {
   limit: number
@@ -224,5 +226,15 @@ export const RATE_LIMIT_CONFIGS: Record<RateLimitKey, RateLimitConfig> = {
     limit: 10,
     windowSeconds: 60,
     description: 'Manual test-email send (10/min)',
+  },
+  agent_turn: {
+    limit: 6,
+    windowSeconds: 60,
+    description: 'OpenDots prompts sent through Conduit (6/min)',
+  },
+  agent_proposal: {
+    limit: 20,
+    windowSeconds: 3600,
+    description: 'Agent action proposals per Dot (20/hour)',
   },
 }

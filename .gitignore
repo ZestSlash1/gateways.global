@@ -40,3 +40,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# OpenDots generated build tree (scripts/opendots/prepare.sh)
+/services/.opendots-build/

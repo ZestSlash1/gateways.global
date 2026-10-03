@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Assemble a patched OpenDots build tree for the Conduit integration.
+#
+#   services/opendots           upstream submodule (pinned, never edited)
+#   services/opendots-overlay   our added files, tests, patch, compose overlay
+#   services/.opendots-build    generated tree (gitignored) that Docker builds
+#   ops/opendots/.env           local secrets (gitignored), created on first run
+#
+# Usage:
+#   scripts/opendots/prepare.sh              tree + local .env (dev / same-host)
+#   scripts/opendots/prepare.sh --tree-only  tree only (deploy.sh ships it)
+#
+# Re-run after bumping the submodule or editing the overlay.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+UPSTREAM="$ROOT/services/opendots"
+OVERLAY="$ROOT/services/opendots-overlay"
+BUILD="$ROOT/services/.opendots-build"
+ENV_DIR="$ROOT/ops/opendots"
+ENV_FILE="$ENV_DIR/.env"
+TREE_ONLY=0
+[ "${1:-}" = "--tree-only" ] && TREE_ONLY=1
+
+if [ ! -f "$UPSTREAM/package.json" ]; then
+  echo "OpenDots submodule missing. Run: git submodule update --init services/opendots" >&2
+  exit 1
+fi
+
+rm -rf "$BUILD"
+mkdir -p "$BUILD"
+# Copy the tracked upstream tree only (no node_modules, data, or .git).
+git -C "$UPSTREAM" ls-files -z | (cd "$UPSTREAM" && xargs -0 cp --parents -t "$BUILD")
+cp -r "$OVERLAY/src/." "$BUILD/src/"
+cp -r "$OVERLAY/tests/." "$BUILD/tests/"
+cp "$OVERLAY/compose.conduit.yml" "$OVERLAY/env.example" "$BUILD/"
+mv "$BUILD/env.example" "$BUILD/conduit.env.example"
+
+# The build tree sits inside this repo (gitignored). Without a ceiling, git
+# apply discovers the parent repo and silently skips the ignored paths.
+for patch in "$OVERLAY"/patches/*.patch; do
+  (cd "$BUILD" && GIT_CEILING_DIRECTORIES="$(dirname "$BUILD")" git apply --verbose "$patch")
+done
+if ! grep -q "conduitRoutes" "$BUILD/src/server/app.ts" \
+  || ! grep -q "conduitTools" "$BUILD/src/server/dot-agent.ts"; then
+  echo "Conduit patch did not apply to $BUILD; refusing to continue." >&2
+  exit 1
+fi
+echo "Build tree ready: $BUILD (OpenDots $(git -C "$UPSTREAM" rev-parse --short HEAD) + Conduit overlay)"
+[ "$TREE_ONLY" = 1 ] && exit 0
+
+if [ ! -f "$ENV_FILE" ]; then
+  mkdir -p "$ENV_DIR"
+  "$ROOT/scripts/opendots/init-env.sh" "$OVERLAY/env.example" "$ENV_FILE"
+  echo "Created $ENV_FILE with fresh random tokens."
+fi
+cp "$ENV_FILE" "$BUILD/.env"
+chmod 600 "$BUILD/.env"
+
+for required in INTELLIGENCE_API_KEY OPENAI_API_KEY; do
+  if ! grep -Eq "^${required}=.+" "$ENV_FILE"; then
+    echo "warning: $required is empty in $ENV_FILE; Dots will stay in setup state." >&2
+  fi
+done

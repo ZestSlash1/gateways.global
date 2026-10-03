@@ -1,0 +1,12 @@
+# Conduit overlay. Use after the upstream files, in this order:
+#   docker compose -f compose.yml -f compose.computers.yml \
+#     -f compose.computers-app.yml -f compose.conduit.yml ...
+services:
+  app:
+    ports: !override
+      - '127.0.0.1:${OPENDOTS_PORT:-4310}:4310'
+    environment:
+      CONDUIT_URL: ${CONDUIT_URL:?Set CONDUIT_URL in .env}
+      CONDUIT_AGENT_BRIDGE_TOKEN: ${CONDUIT_AGENT_BRIDGE_TOKEN:?Set CONDUIT_AGENT_BRIDGE_TOKEN in .env}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
