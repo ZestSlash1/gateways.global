@@ -75,7 +75,7 @@ The first run builds the patched tree, ships it to `/opt/opendots`, creates
 run it again:
 
 ```bash
-ssh gateways-global-mail nano /opt/opendots/.env
+ssh -t gateways-global-mail nano /opt/opendots/.env
 #   INTELLIGENCE_API_KEY=...   (CopilotKit Intelligence project key)
 #   OPENAI_API_KEY=...         (your Anthropic API key; base URL and model are preset)
 bash scripts/opendots/deploy.sh

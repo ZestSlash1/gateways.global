@@ -26,7 +26,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$ROOT"
 
-git fetch -q origin main
+# Refresh main for the base comparison; the clone already has it if GitHub is unreachable.
+git fetch -q origin main 2>/dev/null || echo "warning: could not reach GitHub; using the local copy of origin/main."
 BASE="${BASE:-$(git merge-base HEAD origin/main)}"
 
 # Conduit files this change ships. MODIFIED must match the server's current copy
@@ -115,7 +116,7 @@ if ! ssh "$SERVER" "grep -Eq '^INTELLIGENCE_API_KEY=.+' $OD_DIR/.env && grep -Eq
   cat <<EOF
 
 Stopped before starting anything: $OD_DIR/.env needs your keys.
-  ssh $SERVER nano $OD_DIR/.env
+  ssh -t $SERVER nano $OD_DIR/.env
     INTELLIGENCE_API_KEY=<CopilotKit Intelligence project key>
     OPENAI_API_KEY=<your Anthropic API key>
 Then re-run: bash scripts/opendots/deploy.sh
