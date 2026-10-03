@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Deploy the OpenDots integration to the Conduit server.
 #
-# Run from the repo root (Git Bash on Windows is fine) on a machine that can
-# `ssh gateways-global-mail`, with this branch checked out and the submodule
-# initialised:
+# Run from a clone of this repo (Git Bash on Windows is fine) on a machine that
+# can `ssh gateways-global-mail`. A fresh clone avoids mixing in other work:
 #
-#   git submodule update --init services/opendots
+#   git clone -b feat/opendots-conduit-bridge --recurse-submodules \
+#     https://github.com/ZestSlash1/gateways.global.git ~/gateways-deploy
+#   cd ~/gateways-deploy
 #   bash scripts/opendots/deploy.sh                    # OpenDots app + bridge
 #   WITH_COMPUTERS=1 bash scripts/opendots/deploy.sh   # also Dot computers
 #
@@ -105,10 +106,9 @@ if [ -f "$OD_DIR/package.json" ]; then
 fi
 tar -C "$OD_DIR" -xzf "/tmp/opendots-$STAMP.tgz"
 rm -f "/tmp/opendots-$STAMP.tgz"
-if [ ! -f "$OD_DIR/.env" ]; then
-  bash "$OD_DIR/init-env.sh" "$OD_DIR/conduit.env.example" "$OD_DIR/.env"
-  echo "NEEDS_KEYS"
-fi
+# Creates .env on the first run; on later runs only fills keys or tokens that
+# are missing (e.g. a hand-made file), never changing values already set.
+bash "$OD_DIR/init-env.sh" "$OD_DIR/conduit.env.example" "$OD_DIR/.env"
 REMOTE
 
 if ! ssh "$SERVER" "grep -Eq '^INTELLIGENCE_API_KEY=.+' $OD_DIR/.env && grep -Eq '^OPENAI_API_KEY=.+' $OD_DIR/.env"; then
@@ -156,7 +156,8 @@ ssh "$SERVER" "cd $SUPABASE_DIR && docker compose exec -T db psql -U postgres -v
 echo "  agent_action_proposals is in place."
 
 say "5/6 Deploy Conduit changes"
-git archive --format=tar HEAD -- "${MODIFIED[@]}" "${ADDED[@]}" | gzip > "$WORK/conduit.tgz"
+# autocrlf off: ship the committed LF content, not a Windows checkout's CRLF.
+git -c core.autocrlf=false archive --format=tar HEAD -- "${MODIFIED[@]}" "${ADDED[@]}" | gzip > "$WORK/conduit.tgz"
 scp -q "$WORK/conduit.tgz" "$SERVER:/tmp/conduit-agents-$STAMP.tgz"
 ssh "$SERVER" "bash -s -- $(printf '%q ' "$APP_DIR" "$OD_DIR" "$STAMP" "${MODIFIED[@]}" "${ADDED[@]}")" <<'REMOTE'
 set -euo pipefail

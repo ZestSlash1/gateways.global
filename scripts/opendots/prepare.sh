@@ -36,11 +36,21 @@ cp -r "$OVERLAY/tests/." "$BUILD/tests/"
 cp "$OVERLAY/compose.conduit.yml" "$OVERLAY/env.example" "$BUILD/"
 mv "$BUILD/env.example" "$BUILD/conduit.env.example"
 
-# The build tree sits inside this repo (gitignored). Without a ceiling, git
-# apply discovers the parent repo and silently skips the ignored paths.
+# A Windows checkout (core.autocrlf=true) adds CRs; the committed files have
+# none, and the tree is built and run on Linux.
+{ grep -rIlZ $'\r' "$BUILD" || true; } | xargs -0 -r sed -i 's/\r$//'
+
+# Apply the patch in a throwaway repo: the build dir is ignored by this repo,
+# and a plain `git apply` would find this repo and silently skip those paths.
+git -C "$BUILD" init -q
 for patch in "$OVERLAY"/patches/*.patch; do
-  (cd "$BUILD" && GIT_CEILING_DIRECTORIES="$(dirname "$BUILD")" git apply --verbose "$patch")
+  tr -d '\r' < "$patch" | git -C "$BUILD" -c core.autocrlf=false apply --verbose
 done
+rm -rf "$BUILD/.git"
+if grep -rIlq $'\r' "$BUILD"; then
+  echo "CRLF line endings remain in $BUILD; refusing to ship them to Linux." >&2
+  exit 1
+fi
 if ! grep -q "conduitRoutes" "$BUILD/src/server/app.ts" \
   || ! grep -q "conduitTools" "$BUILD/src/server/dot-agent.ts"; then
   echo "Conduit patch did not apply to $BUILD; refusing to continue." >&2
@@ -49,11 +59,9 @@ fi
 echo "Build tree ready: $BUILD (OpenDots $(git -C "$UPSTREAM" rev-parse --short HEAD) + Conduit overlay)"
 [ "$TREE_ONLY" = 1 ] && exit 0
 
-if [ ! -f "$ENV_FILE" ]; then
-  mkdir -p "$ENV_DIR"
-  "$ROOT/scripts/opendots/init-env.sh" "$OVERLAY/env.example" "$ENV_FILE"
-  echo "Created $ENV_FILE with fresh random tokens."
-fi
+[ -f "$ENV_FILE" ] || echo "Creating $ENV_FILE with fresh random tokens."
+mkdir -p "$ENV_DIR"
+bash "$ROOT/scripts/opendots/init-env.sh" "$OVERLAY/env.example" "$ENV_FILE"
 cp "$ENV_FILE" "$BUILD/.env"
 chmod 600 "$BUILD/.env"
 
