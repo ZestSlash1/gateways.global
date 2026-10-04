@@ -29,6 +29,7 @@ export interface ModelChoice {
 export interface ModelSetup {
   primary?: ModelChoice;
   fallback?: ModelChoice;
+  fallbacks: ModelChoice[];
   /** Every fully configured source, for the model catalog. */
   sources: ModelSource[];
   /** Env vars setup still needs; empty when the primary model is usable. */
@@ -105,14 +106,20 @@ export function loadModelSetup(env: Env = process.env): ModelSetup {
       : (missing.push('OPENDOTS_MODEL'), undefined);
 
   // A broken fallback must not block the primary, so it only warns.
-  let fallback: ModelChoice | undefined;
+  const fallbacks: ModelChoice[] = [];
   const fallbackValue = env.OPENDOTS_FALLBACK_MODEL?.trim();
   if (fallbackValue) {
-    const problems: string[] = [];
-    fallback = choose('OPENDOTS_FALLBACK_MODEL', fallbackValue, env, problems);
-    if (problems.length)
-      warnings.push(`fallback model is off; set ${problems.join(', ')}.`);
+    const tokens = fallbackValue.split(',').map((item) => item.trim()).filter(Boolean);
+    for (const token of tokens) {
+      const problems: string[] = [];
+      const choice = choose('OPENDOTS_FALLBACK_MODEL', token, env, problems);
+      if (problems.length)
+        warnings.push(`fallback model "${token}" is off; set ${problems.join(', ')}.`);
+      else if (choice)
+        fallbacks.push(choice);
+    }
   }
+  const fallback = fallbacks[0];
 
   const requested = Number(env.OPENDOTS_RUN_TIMEOUT_MS);
   const runTimeoutMs =
@@ -124,7 +131,7 @@ export function loadModelSetup(env: Env = process.env): ModelSetup {
     (source): source is ModelSource =>
       !!source && (source.name !== 'openai' || !!env.OPENAI_API_KEY?.trim()),
   );
-  return { primary, fallback, sources, missing, warnings, runTimeoutMs };
+  return { primary, fallback, fallbacks, sources, missing, warnings, runTimeoutMs };
 }
 
 /** A model ref on one of the configured sources, or undefined. */
@@ -168,12 +175,17 @@ export interface ModelFetchOptions {
  */
 export function createModelFetch(
   primary: ModelChoice,
-  fallback?: ModelChoice,
+  fallbackOrFallbacks?: ModelChoice | ModelChoice[],
   options: ModelFetchOptions = {},
 ): typeof fetch {
   const base = options.fetch ?? fetch;
   const log = options.log ?? ((message: string) => console.warn(message));
   const headersTimeoutMs = options.headersTimeoutMs ?? 30_000;
+  const fallbacks = Array.isArray(fallbackOrFallbacks)
+    ? fallbackOrFallbacks
+    : fallbackOrFallbacks
+      ? [fallbackOrFallbacks]
+      : [];
 
   const send = async (
     choice: ModelChoice,
@@ -207,25 +219,28 @@ export function createModelFetch(
     }
   };
 
+  const getReplayBody = (modelId: string, init?: RequestInit): string | undefined => {
+    if (typeof init?.body !== 'string') return undefined;
+    try {
+      const json = JSON.parse(init.body) as Record<string, unknown>;
+      if (typeof json.model === 'string')
+        return JSON.stringify({ ...json, model: modelId });
+    } catch {
+      // Not JSON
+    }
+    return undefined;
+  };
+
   return async (input, init) => {
     const url =
       typeof input === 'string' || input instanceof URL ? String(input) : null;
-    // Only a JSON request to the primary's base URL can be replayed elsewhere.
-    let replay: string | undefined;
-    if (
-      fallback &&
-      url?.startsWith(primary.source.baseUrl) &&
-      typeof init?.body === 'string'
-    ) {
-      try {
-        const json = JSON.parse(init.body) as Record<string, unknown>;
-        if (typeof json.model === 'string')
-          replay = JSON.stringify({ ...json, model: fallback.model });
-      } catch {
-        // Not JSON: send it to the primary only.
-      }
-    }
-    if (!url || !fallback || replay === undefined)
+    const isReplayable =
+      fallbacks.length > 0 &&
+      !!url &&
+      url.startsWith(primary.source.baseUrl) &&
+      typeof init?.body === 'string';
+
+    if (!url || !isReplayable)
       return url ? send(primary, url, init, init?.body) : base(input, init);
 
     let status: number | undefined;
@@ -237,11 +252,32 @@ export function createModelFetch(
     } catch (error) {
       if (init?.signal?.aborted || !shouldFallBack(undefined)) throw error;
     }
-    log(
-      `OpenDots model: ${primary.ref} ${status ? `returned HTTP ${status}` : 'did not answer'}; retrying on ${fallback.ref}.`,
-    );
-    const target = fallback.source.baseUrl + url.slice(primary.source.baseUrl.length);
-    return send(fallback, target, init, replay);
+
+    for (let i = 0; i < fallbacks.length; i++) {
+      const fb = fallbacks[i];
+      const isLast = i === fallbacks.length - 1;
+      log(
+        `OpenDots model: ${primary.ref} ${status ? `returned HTTP ${status}` : 'did not answer'}; retrying on ${fb.ref}.`,
+      );
+      const replay = getReplayBody(fb.model, init);
+      const target = fb.source.baseUrl + url.slice(primary.source.baseUrl.length);
+
+      if (isLast) {
+        return send(fb, target, init, replay);
+      }
+
+      try {
+        const fbResponse = await send(fb, target, init, replay, headersTimeoutMs);
+        if (fbResponse.ok || !shouldFallBack(fbResponse.status)) return fbResponse;
+        status = fbResponse.status;
+        await fbResponse.body?.cancel().catch(() => {});
+      } catch (error) {
+        if (init?.signal?.aborted || !shouldFallBack(undefined)) throw error;
+        status = undefined;
+      }
+    }
+
+    return send(primary, url, init, init?.body);
   };
 }
 
@@ -250,6 +286,7 @@ export interface CatalogModel {
   source: SourceName;
   id: string;
   contextLength?: number;
+  isPaid?: boolean;
 }
 export interface CatalogSource {
   name: SourceName;
@@ -263,6 +300,7 @@ interface ListedModel {
   type?: unknown;
   capabilities?: unknown;
   context_length?: unknown;
+  pricing?: { input?: unknown; output?: unknown };
 }
 
 /**
@@ -301,6 +339,15 @@ export async function modelCatalog(
           if (typeof item.id !== 'string' || seen.has(item.id) || !usableForDots(item))
             continue;
           seen.add(item.id);
+          const pricing = item.pricing;
+          const hasPositivePricing =
+            pricing != null &&
+            (Number(pricing.input) > 0 || Number(pricing.output) > 0);
+          const isPaid =
+            source.name === 'omniroute'
+              ? !item.id.includes('free') || Boolean(hasPositivePricing)
+              : source.name === 'openai';
+
           models.push({
             ref: `${source.name}${SEP}${item.id}`,
             source: source.name,
@@ -308,6 +355,7 @@ export async function modelCatalog(
             ...(typeof item.context_length === 'number'
               ? { contextLength: item.context_length }
               : {}),
+            isPaid,
           });
         }
         return { source, models };

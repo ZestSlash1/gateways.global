@@ -83,6 +83,19 @@ describe('model setup', () => {
     expect(setup.fallback).toBeUndefined();
     expect(setup.warnings.join(' ')).toMatch(/BONSAI_BASE_URL/);
   });
+  it('parses a fallback chain with multiple models in priority order', () => {
+    const setup = loadModelSetup({
+      ...env,
+      OPENAI_API_KEY: 'openai-key',
+      OPENDOTS_FALLBACK_MODEL: 'bonsai::bonsai-2-27b,openai::gpt-4o-mini',
+    });
+    expect(setup.missing).toEqual([]);
+    expect(setup.fallback?.ref).toBe('bonsai::bonsai-2-27b');
+    expect(setup.fallbacks?.map((f) => f.ref)).toEqual([
+      'bonsai::bonsai-2-27b',
+      'openai::gpt-4o-mini',
+    ]);
+  });
   it('defaults the run timeout to 90 s and keeps it under the Conduit turn limit', () => {
     expect(loadModelSetup(env).runTimeoutMs).toBe(90_000);
     expect(loadModelSetup({ ...env, OPENDOTS_RUN_TIMEOUT_MS: '240000' }).runTimeoutMs).toBe(240_000);
@@ -218,6 +231,31 @@ describe('model fetch', () => {
     expect(response.status).toBe(429);
     expect(base).toHaveBeenCalledTimes(1);
   });
+
+  it('replays across a chain of multiple fallbacks until one succeeds', async () => {
+    const cloudFallback: ModelChoice = {
+      ref: 'openai::gpt-4o-mini',
+      source: { name: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'cloud-key' },
+      model: 'gpt-4o-mini',
+    };
+    const base = vi
+      .fn()
+      .mockResolvedValueOnce(json({ error: 'home offline' }, 503)) // primary fails
+      .mockResolvedValueOnce(json({ error: 'bonsai error' }, 502)) // fallback 1 fails
+      .mockResolvedValueOnce(json({ ok: true, source: 'cloud' }, 200)); // fallback 2 succeeds
+    const log = vi.fn();
+    const response = await createModelFetch(primary, [fallback, cloudFallback], {
+      fetch: base,
+      log,
+    })(chatUrl, request());
+    expect(response.status).toBe(200);
+    expect(base).toHaveBeenCalledTimes(3);
+    const third = sent(base, 2);
+    expect(third.url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(third.auth).toBe('Bearer cloud-key');
+    expect(third.body).toEqual({ ...JSON.parse(body), model: 'gpt-4o-mini' });
+    expect(log).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('model catalog', () => {
@@ -249,6 +287,7 @@ describe('model catalog', () => {
         source: 'omniroute',
         id: 'auto/best-free',
         contextLength: 1048576,
+        isPaid: false,
       },
     ]);
     expect(catalog.sources).toEqual([

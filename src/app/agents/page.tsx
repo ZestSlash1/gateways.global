@@ -10,6 +10,7 @@ import { AutomationsPanel } from '@/components/agents/AutomationsPanel'
 import { WorkspacePanel } from '@/components/agents/WorkspacePanel'
 import {
   agentsApi,
+  describeModel,
   errorText,
   secondaryButton,
   useSessionRole,
@@ -90,6 +91,9 @@ export default function AgentsPage() {
 
   const missing = workspace?.setup.missing ?? []
   const paused = appState?.settings.paused ?? false
+  const localSources = (catalog?.sources ?? []).filter((s) => s.name === 'omniroute' || s.name === 'bonsai')
+  const localOffline = localSources.length > 0 && localSources.every((s) => !s.ok)
+  const cloudAvailable = (catalog?.sources ?? []).some((s) => s.name === 'openai' && s.ok)
 
   return (
     <div className="space-y-6">
@@ -129,6 +133,27 @@ export default function AgentsPage() {
               ? `Conduit could not reach OpenDots: ${workspaceError}`
               : `OpenDots is running but needs: ${missing.join(', ')}.`}{' '}
             See <span className="font-mono">docs/opendots.md</span>.
+          </div>
+        </Card>
+      )}
+
+      {localOffline && (
+        <Card className={`card-opaque p-4 rounded-2xl flex items-start gap-3 border ${
+          cloudAvailable
+            ? 'border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/20'
+            : 'border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/20'
+        }`}>
+          <AlertTriangle className={`w-4 h-4 mt-0.5 shrink-0 ${cloudAvailable ? 'text-amber-600' : 'text-rose-600'}`} />
+          <div className={`text-xs ${cloudAvailable ? 'text-amber-900 dark:text-amber-200' : 'text-rose-900 dark:text-rose-200'}`}>
+            {cloudAvailable ? (
+              <span>
+                <strong>Home PC is offline:</strong> OmniRoute and Bonsai are unreachable. OpenDots is operating on cloud fallback ({describeModel(catalog?.fallback || 'openai')}).
+              </span>
+            ) : (
+              <span>
+                <strong>Home PC is offline:</strong> OmniRoute and Bonsai are unreachable, and no cloud fallback is reachable. Dots cannot answer turns until the home gateway is online.
+              </span>
+            )}
           </div>
         </Card>
       )}

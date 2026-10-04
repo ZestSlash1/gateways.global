@@ -58,6 +58,7 @@ export interface CatalogModel {
   source: string
   id: string
   contextLength?: number
+  isPaid?: boolean
 }
 
 export interface ModelCatalog {

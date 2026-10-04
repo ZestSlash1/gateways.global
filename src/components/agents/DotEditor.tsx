@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react'
 import { Card } from '@/components/ui/card'
-import { Save, X, Cpu } from 'lucide-react'
+import { Save, X, Cpu, AlertTriangle } from 'lucide-react'
 import {
   agentsApi,
   errorText,
@@ -92,13 +92,18 @@ export function DotEditor({ dot, spaces, catalog, modelRef, canEdit, onSaved, on
 
   // Group the catalog by source for the model picker; keep a stored model that has gone offline.
   const modelGroups = useMemo(() => {
-    const groups = new Map<string, { ref: string; id: string }[]>()
+    const groups = new Map<string, { ref: string; id: string; isPaid?: boolean }[]>()
     for (const item of catalog?.models ?? []) {
-      groups.set(item.source, [...(groups.get(item.source) ?? []), { ref: item.ref, id: item.id }])
+      groups.set(item.source, [
+        ...(groups.get(item.source) ?? []),
+        { ref: item.ref, id: item.id, isPaid: item.isPaid },
+      ])
     }
     return [...groups.entries()]
   }, [catalog])
   const modelKnown = !model || (catalog?.models ?? []).some((item) => item.ref === model)
+  const selectedModelItem = (catalog?.models ?? []).find((item) => item.ref === model)
+  const isCurrentModelPaid = selectedModelItem?.isPaid === true
 
   const nameOk = name.trim().length >= 1 && name.trim().length <= 40
   const instructionsOk = instructions.trim().length >= 3 && instructions.trim().length <= 2000
@@ -205,11 +210,20 @@ export function DotEditor({ dot, spaces, catalog, modelRef, canEdit, onSaved, on
                   {items.map((item) => (
                     <option key={item.ref} value={item.ref}>
                       {item.id}
+                      {item.isPaid ? ' 💳 (Paid)' : ''}
                     </option>
                   ))}
                 </optgroup>
               ))}
             </select>
+            {isCurrentModelPaid && (
+              <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs mt-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                <span>
+                  <strong>Paid Model Notice:</strong> Running turns on this model will incur API usage charges on the provider account.
+                </span>
+              </div>
+            )}
             <span className="block text-[11px] text-slate-400">
               {(catalog?.sources ?? [])
                 .map((s) => `${s.name}: ${s.ok ? `${s.count} models` : 'offline'}`)

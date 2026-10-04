@@ -76,10 +76,14 @@ export class DotModels {
       );
       return undefined;
     }
-    const fallback = [this.setup.fallback, this.setup.primary].find(
-      (candidate) => candidate && candidate.ref !== choice.ref,
+    const fallbacks = [
+      ...(this.setup.fallbacks ?? (this.setup.fallback ? [this.setup.fallback] : [])),
+      this.setup.primary,
+    ].filter(
+      (candidate): candidate is ModelChoice =>
+        !!candidate && candidate.ref !== choice.ref,
     );
-    return { choice, fetch: createModelFetch(choice, fallback) };
+    return { choice, fetch: createModelFetch(choice, fallbacks) };
   }
 }
 

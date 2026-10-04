@@ -3,7 +3,7 @@
 import React, { useState } from 'react'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { Clock, Play, Pause, Ban, Plus, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react'
+import { Clock, Play, Pause, Ban, Plus, ChevronDown, ChevronRight, AlertTriangle, Sparkles } from 'lucide-react'
 import {
   agentsApi,
   errorText,
@@ -28,6 +28,30 @@ const STATUS_STYLES: Record<TaskStatus, string> = {
   cancelled: 'bg-slate-50 text-slate-500 border-slate-200',
 }
 const CUSTOM = 'custom'
+
+const AUTOMATION_TEMPLATES = [
+  {
+    name: 'Daily Deliverability Audit',
+    title: 'Daily Deliverability Audit',
+    prompt:
+      'Read the Conduit overview, mailbox warmup caps, and recent bounce events. Report any mailbox issues or deliverability warnings.',
+    schedule: '86400',
+  },
+  {
+    name: 'Bounce & Ramp Guard',
+    title: 'Bounce & Ramp Guard',
+    prompt:
+      'Check send stats and audit logs for bounce spikes, warmup holds, or domain rate limits. Propose a campaign pause if bounce thresholds are exceeded.',
+    schedule: '21600',
+  },
+  {
+    name: 'Weekly Operations Summary',
+    title: 'Weekly Operations Summary',
+    prompt:
+      'Generate a weekly summary of campaigns, total sent emails, deliverability health, and domain warmup progress across all sending domains.',
+    schedule: '604800',
+  },
+]
 
 interface Props {
   workspace: Workspace
@@ -74,9 +98,30 @@ function NewAutomation({ workspace, onCreated }: { workspace: Workspace; onCreat
 
   return (
     <Card className="card-opaque p-6 rounded-2xl space-y-4">
-      <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-        <Plus className="w-4 h-4 text-indigo-600" /> New automation
-      </h3>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+          <Plus className="w-4 h-4 text-indigo-600" /> New automation
+        </h3>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
+            <Sparkles className="w-3 h-3 text-indigo-500" /> Templates:
+          </span>
+          {AUTOMATION_TEMPLATES.map((tmpl) => (
+            <button
+              key={tmpl.name}
+              type="button"
+              onClick={() => {
+                setTitle(tmpl.title)
+                setPrompt(tmpl.prompt)
+                setSchedule(tmpl.schedule)
+              }}
+              className="text-[11px] px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition cursor-pointer font-medium"
+            >
+              {tmpl.name}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <label className="block space-y-1">
           <span className="text-xs font-semibold text-slate-700">Dot</span>
