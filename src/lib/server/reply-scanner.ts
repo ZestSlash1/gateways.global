@@ -1,284 +1,203 @@
+import 'server-only'
+
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
-import { getSmtpConfig, getSmtpAccounts } from './secrets'
-import { insertSuppressionItem } from '@/lib/supabase'
-import { getSupabaseAdminClient } from '@/lib/server/auth'
-import { getPersonaForMailbox } from './fleet-service'
-import { sendTelegramAlert } from './telegram-bot'
+import { getSmtpConfig } from './secrets'
+import { listMailboxCredentials } from './bounce-scanner'
+import { insertSuppressionItem, supabase } from '@/lib/supabase'
+import { classifyReply, newReplyText, type ReplyKind } from '@/lib/reply-classifier'
 
-export type ReplyIntent = 'auto_responder' | 'unsubscribe' | 'positive_lead' | 'neutral_query'
-
-export interface InboundEmailMessage {
+export interface ReplyHit {
+  mailbox: string
   from: string
-  to: string
-  subject: string
-  text: string
-  html?: string
-  messageId?: string
-  date?: Date
-  headers: Record<string, string>
+  campaignId: string
+  kind: ReplyKind
 }
 
 export interface ReplyScanResult {
   mailboxesScanned: number
-  unsubscribesHandled: number
-  positiveLeadsAlerted: number
-  errors: string[]
+  since: string
+  replies: ReplyHit[]
+  errors: Array<{ mailbox: string; message: string }>
 }
 
+/** Normal runs re-read this much history; replies are deduplicated by Message-ID. */
+const LOOKBACK_MS = 3 * 24 * 60 * 60 * 1000
+
+const AUTO_HEADERS = ['auto-submitted', 'x-autoreply', 'x-autorespond', 'x-auto-response-suppress', 'precedence']
+
 /**
- * Checks if the inbound email is an automated out-of-office or delivery notice.
+ * The first run (empty email_replies) looks back to the first campaign send,
+ * so replies that arrived before this existed -- and that the bounce scanner
+ * used to mark read -- are picked up once.
  */
-export function isAutoResponder(msg: Pick<InboundEmailMessage, 'subject' | 'headers' | 'text'>): boolean {
-  const autoSubmitted = (msg.headers['auto-submitted'] || '').toLowerCase()
-  if (autoSubmitted && autoSubmitted !== 'no') return true
-
-  if (msg.headers['x-autoreply'] || msg.headers['x-autorespond']) return true
-
-  const sub = msg.subject.toLowerCase()
-  if (
-    sub.includes('out of office') ||
-    sub.includes('automatic reply') ||
-    sub.includes('auto-reply') ||
-    sub.includes('autoreply') ||
-    sub.includes('away from office') ||
-    sub.includes('on vacation')
-  ) {
-    return true
-  }
-
-  const bodySnippet = (msg.text || '').slice(0, 300).toLowerCase()
-  if (
-    bodySnippet.includes('i am currently out of the office') ||
-    bodySnippet.includes('i am away from my desk') ||
-    bodySnippet.includes('this is an automated response')
-  ) {
-    return true
-  }
-
-  return false
+async function scanSince(now: Date): Promise<Date> {
+  const fallback = new Date(now.getTime() - LOOKBACK_MS)
+  if (!supabase) return fallback
+  const { count, error } = await supabase.from('email_replies').select('id', { count: 'exact', head: true })
+  if (error) throw error
+  if ((count ?? 0) > 0) return fallback
+  const { data } = await supabase
+    .from('blast_queue')
+    .select('sent_at')
+    .not('sent_at', 'is', null)
+    .order('sent_at', { ascending: true })
+    .limit(1)
+  return data?.[0]?.sent_at ? new Date(data[0].sent_at) : fallback
 }
 
-/**
- * Classifies prospect intent based on message content and headers.
- */
-export function classifyReplyIntent(msg: InboundEmailMessage): ReplyIntent {
-  if (isAutoResponder(msg)) {
-    return 'auto_responder'
-  }
-
-  const text = `${msg.subject} ${msg.text}`.toLowerCase()
-
-  // Unsubscribe indicators
-  const unsubKeywords = [
-    'unsubscribe',
-    'remove me',
-    'take me off',
-    'opt out',
-    'opt-out',
-    'stop emailing',
-    'not interested',
-    'never email me',
-    'wrong person',
-    'leave me alone',
-  ]
-  if (unsubKeywords.some((kw) => text.includes(kw))) {
-    return 'unsubscribe'
-  }
-
-  // Positive lead indicators
-  const positiveKeywords = [
-    'interested',
-    'tell me more',
-    'pricing',
-    'cost',
-    'demo',
-    'schedule',
-    'call',
-    'available',
-    'sounds good',
-    'send info',
-    'send over',
-    'presentation',
-    'more details',
-    'let\'s chat',
-    'lets chat',
-    'calendar',
-    'zoom',
-    'meet',
-  ]
-  if (positiveKeywords.some((kw) => text.includes(kw))) {
-    return 'positive_lead'
-  }
-
-  return 'neutral_query'
+/** The campaign that emailed this address from this mailbox (most recent send). */
+async function findCampaignSend(mailbox: string, from: string): Promise<{ id: string; campaign_id: string } | null> {
+  if (!supabase) return null
+  const { data, error } = await supabase
+    .from('blast_queue')
+    .select('id, campaign_id')
+    .eq('recipient_email', from)
+    .eq('assigned_mailbox', mailbox)
+    .not('sent_at', 'is', null)
+    .order('sent_at', { ascending: false })
+    .limit(1)
+  if (error) throw error
+  return data?.[0] ?? null
 }
 
-/**
- * Generates an initial AI draft reply matching the Dot persona.
- */
-export function generateDraftReply(persona: Record<string, string>, msg: InboundEmailMessage): string {
-  const senderName = persona.sender_name || 'Our Team'
-  const prospectName = msg.from.split('<')[0].replace(/"/g, '').trim() || 'there'
-
-  return `Hi ${prospectName},
-
-Thanks for getting back to me! I would be delighted to share more details with you.
-
-Are you open to a brief 10-minute chat this Thursday or Friday to walk through how we can help? 
-
-Best regards,
-${senderName}
-${persona.sender_title || ''}`
+async function recountCampaignReplies(campaignId: string): Promise<void> {
+  if (!supabase) return
+  const { count, error } = await supabase
+    .from('blast_queue')
+    .select('id', { count: 'exact', head: true })
+    .eq('campaign_id', campaignId)
+    .not('replied_at', 'is', null)
+  if (error) throw error
+  const { error: updateError } = await supabase.from('campaigns').update({ replied_count: count ?? 0 }).eq('id', campaignId)
+  if (updateError) throw updateError
 }
 
-/**
- * Scans all active fleet mailboxes via IMAP for incoming prospect replies.
- */
-export async function scanAllFleetReplies(): Promise<ReplyScanResult> {
-  const result: ReplyScanResult = {
-    mailboxesScanned: 0,
-    unsubscribesHandled: 0,
-    positiveLeadsAlerted: 0,
-    errors: [],
-  }
+async function scanMailbox(
+  client: ImapFlow,
+  mailbox: string,
+  since: Date,
+  ownDomains: Set<string>
+): Promise<ReplyHit[]> {
+  if (!supabase) return []
+  const hits: ReplyHit[] = []
+  const lock = await client.getMailboxLock('INBOX')
+  try {
+    const uids = ((await client.search({ since }, { uid: true })) || []) as number[]
+    if (uids.length === 0) return hits
 
-  const supabase = getSupabaseAdminClient()
-  if (!supabase) return result
+    // Cheap first pass: envelopes only. Skip bounces, our own domains, and
+    // anything already recorded.
+    const candidates: Array<{ uid: number; from: string; messageId: string }> = []
+    for await (const msg of client.fetch(uids, { envelope: true }, { uid: true })) {
+      const from = msg.envelope?.from?.[0]?.address?.toLowerCase() || ''
+      const messageId = msg.envelope?.messageId || ''
+      const fromDomain = from.split('@')[1] || ''
+      if (!from || !messageId) continue
+      if (/^(mailer-daemon|postmaster)@/.test(from) || ownDomains.has(fromDomain)) continue
+      candidates.push({ uid: msg.uid, from, messageId })
+    }
+    if (candidates.length === 0) return hits
 
-  // Fetch mailboxes with credentials
-  const { data: mailboxes } = await supabase
-    .from('mailboxes')
-    .select('email, smtp_password')
-    .not('smtp_password', 'is', null)
+    const { data: known, error } = await supabase
+      .from('email_replies')
+      .select('message_id')
+      .eq('mailbox', mailbox)
+      .in('message_id', candidates.map((c) => c.messageId))
+    if (error) throw error
+    const knownIds = new Set((known || []).map((r: { message_id: string }) => r.message_id))
 
-  const config = getSmtpConfig()
-  const accounts = getSmtpAccounts()
+    for (const c of candidates) {
+      if (knownIds.has(c.messageId)) continue
+      // Only mail from someone this mailbox actually emailed counts as a reply.
+      const send = await findCampaignSend(mailbox, c.from)
+      if (!send) continue
 
-  const allCreds = new Map<string, string>()
-  if (config.password) allCreds.set(config.user.toLowerCase(), config.password)
-  for (const [e, p] of Object.entries(accounts)) allCreds.set(e.toLowerCase(), p)
-  for (const mb of mailboxes || []) {
-    if (mb.smtp_password) allCreds.set(mb.email.toLowerCase(), mb.smtp_password)
-  }
+      // imapflow fetches with BODY.PEEK, so this leaves the message unread.
+      const message = await client.fetchOne(String(c.uid), { source: true }, { uid: true })
+      if (!message || !message.source) continue
+      const parsed = await simpleParser(message.source)
+      const headers: Record<string, string> = {}
+      for (const name of AUTO_HEADERS) {
+        const value = parsed.headers.get(name)
+        if (value) headers[name] = typeof value === 'string' ? value : JSON.stringify(value)
+      }
+      const kind = classifyReply({ headers, subject: parsed.subject, text: parsed.text })
 
-  const host = config.host
-  const imapPort = Number(process.env.REPLY_IMAP_PORT || '993')
-
-  for (const [email, password] of allCreds.entries()) {
-    result.mailboxesScanned++
-    const client = new ImapFlow({
-      host,
-      port: imapPort,
-      secure: imapPort !== 143,
-      auth: { user: email, pass: password },
-      logger: false,
-    })
-
-    try {
-      await client.connect()
-      const lock = await client.getMailboxLock('INBOX')
-
-      try {
-        // Fetch unseen messages from the last 2 days
-        const since = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
-        const messages = client.fetch({ since, seen: false }, { source: true, uid: true })
-
-        for await (const msg of messages) {
-          if (!msg.source) continue
-          const parsed = await simpleParser(msg.source)
-
-          const fromAddress = parsed.from?.value[0]?.address || ''
-          if (!fromAddress || fromAddress.toLowerCase() === email) continue
-
-          const inbound: InboundEmailMessage = {
-            from: fromAddress,
-            to: email,
-            subject: parsed.subject || '(no subject)',
-            text: parsed.text || '',
-            html: parsed.html || undefined,
-            messageId: parsed.messageId,
-            date: parsed.date,
-            headers: Object.fromEntries(
-              Array.from(parsed.headers.entries()).map(([k, v]) => [k.toLowerCase(), String(v)])
-            ),
-          }
-
-          const intent = classifyReplyIntent(inbound)
-
-          if (intent === 'unsubscribe') {
-            await insertSuppressionItem({
-              email: fromAddress.toLowerCase(),
-              domain: fromAddress.split('@')[1] || 'global',
-              reason: 'unsubscribe',
-            })
-            result.unsubscribesHandled++
-            console.log(`[reply-scanner] Auto-suppressed unsubscribe from ${fromAddress}`)
-          } else if (intent === 'positive_lead') {
-            // Generate draft and alert Telegram
-            const persona = await getPersonaForMailbox(email)
-            const draft = generateDraftReply(persona, inbound)
-
-            // Save to agent_action_proposals
-            const { data: proposal } = await supabase
-              .from('agent_action_proposals')
-              .insert({
-                dot_id: `dot-${email.split('@')[0]}`,
-                dot_name: persona.sender_name || email,
-                action_type: 'recommendation',
-                payload: {
-                  type: 'reply_dispatch',
-                  prospectEmail: fromAddress,
-                  mailboxEmail: email,
-                  subject: `Re: ${inbound.subject.replace(/^re:\s*/i, '')}`,
-                  draftBody: draft,
-                  incomingMessage: inbound.text.slice(0, 500),
-                },
-                rationale: `Positive interest detected from ${fromAddress}`,
-                status: 'pending',
-              })
-              .select('id')
-              .single()
-
-            const proposalId = proposal?.id || 'none'
-
-            // Send Telegram interactive alert
-            const alertText = [
-              `🔥 <b>Positive Lead Reply Received!</b>`,
-              `👤 <b>From:</b> <code>${fromAddress}</code>`,
-              `🤖 <b>Dot Persona:</b> ${persona.sender_name} (<code>${email}</code>)`,
-              `📝 <b>Prospect Message:</b>`,
-              `<i>"${inbound.text.trim().slice(0, 300)}"</i>`,
-              ``,
-              `💡 <b>AI Suggested Reply:</b>`,
-              `<i>"${draft.trim().slice(0, 300)}"</i>`,
-            ].join('\n')
-
-            const keyboard = {
-              inline_keyboard: [
-                [
-                  { text: '✅ Approve & Send', callback_data: `reply_approve:${proposalId}` },
-                  { text: '❌ Reject', callback_data: `reply_reject:${proposalId}` },
-                ],
-              ],
-            }
-
-            await sendTelegramAlert(alertText, keyboard)
-            result.positiveLeadsAlerted++
-          }
-
-          // Mark message as seen so it's not processed again
-          await client.messageFlagsAdd({ uid: msg.uid }, ['\\Seen'])
-        }
-      } finally {
-        lock.release()
+      const { error: insertError } = await supabase.from('email_replies').insert({
+        mailbox,
+        message_id: c.messageId,
+        campaign_id: send.campaign_id,
+        from_email: c.from,
+        subject: (parsed.subject || '').slice(0, 300),
+        snippet: newReplyText(parsed.text || '').slice(0, 300),
+        kind,
+        received_at: (parsed.date || new Date()).toISOString(),
+      })
+      if (insertError) {
+        if (insertError.code === '23505') continue // recorded by an overlapping run
+        throw insertError
       }
 
-      await client.logout()
+      if (kind !== 'auto') {
+        const { error: markError } = await supabase
+          .from('blast_queue')
+          .update({ replied_at: (parsed.date || new Date()).toISOString() })
+          .eq('id', send.id)
+          .is('replied_at', null)
+        if (markError) throw markError
+      }
+      if (kind === 'unsubscribe') {
+        // Same effect as the one-click link: checked before every send.
+        const { error: suppressError } = await insertSuppressionItem({
+          domain: mailbox.split('@')[1] || '',
+          email: c.from,
+          reason: 'unsubscribe',
+          campaign_id: send.campaign_id,
+        })
+        if (suppressError) throw suppressError
+      }
+      hits.push({ mailbox, from: c.from, campaignId: send.campaign_id, kind })
+    }
+  } finally {
+    lock.release()
+  }
+  return hits
+}
+
+/**
+ * Reads recent mail in every sending mailbox and records replies from leads
+ * (email_replies), marks the lead's blast_queue row replied_at, keeps
+ * campaigns.replied_count current, and treats "remove me"-style replies as
+ * unsubscribes. Messages are never marked read or moved.
+ */
+export async function scanForReplies(now: Date = new Date()): Promise<ReplyScanResult> {
+  const config = getSmtpConfig()
+  const imapPort = Number(process.env.BOUNCE_IMAP_PORT?.trim() || '993')
+  const credentials = await listMailboxCredentials()
+  const since = await scanSince(now)
+  const ownDomains = new Set(credentials.map((c) => c.email.split('@')[1]).filter(Boolean))
+  const result: ReplyScanResult = { mailboxesScanned: 0, since: since.toISOString(), replies: [], errors: [] }
+
+  for (const { email, password } of credentials) {
+    const client = new ImapFlow({ host: config.host, port: imapPort, secure: true, auth: { user: email, pass: password }, logger: false })
+    try {
+      await client.connect()
+      result.replies.push(...(await scanMailbox(client, email, since, ownDomains)))
+      result.mailboxesScanned++
     } catch (err) {
-      result.errors.push(`${email}: ${err instanceof Error ? err.message : String(err)}`)
+      result.errors.push({ mailbox: email, message: err instanceof Error ? err.message : String(err) })
+    } finally {
+      await client.logout().catch(() => client.close())
     }
   }
 
+  for (const campaignId of new Set(result.replies.filter((r) => r.kind !== 'auto').map((r) => r.campaignId))) {
+    try {
+      await recountCampaignReplies(campaignId)
+    } catch (err) {
+      result.errors.push({ mailbox: '-', message: `replied_count for ${campaignId}: ${err instanceof Error ? err.message : String(err)}` })
+    }
+  }
   return result
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
-import { scanAllFleetReplies } from '@/lib/server/reply-scanner'
+import { scanForReplies } from '@/lib/server/reply-scanner'
+import { notifyTelegramLeadReply } from '@/lib/server/fleet-reply-alerts'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -51,11 +52,26 @@ async function handle(req: NextRequest) {
   }
 
   try {
-    const result = await scanAllFleetReplies()
+    const result = await scanForReplies()
+    const notified = []
+    for (const reply of result.replies || []) {
+      if (reply.kind === 'human') {
+        const alertRes = await notifyTelegramLeadReply({
+          mailbox: reply.mailbox,
+          from: reply.from,
+          subject: 'Inbound prospect response',
+          snippet: 'Interested response detected in inbox.',
+          campaignId: reply.campaignId,
+        })
+        notified.push({ ...reply, alerted: alertRes.alerted })
+      }
+    }
+
     return NextResponse.json({
       ok: true,
       timestamp: new Date().toISOString(),
       result,
+      notified,
     })
   } catch (err) {
     console.error('[scan-replies] Error during reply scan:', err)

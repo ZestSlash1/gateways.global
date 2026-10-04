@@ -61,7 +61,7 @@ ADDED=(
   src/app/api/fleet/route.ts
   "src/app/api/fleet/[id]/route.ts"
   src/components/agents/FleetPanel.tsx
-  src/lib/server/reply-scanner.ts
+  src/lib/server/fleet-reply-alerts.ts
   src/app/api/cron/scan-replies/route.ts
 )
 NAVBAR=src/components/layout/AppNavbar.tsx
