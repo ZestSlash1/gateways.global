@@ -57,6 +57,10 @@ ADDED=(
   src/app/api/telegram/webhook/route.ts
   src/app/api/webhooks/telegram/route.ts
   scripts/telegram-daemon.mjs
+  src/lib/server/fleet-service.ts
+  src/app/api/fleet/route.ts
+  "src/app/api/fleet/[id]/route.ts"
+  src/components/agents/FleetPanel.tsx
 )
 NAVBAR=src/components/layout/AppNavbar.tsx
 MIGRATION=supabase/migrations/20261003_agent_action_proposals.sql

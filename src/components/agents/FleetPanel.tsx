@@ -1,0 +1,363 @@
+'use client'
+
+import React, { useEffect, useState, useMemo } from 'react'
+import { Card } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import {
+  Users,
+  Zap,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  Search,
+  Sliders,
+  Send,
+  Mail,
+  ShieldCheck,
+} from 'lucide-react'
+
+export interface FleetAgentItem {
+  id: string
+  dotId: string
+  mailboxId: string
+  email: string
+  domain?: string
+  displayName: string
+  title?: string
+  signatureHtml?: string
+  isActive: boolean
+  sentToday: number
+  dailyLimit: number
+  warmupStage?: string
+}
+
+export interface PacingMetrics {
+  emailsPerDotPerDay: number
+  emailsPerDotPerHour: number
+  averageIntervalSeconds: number
+  minDelaySeconds: number
+  maxDelaySeconds: number
+  maxPerHour: number
+}
+
+export interface FleetStats {
+  totalAgents: number
+  activeAgents: number
+  sentToday: number
+  targetDailyVolume: number
+  dailyCapacity: number
+}
+
+interface FleetApiResponse {
+  ok: boolean
+  agents: FleetAgentItem[]
+  pacing: PacingMetrics
+  stats: FleetStats
+  error?: string
+}
+
+export function FleetPanel({ canEdit }: { canEdit: boolean }) {
+  const [data, setData] = useState<FleetApiResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [syncing, setSyncing] = useState(false)
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState<'all' | 'active' | 'paused'>('all')
+
+  const fetchFleet = async () => {
+    try {
+      setLoading(true)
+      const res = await fetch('/api/fleet', { cache: 'no-store' })
+      const json: FleetApiResponse = await res.json()
+      if (json.ok) {
+        setData(json)
+        setError(null)
+      } else {
+        setError(json.error || 'Failed to load fleet')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    fetchFleet()
+  }, [])
+
+  const handleSync = async () => {
+    if (!canEdit) return
+    setSyncing(true)
+    try {
+      const res = await fetch('/api/fleet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ defaultTitle: 'Business Development Representative' }),
+      })
+      const json = await res.json()
+      if (json.ok) {
+        await fetchFleet()
+      } else {
+        alert(json.error || 'Sync failed')
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleToggle = async (agent: FleetAgentItem) => {
+    if (!canEdit) return
+    const newStatus = !agent.isActive
+
+    // Optimistic update
+    setData((prev) => {
+      if (!prev) return prev
+      const updated = prev.agents.map((a) => (a.id === agent.id ? { ...a, isActive: newStatus } : a))
+      const activeCount = updated.filter((a) => a.isActive).length
+      return {
+        ...prev,
+        agents: updated,
+        stats: {
+          ...prev.stats,
+          activeAgents: activeCount,
+          dailyCapacity: activeCount * 20,
+        },
+      }
+    })
+
+    try {
+      const res = await fetch(`/api/fleet/${agent.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_active: newStatus }),
+      })
+      if (!res.ok) {
+        await fetchFleet()
+      }
+    } catch {
+      await fetchFleet()
+    }
+  }
+
+  const filteredAgents = useMemo(() => {
+    if (!data?.agents) return []
+    return data.agents.filter((a) => {
+      if (filter === 'active' && !a.isActive) return false
+      if (filter === 'paused' && a.isActive) return false
+      if (!search.trim()) return true
+      const q = search.toLowerCase()
+      return a.displayName.toLowerCase().includes(q) || a.email.toLowerCase().includes(q)
+    })
+  }, [data?.agents, filter, search])
+
+  const stats = data?.stats
+  const pacing = data?.pacing
+
+  return (
+    <div className="space-y-6">
+      {/* Top Header / Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
+            <Users className="h-5 w-5 text-indigo-600" />
+            100+ Dot Outreach Fleet
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Each Dot manages its own dedicated Mailcow mailbox to safely scale outreach to 1,000+ emails/day.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {canEdit && (
+            <button
+              onClick={handleSync}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-sm transition"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Syncing...' : 'Auto-Link Mailboxes'}
+            </button>
+          )}
+          <button
+            onClick={fetchFleet}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-50 cursor-pointer transition"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card className="p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Active Dot Personas</span>
+            <Users className="h-4 w-4 text-indigo-500" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900">
+            {stats?.activeAgents ?? 0}
+            <span className="text-xs font-normal text-slate-400 ml-1.5">/ {stats?.totalAgents ?? 0} total</span>
+          </div>
+          <div className="text-[11px] text-emerald-600 font-medium flex items-center gap-1 pt-1">
+            <CheckCircle2 className="h-3 w-3" /> 1 Dot : 1 Mailbox 100% paired
+          </div>
+        </Card>
+
+        <Card className="p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Fleet Daily Capacity</span>
+            <Zap className="h-4 w-4 text-amber-500" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900">
+            {stats?.dailyCapacity ?? 0}
+            <span className="text-xs font-normal text-slate-400 ml-1.5">emails/day</span>
+          </div>
+          <div className="text-[11px] text-slate-500 pt-1">
+            Target: <b>{stats?.targetDailyVolume ?? 1000}</b>/day under warmup caps
+          </div>
+        </Card>
+
+        <Card className="p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Dispatched Today</span>
+            <Send className="h-4 w-4 text-emerald-500" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900">
+            {stats?.sentToday ?? 0}
+            <span className="text-xs font-normal text-slate-400 ml-1.5">/ {stats?.targetDailyVolume ?? 1000}</span>
+          </div>
+          <div className="w-full bg-slate-100 rounded-full h-1.5 mt-2">
+            <div
+              className="bg-emerald-500 h-1.5 rounded-full transition-all"
+              style={{
+                width: `${Math.min(100, Math.round(((stats?.sentToday ?? 0) / (stats?.targetDailyVolume || 1000)) * 100))}%`,
+              }}
+            />
+          </div>
+        </Card>
+
+        <Card className="p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Paced Day-Spread</span>
+            <Sliders className="h-4 w-4 text-blue-500" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900">
+            ~{Math.round((pacing?.averageIntervalSeconds ?? 1800) / 60)}m
+            <span className="text-xs font-normal text-slate-400 ml-1.5">interval</span>
+          </div>
+          <div className="text-[11px] text-slate-500 pt-1">
+            {pacing?.emailsPerDotPerHour ?? 1} email/Dot/hr (10 daylight hrs)
+          </div>
+        </Card>
+      </div>
+
+      {/* Filter and Search Bar */}
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="relative w-full sm:w-72">
+          <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search Dot name or email..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-1.5 text-xs text-slate-900 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+          />
+        </div>
+        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          {(['all', 'active', 'paused'] as const).map((mode) => (
+            <button
+              key={mode}
+              onClick={() => setFilter(mode)}
+              className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition ${
+                filter === mode
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              {mode.charAt(0).toUpperCase() + mode.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Agents Table */}
+      <Card className="rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs text-slate-600">
+            <thead className="bg-slate-50 border-b border-slate-100 text-slate-500 uppercase tracking-wider text-[10px]">
+              <tr>
+                <th className="px-4 py-3">Dot Persona</th>
+                <th className="px-4 py-3">Assigned Mailbox</th>
+                <th className="px-4 py-3">Warmup & Limit</th>
+                <th className="px-4 py-3">Today's Sends</th>
+                <th className="px-4 py-3">Status</th>
+                {canEdit && <th className="px-4 py-3 text-right">Action</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredAgents.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                    {loading ? 'Loading fleet...' : 'No Dots found matching criteria.'}
+                  </td>
+                </tr>
+              ) : (
+                filteredAgents.map((agent) => (
+                  <tr key={agent.id} className="hover:bg-slate-50/50 transition">
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-900">{agent.displayName}</div>
+                      <div className="text-[11px] text-slate-400">{agent.title || 'Outreach Specialist'}</div>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-700">
+                      <div className="flex items-center gap-1.5">
+                        <Mail className="h-3 w-3 text-slate-400" />
+                        {agent.email}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="text-slate-900 font-medium">{agent.warmupStage || 'Active'}</div>
+                      <div className="text-[11px] text-slate-400">Cap: {agent.dailyLimit} / day</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="font-semibold text-slate-900">{agent.sentToday}</span>
+                      <span className="text-slate-400"> / {agent.dailyLimit}</span>
+                    </td>
+                    <td className="px-4 py-3">
+                      {agent.isActive ? (
+                        <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">
+                          Active
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] bg-slate-100 text-slate-600 border-slate-200">
+                          Paused
+                        </Badge>
+                      )}
+                    </td>
+                    {canEdit && (
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          onClick={() => handleToggle(agent)}
+                          className={`text-[11px] font-medium px-2.5 py-1 rounded-md cursor-pointer transition ${
+                            agent.isActive
+                              ? 'text-amber-700 bg-amber-50 hover:bg-amber-100'
+                              : 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100'
+                          }`}
+                        >
+                          {agent.isActive ? 'Pause' : 'Activate'}
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  )
+}

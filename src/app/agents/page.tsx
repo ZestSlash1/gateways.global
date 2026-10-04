@@ -8,6 +8,7 @@ import { DotsPanel } from '@/components/agents/DotsPanel'
 import { DotChat } from '@/components/agents/DotChat'
 import { AutomationsPanel } from '@/components/agents/AutomationsPanel'
 import { WorkspacePanel } from '@/components/agents/WorkspacePanel'
+import { FleetPanel } from '@/components/agents/FleetPanel'
 import {
   agentsApi,
   describeModel,
@@ -19,9 +20,10 @@ import {
   type ModelCatalog,
   type Workspace,
 } from '@/components/agents/agents-api'
-import { Bot, MessageSquare, Clock, ShieldCheck, Settings2, RefreshCw, AlertTriangle } from 'lucide-react'
+import { Bot, MessageSquare, Clock, ShieldCheck, Settings2, RefreshCw, AlertTriangle, Users } from 'lucide-react'
 
 const TABS = [
+  { id: 'fleet', label: 'Fleet (100+)', icon: Users },
   { id: 'dots', label: 'Dots', icon: Bot },
   { id: 'chat', label: 'Chat', icon: MessageSquare },
   { id: 'automations', label: 'Automations', icon: Clock },
@@ -178,7 +180,9 @@ export default function AgentsPage() {
         ))}
       </div>
 
-      {tab === 'approvals' ? (
+      {tab === 'fleet' ? (
+        <FleetPanel canEdit={canEdit} />
+      ) : tab === 'approvals' ? (
         <ProposalQueue />
       ) : !workspace ? (
         <Card className="card-opaque p-6 rounded-2xl text-xs text-slate-500">
