@@ -53,6 +53,9 @@ ADDED=(
   src/components/agents/DotChat.tsx
   src/components/agents/AutomationsPanel.tsx
   src/components/agents/WorkspacePanel.tsx
+  src/lib/server/telegram-bot.ts
+  src/app/api/telegram/webhook/route.ts
+  scripts/telegram-daemon.mjs
 )
 NAVBAR=src/components/layout/AppNavbar.tsx
 MIGRATION=supabase/migrations/20261003_agent_action_proposals.sql
