@@ -53,8 +53,10 @@ if grep -rIlUq $'\r' "$BUILD"; then
   exit 1
 fi
 if ! grep -q "conduitRoutes" "$BUILD/src/server/app.ts" \
-  || ! grep -q "conduitTools" "$BUILD/src/server/dot-agent.ts"; then
-  echo "Conduit patch did not apply to $BUILD; refusing to continue." >&2
+  || ! grep -q "conduitTools" "$BUILD/src/server/dot-agent.ts" \
+  || ! grep -q "createModelFetch" "$BUILD/src/server/index.ts" \
+  || ! grep -q "modelFetch" "$BUILD/src/server/dot-agent.ts"; then
+  echo "Overlay patches did not apply to $BUILD; refusing to continue." >&2
   exit 1
 fi
 echo "Build tree ready: $BUILD (OpenDots $(git -C "$UPSTREAM" rev-parse --short HEAD) + Conduit overlay)"
@@ -66,8 +68,9 @@ bash "$ROOT/scripts/opendots/init-env.sh" "$OVERLAY/env.example" "$ENV_FILE"
 cp "$ENV_FILE" "$BUILD/.env"
 chmod 600 "$BUILD/.env"
 
-for required in INTELLIGENCE_API_KEY OPENAI_API_KEY; do
-  if ! grep -Eq "^${required}=.+" "$ENV_FILE"; then
-    echo "warning: $required is empty in $ENV_FILE; Dots will stay in setup state." >&2
-  fi
-done
+if ! grep -Eq "^INTELLIGENCE_API_KEY=.+" "$ENV_FILE"; then
+  echo "warning: INTELLIGENCE_API_KEY is empty in $ENV_FILE; Dots will stay in setup state." >&2
+fi
+if ! grep -Eq "^(OMNIROUTE|BONSAI|OPENAI)_API_KEY=.+" "$ENV_FILE"; then
+  echo "warning: no model key in $ENV_FILE (OMNIROUTE_API_KEY, BONSAI_API_KEY, or OPENAI_API_KEY); Dots will stay in setup state." >&2
+fi
