@@ -123,11 +123,11 @@ describe('Middleware Role-Based Route Gating', () => {
     }
   })
 
-  it('lets OpenDots bridge calls reach their token-checked routes but keeps /api/agents gated', () => {
+  it('lets OpenDots bridge calls (under /api/webhooks/) reach their token-checked routes but keeps /api/agents gated', () => {
     const prevEnv = process.env.NODE_ENV
     try {
       ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
-      const bridge = new NextRequest('http://localhost:3000/api/agent-bridge/overview', {
+      const bridge = new NextRequest('http://localhost:3000/api/webhooks/agent-bridge/overview', {
         headers: { authorization: 'Bearer not-a-jwt-bridge-token-0123456789' },
       })
       assert.strictEqual(middleware(bridge).status, 200)

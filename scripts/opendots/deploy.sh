@@ -30,21 +30,19 @@ cd "$ROOT"
 git fetch -q origin main 2>/dev/null || echo "warning: could not reach GitHub; using the local copy of origin/main."
 BASE="${BASE:-$(git merge-base HEAD origin/main)}"
 
-# Conduit files this change ships. MODIFIED must match the server's current copy
-# at BASE (or already at HEAD); ADDED must be absent or already at HEAD.
-MODIFIED=(
-  src/middleware.ts
-  src/lib/contracts.ts
-  src/components/layout/Sidebar.tsx
-)
+# Conduit files this change ships. ADDED must be absent on the server or already
+# at HEAD; MODIFIED must match the server's copy at BASE or HEAD. The server's
+# Conduit has uncommitted changes of its own (middleware, auth, layout), so this
+# feature deliberately ships only new files and edits nothing that exists there.
+MODIFIED=()
 ADDED=(
   src/lib/server/agent-bridge.ts
   src/lib/server/opendots-proxy.ts
   "src/app/api/agents/opendots/[...path]/route.ts"
   src/app/api/agents/proposals/route.ts
   "src/app/api/agents/proposals/[id]/route.ts"
-  src/app/api/agent-bridge/overview/route.ts
-  src/app/api/agent-bridge/proposals/route.ts
+  src/app/api/webhooks/agent-bridge/overview/route.ts
+  src/app/api/webhooks/agent-bridge/proposals/route.ts
   src/app/agents/page.tsx
   src/components/agents/ProposalQueue.tsx
 )
@@ -198,14 +196,14 @@ set -euo pipefail
 bridge="$(grep -E '^CONDUIT_AGENT_BRIDGE_TOKEN=' "$1/.env" | cut -d= -f2-)"
 url="$(grep -E '^CONDUIT_URL=' "$1/.env" | cut -d= -f2-)"
 sleep 5
-code="$(curl -s -o /tmp/agent-overview.json -w '%{http_code}' -H "Authorization: Bearer $bridge" "$url/api/agent-bridge/overview")"
+code="$(curl -s -o /tmp/agent-overview.json -w '%{http_code}' -H "Authorization: Bearer $bridge" "$url/api/webhooks/agent-bridge/overview")"
 echo "  bridge overview from the server: HTTP $code"
 [ "$code" = 200 ] && python3 -c "import json; d=json.load(open('/tmp/agent-overview.json')); print('  campaigns:', len(d['campaigns']), '| mailboxes:', len(d['mailboxWarmup']), '| pending proposals:', d['pendingProposals'])"
 rm -f /tmp/agent-overview.json
-unauth="$(curl -s -o /dev/null -w '%{http_code}' "$url/api/agent-bridge/overview")"
+unauth="$(curl -s -o /dev/null -w '%{http_code}' "$url/api/webhooks/agent-bridge/overview")"
 echo "  bridge without token: HTTP $unauth (expect 401)"
 cd "$1" && docker exec "$(docker compose -p conduit-opendots ps -q app)" \
-  node -e "fetch(process.env.CONDUIT_URL + '/api/agent-bridge/overview', {headers: {Authorization: 'Bearer ' + process.env.CONDUIT_AGENT_BRIDGE_TOKEN}}).then(r => console.log('  bridge from the OpenDots container: HTTP', r.status)).catch(e => console.log('  bridge from the OpenDots container failed:', e.message))"
+  node -e "fetch(process.env.CONDUIT_URL + '/api/webhooks/agent-bridge/overview', {headers: {Authorization: 'Bearer ' + process.env.CONDUIT_AGENT_BRIDGE_TOKEN}}).then(r => console.log('  bridge from the OpenDots container: HTTP', r.status)).catch(e => console.log('  bridge from the OpenDots container failed:', e.message))"
 REMOTE
 
 say "Done"

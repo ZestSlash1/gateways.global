@@ -81,7 +81,7 @@ describe('Conduit bridge tools', () => {
       } as never),
     ).resolves.toEqual({ id: 'p1', status: 'pending' });
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://conduit.test/api/agent-bridge/proposals');
+    expect(url).toBe('http://conduit.test/api/webhooks/agent-bridge/proposals');
     expect(init.method).toBe('POST');
     expect(init.headers.Authorization).toBe(`Bearer ${config.token}`);
     expect(JSON.parse(init.body)).toEqual({

@@ -1,5 +1,5 @@
 -- OpenDots agent approval queue.
--- Dots (via /api/agent-bridge/proposals) can only insert pending proposals.
+-- Dots (via /api/webhooks/agent-bridge/proposals) can only insert pending proposals.
 -- An operator approves or rejects them in /agents; approval runs the action
 -- through Conduit's own code (src/lib/server/agent-bridge.ts).
 

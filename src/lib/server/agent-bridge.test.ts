@@ -85,7 +85,7 @@ describe('verifyBridgeToken', () => {
     process.env.CONDUIT_AGENT_BRIDGE_TOKEN = prev
   })
   const req = (auth?: string) =>
-    new Request('http://localhost/api/agent-bridge/overview', { headers: auth ? { authorization: auth } : {} })
+    new Request('http://localhost/api/webhooks/agent-bridge/overview', { headers: auth ? { authorization: auth } : {} })
 
   it('fails closed when the token is unset or shorter than 24 characters', () => {
     delete process.env.CONDUIT_AGENT_BRIDGE_TOKEN

@@ -4,9 +4,11 @@ import { timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getSupabaseAdminClient } from '@/lib/server/auth'
+import { checkMemoryRateLimit } from '@/app/api/_lib/rate-limit'
 
 /**
- * OpenDots <-> Conduit bridge.
+ * OpenDots <-> Conduit bridge (/api/webhooks/agent-bridge/*, which the
+ * middleware allowlists like other machine webhooks).
  *
  * Dots authenticate with CONDUIT_AGENT_BRIDGE_TOKEN and may only read a
  * summary of Conduit state or insert *pending* proposals. An operator decides
@@ -15,6 +17,25 @@ import { getSupabaseAdminClient } from '@/lib/server/auth'
  */
 
 export const PROPOSAL_TTL_MS = 72 * 60 * 60 * 1000
+
+// Kept local (not in contracts.ts RATE_LIMIT_CONFIGS) so this feature ships
+// without editing existing server files. Per-process memory, like the
+// existing limiter's fallback when Upstash is not configured.
+export const AGENT_RATE_LIMITS = {
+  turn: { limit: 6, windowSeconds: 60 },
+  proposal: { limit: 20, windowSeconds: 3600 },
+} as const
+
+/** Returns a 429 Response when over the limit, otherwise null. */
+export function agentRateLimit(kind: keyof typeof AGENT_RATE_LIMITS, identifier: string): Response | null {
+  const { limit, windowSeconds } = AGENT_RATE_LIMITS[kind]
+  const result = checkMemoryRateLimit(`agent_${kind}:${identifier}`, limit, windowSeconds)
+  if (result.allowed) return null
+  return Response.json(
+    { error: 'Rate limit exceeded', code: 'RATE_LIMIT_EXCEEDED', limit, retryAfterSeconds: result.resetSeconds },
+    { status: 429, headers: { 'Retry-After': String(result.resetSeconds) } }
+  )
+}
 const MIN_TOKEN_LENGTH = 24
 
 // Keep in sync with services/opendots-overlay/src/server/conduit-tools.ts.

@@ -4,8 +4,8 @@ import { NextRequest } from 'next/server'
 import { isAllowedOpenDotsRoute } from '@/lib/server/opendots-proxy'
 import { GET as proxyGet, POST as proxyPost } from '@/app/api/agents/opendots/[...path]/route'
 import { GET as listGet } from '@/app/api/agents/proposals/route'
-import { POST as bridgePost } from '@/app/api/agent-bridge/proposals/route'
-import { GET as overviewGet } from '@/app/api/agent-bridge/overview/route'
+import { POST as bridgePost } from '@/app/api/webhooks/agent-bridge/proposals/route'
+import { GET as overviewGet } from '@/app/api/webhooks/agent-bridge/overview/route'
 
 const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) })
 const env = { ...process.env }
@@ -108,10 +108,10 @@ describe('/api/agents/proposals', () => {
   })
 })
 
-describe('/api/agent-bridge', () => {
+describe('/api/webhooks/agent-bridge', () => {
   const token = 'b'.repeat(40)
   const bridgeRequest = (body: unknown, auth = `Bearer ${token}`) =>
-    new NextRequest('http://localhost:3000/api/agent-bridge/proposals', {
+    new NextRequest('http://localhost:3000/api/webhooks/agent-bridge/proposals', {
       method: 'POST',
       headers: { authorization: auth, 'content-type': 'application/json' },
       body: JSON.stringify(body),
@@ -120,7 +120,7 @@ describe('/api/agent-bridge', () => {
   it('rejects calls without the bridge token, including user sessions', async () => {
     process.env.CONDUIT_AGENT_BRIDGE_TOKEN = token
     assert.equal((await bridgePost(bridgeRequest({}, 'Bearer wrong'))).status, 401)
-    const asOperator = new NextRequest('http://localhost:3000/api/agent-bridge/overview', {
+    const asOperator = new NextRequest('http://localhost:3000/api/webhooks/agent-bridge/overview', {
       headers: { 'x-test-role': 'admin' },
     })
     assert.equal((await overviewGet(asOperator)).status, 401)

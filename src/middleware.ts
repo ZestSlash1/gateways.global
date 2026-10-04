@@ -48,8 +48,6 @@ const ALLOWED_PREFIXES = [
   '/api/track/',
   '/api/webhooks/',
   '/api/cron/',
-  // OpenDots machine calls; the routes verify CONDUIT_AGENT_BRIDGE_TOKEN themselves.
-  '/api/agent-bridge/',
   '/_next/',
   '/public/',
 ]

@@ -46,18 +46,21 @@ async function bridgeRequest(
   path: string,
   init: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal } = {},
 ) {
-  const response = await fetch(`${config.url}/api/agent-bridge/${path}`, {
-    method: init.method ?? 'GET',
-    headers: {
-      Authorization: `Bearer ${config.token}`,
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+  const response = await fetch(
+    `${config.url}/api/webhooks/agent-bridge/${path}`,
+    {
+      method: init.method ?? 'GET',
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+      signal: init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)])
+        : AbortSignal.timeout(15_000),
+      redirect: 'error',
     },
-    body: init.body ? JSON.stringify(init.body) : undefined,
-    signal: init.signal
-      ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)])
-      : AbortSignal.timeout(15_000),
-    redirect: 'error',
-  });
+  );
   const payload = (await response.json().catch(() => null)) as unknown;
   if (!response.ok) {
     const message =

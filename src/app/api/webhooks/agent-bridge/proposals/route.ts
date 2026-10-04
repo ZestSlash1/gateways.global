@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { checkRateLimit } from '@/app/api/_lib/rate-limit'
 import {
   BridgeUnavailableError,
+  agentRateLimit,
   createProposal,
   listProposals,
   proposalInputSchema,
@@ -58,8 +58,8 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const limit = await checkRateLimit('agent_proposal', parsed.data.dotId)
-  if (limit.errorResponse) return limit.errorResponse
+  const limited = agentRateLimit('proposal', parsed.data.dotId)
+  if (limited) return limited
 
   try {
     const proposal = await createProposal(parsed.data)

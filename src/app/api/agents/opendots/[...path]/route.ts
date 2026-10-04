@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
-import { enforceRateLimit } from '@/app/api/_lib/rate-limit'
+import { agentRateLimit } from '@/lib/server/agent-bridge'
 import { forwardToOpenDots } from '@/lib/server/opendots-proxy'
 
 export const runtime = 'nodejs'
@@ -22,8 +22,8 @@ export async function POST(req: NextRequest, { params }: RouteContext<'/api/agen
   const auth = await requireRole(req, 'operator')
   if (auth.errorResponse) return auth.errorResponse
 
-  const rateLimit = await enforceRateLimit(req, 'agent_turn', auth.user.id)
-  if (rateLimit.errorResponse) return rateLimit.errorResponse
+  const limited = agentRateLimit('turn', auth.user.id)
+  if (limited) return limited
 
   const body = await req.json().catch(() => null)
   if (!body || typeof body !== 'object') {

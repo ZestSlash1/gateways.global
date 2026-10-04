@@ -19,7 +19,7 @@ Operator browser ──> Conduit (Next.js, :3100 behind Caddy)
                       │  TanStack AI ──> api.anthropic.com/v1 (OpenAI-compatible) ──> Claude
                       │  conduit_* tools
                       ▼
-                  Conduit /api/agent-bridge/*     Bearer CONDUIT_AGENT_BRIDGE_TOKEN
+                  Conduit /api/webhooks/agent-bridge/*     Bearer CONDUIT_AGENT_BRIDGE_TOKEN
                       overview (read-only) · proposals (insert pending only)
                       ▼
                   Supabase: agent_action_proposals, audit_log
@@ -53,6 +53,13 @@ approve, reject, expiry, and failure goes to `audit_log`; Dots appear as
 decided is a conditional update, so a proposal runs at most once. The stored
 payload is validated again before it runs. Dots get 20 proposals per hour, and
 each operator gets 6 prompts per minute through Conduit.
+
+The production server's Conduit has uncommitted changes of its own
+(middleware, auth, layout), so this feature adds only new files there and edits
+none. That's why the bridge sits under `/api/webhooks/` (already allowed
+through by the middleware), why the rate limits live in the new routes, and why
+`/agents` isn't linked in the server's navigation: open
+https://mail.gateways.global/agents directly.
 
 Not proxied through Conduit, on purpose: Dot permissions, computer
 start/stop/actions, settings, and the AG-UI runtime. Manage those in the
