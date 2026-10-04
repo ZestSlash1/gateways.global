@@ -70,9 +70,18 @@ describe('Telegram Bot C2', () => {
     assert.match(response, /2 campaigns resumed/i)
   })
 
-  it('responds to /dots with summary of active personas', async () => {
+  it('responds to /dots with summary of active personas and capacity', async () => {
     const response = await handleTelegramCommand('/dots', '123456789', mockContext)
+    assert.match(response, /OpenDots Outreach Fleet/i)
+    assert.match(response, /Capacity: <b>40\/day<\/b>/i)
     assert.match(response, /Deliverability/i)
     assert.match(response, /hello@getgatewaysglobal\.com/i)
   })
+
+  it('responds to /fleet as an alias for /dots', async () => {
+    const response = await handleTelegramCommand('/fleet', '123456789', mockContext)
+    assert.match(response, /OpenDots Outreach Fleet/i)
+    assert.match(response, /Capacity:/i)
+  })
 })
+

@@ -124,16 +124,31 @@ export async function getDefaultTelegramContext(): Promise<TelegramContext> {
       return { resumedCampaigns: data?.length ?? 0, success: true }
     },
     getDotsList: async () => {
+      try {
+        const { listFleetAgents } = await import('@/lib/server/fleet-service')
+        const fleet = await listFleetAgents()
+        if (fleet.length > 0) {
+          return fleet.map((f) => ({
+            name: f.displayName,
+            email: f.email,
+            status: f.isActive ? 'active' : 'paused',
+            sentToday: f.sentToday || 0,
+          }))
+        }
+      } catch (err) {
+        console.warn('[telegram-bot] Could not load fleet agents, falling back to mailboxes:', err)
+      }
+
       const { data } = await supabase
         .from('mailboxes')
-        .select('email, label, status')
+        .select('email, label, status, sent_today')
         .order('email', { ascending: true })
 
-      return ((data ?? []) as { email: string; label?: string | null; status: string }[]).map((m) => ({
+      return ((data ?? []) as any[]).map((m) => ({
         name: m.label || m.email.split('@')[0],
         email: m.email,
         status: m.status,
-        sentToday: 0,
+        sentToday: m.sent_today || 0,
       }))
     },
   }
@@ -181,13 +196,19 @@ export async function handleTelegramCommand(
       return `▶️ <b>Fleet resumed.</b> ${res.resumedCampaigns} campaigns resumed. Sending is active.`
     }
 
-    case '/dots': {
+    case '/dots':
+    case '/fleet': {
       const dots = await context.getDotsList()
+      const activeCount = dots.filter((d) => d.status === 'active' || d.status === 'warming').length
+      const totalSentToday = dots.reduce((sum, d) => sum + (d.sentToday || 0), 0)
+      const dailyCapacity = activeCount * 20
       const lines = dots.map(
-        (d, i) => `${i + 1}. <b>${d.name}</b> (<code>${d.email}</code>) — ${d.status}`,
+        (d, i) => `${i + 1}. <b>${d.name}</b> (<code>${d.email}</code>) — ${d.sentToday || 0} sent (${d.status})`,
       )
       return [
-        `👥 <b>Active Dot Personas (${dots.length})</b>`,
+        `👥 <b>OpenDots Outreach Fleet (${dots.length} Dots)</b>`,
+        `⚡ Active: <b>${activeCount}</b> | Capacity: <b>${dailyCapacity}/day</b>`,
+        `📊 Sent Today: <b>${totalSentToday}</b> / 1,000 target`,
         ``,
         ...lines.slice(0, 30),
         dots.length > 30 ? `<i>...and ${dots.length - 30} more</i>` : '',
