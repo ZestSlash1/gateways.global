@@ -11,8 +11,8 @@
 #   WITH_COMPUTERS=1 bash scripts/opendots/deploy.sh   # also Dot computers
 #
 # The first run creates /opt/opendots/.env with random tokens and stops so you
-# can add INTELLIGENCE_API_KEY and OPENAI_API_KEY (your Anthropic key). Re-run
-# afterwards. Re-running is safe: every step is idempotent.
+# can add INTELLIGENCE_API_KEY and a model key (the home gateway's chat token in
+# OMNIROUTE_API_KEY and BONSAI_API_KEY). Re-run afterwards. Re-running is safe: every step is idempotent.
 set -euo pipefail
 
 SERVER="${SERVER:-gateways-global-mail}"
@@ -30,10 +30,12 @@ cd "$ROOT"
 git fetch -q origin main 2>/dev/null || echo "warning: could not reach GitHub; using the local copy of origin/main."
 BASE="${BASE:-$(git merge-base HEAD origin/main)}"
 
-# Conduit files this change ships. ADDED must be absent on the server or already
-# at HEAD; MODIFIED must match the server's copy at BASE or HEAD. The server's
-# Conduit has uncommitted changes of its own (middleware, auth, layout), so this
-# feature deliberately ships only new files and edits nothing that exists there.
+# Conduit files this change ships. ADDED must be absent on the server, already
+# at HEAD, or a version an earlier deploy of this branch shipped; MODIFIED must
+# match the server's copy at BASE or HEAD. The server's Conduit has uncommitted
+# changes of its own (middleware, auth, layout), so this feature ships only new
+# files. The one exception, the navbar's Agents tab, is an in-place two-line
+# insert by add-agents-nav.mjs (step 5), never a copy of git's navbar.
 MODIFIED=()
 ADDED=(
   src/lib/server/agent-bridge.ts
@@ -45,7 +47,14 @@ ADDED=(
   src/app/api/webhooks/agent-bridge/proposals/route.ts
   src/app/agents/page.tsx
   src/components/agents/ProposalQueue.tsx
+  src/components/agents/agents-api.ts
+  src/components/agents/DotsPanel.tsx
+  src/components/agents/DotEditor.tsx
+  src/components/agents/DotChat.tsx
+  src/components/agents/AutomationsPanel.tsx
+  src/components/agents/WorkspacePanel.tsx
 )
+NAVBAR=src/components/layout/AppNavbar.tsx
 MIGRATION=supabase/migrations/20261003_agent_action_proposals.sql
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -73,6 +82,9 @@ for f in "${MODIFIED[@]}" "${ADDED[@]}"; do
   if [ "$remote" = "$head_sha" ]; then continue; fi
   if [ "$remote" = "absent" ] && [ "$base_sha" = "missing" ]; then continue; fi
   if [ "$remote" = "$base_sha" ]; then continue; fi
+  # A version this branch committed (an earlier deploy of this feature) is ours to replace.
+  shipped="$(git rev-list "$BASE..HEAD" -- "$f" | while read -r c; do blob_sha "$c" "$f"; done)"
+  if [ "$remote" != absent ] && grep -qxF "$remote" <<<"$shipped"; then continue; fi
   echo "  server copy differs from git: $f" >&2
   conflicts=1
 done
@@ -110,13 +122,14 @@ rm -f "/tmp/opendots-$STAMP.tgz"
 bash "$OD_DIR/init-env.sh" "$OD_DIR/conduit.env.example" "$OD_DIR/.env"
 REMOTE
 
-if ! ssh "$SERVER" "grep -Eq '^INTELLIGENCE_API_KEY=.+' $OD_DIR/.env && grep -Eq '^OPENAI_API_KEY=.+' $OD_DIR/.env"; then
+if ! ssh "$SERVER" "grep -Eq '^INTELLIGENCE_API_KEY=.+' $OD_DIR/.env && grep -Eq '^(OMNIROUTE|BONSAI|OPENAI)_API_KEY=.+' $OD_DIR/.env"; then
   cat <<EOF
 
 Stopped before starting anything: $OD_DIR/.env needs your keys.
   ssh -t $SERVER nano $OD_DIR/.env
     INTELLIGENCE_API_KEY=<CopilotKit Intelligence project key>
-    OPENAI_API_KEY=<your Anthropic API key>
+    OMNIROUTE_BASE_URL / BONSAI_BASE_URL=<home gateway URLs>
+    OMNIROUTE_API_KEY / BONSAI_API_KEY=<the gateway's ARO_CHAT_TOKEN>
 Then re-run: bash scripts/opendots/deploy.sh
 EOF
   exit 0
@@ -158,12 +171,13 @@ say "5/6 Deploy Conduit changes"
 # autocrlf off: ship the committed LF content, not a Windows checkout's CRLF.
 git -c core.autocrlf=false archive --format=tar HEAD -- "${MODIFIED[@]}" "${ADDED[@]}" | gzip > "$WORK/conduit.tgz"
 scp -q "$WORK/conduit.tgz" "$SERVER:/tmp/conduit-agents-$STAMP.tgz"
-ssh "$SERVER" "bash -s -- $(printf '%q ' "$APP_DIR" "$OD_DIR" "$STAMP" "${MODIFIED[@]}" "${ADDED[@]}")" <<'REMOTE'
+scp -q scripts/opendots/add-agents-nav.mjs "$SERVER:/tmp/add-agents-nav-$STAMP.mjs"
+ssh "$SERVER" "bash -s -- $(printf '%q ' "$APP_DIR" "$OD_DIR" "$STAMP" "$NAVBAR" "${MODIFIED[@]}" "${ADDED[@]}")" <<'REMOTE'
 set -euo pipefail
-APP_DIR="$1"; OD_DIR="$2"; STAMP="$3"; shift 3
+APP_DIR="$1"; OD_DIR="$2"; STAMP="$3"; NAVBAR="$4"; shift 4
 cd "$APP_DIR"
 existing=()
-for f in "$@"; do [ -f "$f" ] && existing+=("$f"); done
+for f in "$@" "$NAVBAR"; do [ -f "$f" ] && existing+=("$f"); done
 backup="/root/conduit-backup-$STAMP.tgz"
 tar -czf "$backup" .env.local "${existing[@]}"
 
@@ -177,6 +191,9 @@ add_env CONDUIT_AGENT_BRIDGE_TOKEN "$(get CONDUIT_AGENT_BRIDGE_TOKEN)"
 
 tar -xzf "/tmp/conduit-agents-$STAMP.tgz"
 rm -f "/tmp/conduit-agents-$STAMP.tgz"
+# Agents tab: a two-line insert into the server's own navbar; skips itself if the anchors moved.
+[ -f "$NAVBAR" ] && node "/tmp/add-agents-nav-$STAMP.mjs" "$NAVBAR"
+rm -f "/tmp/add-agents-nav-$STAMP.mjs"
 if ! npm run build > "/root/conduit-build-$STAMP.log" 2>&1; then
   echo "Build failed (log: /root/conduit-build-$STAMP.log). Restoring the previous files; service not restarted." >&2
   for f in "$@"; do

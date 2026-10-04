@@ -1,125 +1,95 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { ProposalQueue } from '@/components/agents/ProposalQueue'
-import { Bot, Send, FileText, RefreshCw, AlertTriangle } from 'lucide-react'
+import { DotsPanel } from '@/components/agents/DotsPanel'
+import { DotChat } from '@/components/agents/DotChat'
+import { AutomationsPanel } from '@/components/agents/AutomationsPanel'
+import { WorkspacePanel } from '@/components/agents/WorkspacePanel'
+import {
+  agentsApi,
+  errorText,
+  secondaryButton,
+  useSessionRole,
+  type AppState,
+  type Automation,
+  type ModelCatalog,
+  type Workspace,
+} from '@/components/agents/agents-api'
+import { Bot, MessageSquare, Clock, ShieldCheck, Settings2, RefreshCw, AlertTriangle } from 'lucide-react'
 
-interface Dot {
-  id: string
-  name: string
-  instructions: string
-  spaceId: string
-  spaceIds: string[]
-}
-
-interface Space {
-  id: string
-  name: string
-}
-
-interface Workspace {
-  dots: Dot[]
-  spaces: Space[]
-  setup: { intelligence: boolean; model: boolean; missing: string[] }
-}
-
-interface PageSummary {
-  id: string
-  spaceId: string
-  title: string
-  content?: string
-  updatedAt: number
-}
-
-async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { cache: 'no-store', ...init })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-  return data as T
-}
+const TABS = [
+  { id: 'dots', label: 'Dots', icon: Bot },
+  { id: 'chat', label: 'Chat', icon: MessageSquare },
+  { id: 'automations', label: 'Automations', icon: Clock },
+  { id: 'approvals', label: 'Approvals', icon: ShieldCheck },
+  { id: 'workspace', label: 'Workspace', icon: Settings2 },
+] as const
+type Tab = (typeof TABS)[number]['id']
 
 export default function AgentsPage() {
+  const role = useSessionRole()
+  const canEdit = role === 'admin'
+  const [tab, setTab] = useState<Tab>('dots')
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null)
+  const [dotModels, setDotModels] = useState<Record<string, string>>({})
+  const [automations, setAutomations] = useState<Automation[]>([])
+  const [appState, setAppState] = useState<AppState | null>(null)
   const [dotId, setDotId] = useState('')
-  const [prompt, setPrompt] = useState('')
-  const [threadId, setThreadId] = useState<string | undefined>()
-  const [reply, setReply] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
-  const [turnError, setTurnError] = useState<string | null>(null)
-  const [pages, setPages] = useState<PageSummary[]>([])
-  const [openPage, setOpenPage] = useState<PageSummary | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshKey, setRefreshKey] = useState(0)
 
-  const [workspaceKey, setWorkspaceKey] = useState(0)
-  const [pagesKey, setPagesKey] = useState(0)
+  // Called from event handlers; the effect below does the loading.
+  const reload = useCallback(() => {
+    setLoading(true)
+    setRefreshKey((key) => key + 1)
+  }, [])
 
   useEffect(() => {
     let cancelled = false
-    getJson<Workspace>('/api/agents/opendots/workspace')
-      .then((data) => {
-        if (cancelled) return
-        setWorkspace(data)
+    Promise.allSettled([
+      agentsApi<Workspace>('workspace'),
+      agentsApi<ModelCatalog>('conduit/models'),
+      agentsApi<Record<string, string>>('conduit/dot-models'),
+      agentsApi<Automation[]>('conduit/automations'),
+      agentsApi<AppState>('state'),
+    ]).then(([ws, models, perDot, tasks, state]) => {
+      if (cancelled) return
+      if (ws.status === 'fulfilled') {
+        setWorkspace(ws.value)
         setWorkspaceError(null)
-        setDotId((current) => current || data.dots[0]?.id || '')
-      })
-      .catch((err) => {
-        if (!cancelled) setWorkspaceError(err instanceof Error ? err.message : String(err))
-      })
+        setDotId((current) =>
+          current && ws.value.dots.some((dot) => dot.id === current) ? current : (ws.value.dots[0]?.id ?? '')
+        )
+      } else {
+        setWorkspaceError(errorText(ws.reason))
+      }
+      if (models.status === 'fulfilled') setCatalog(models.value)
+      if (perDot.status === 'fulfilled') setDotModels(perDot.value)
+      if (tasks.status === 'fulfilled') setAutomations(tasks.value)
+      if (state.status === 'fulfilled') setAppState(state.value)
+      setLoading(false)
+    })
     return () => {
       cancelled = true
     }
-  }, [workspaceKey])
+  }, [refreshKey])
 
-  const selectedDot = workspace?.dots.find((d) => d.id === dotId)
-  const spaceId = selectedDot?.spaceId
-
+  // Automations change on their own as they run; refresh while that tab is open.
   useEffect(() => {
-    if (!spaceId) return
-    let cancelled = false
-    getJson<PageSummary[]>(`/api/agents/opendots/spaces/${encodeURIComponent(spaceId)}/pages`)
-      .then((data) => {
-        if (!cancelled) setPages(data)
-      })
-      .catch(() => {
-        if (!cancelled) setPages([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [spaceId, pagesKey])
-
-  const selectDot = (id: string) => {
-    setDotId(id)
-    setThreadId(undefined)
-    setReply(null)
-    setOpenPage(null)
-    setPages([])
-  }
-
-  const send = async () => {
-    if (!dotId || prompt.trim().length < 3) return
-    setSending(true)
-    setTurnError(null)
-    try {
-      const data = await getJson<{ threadId: string; text: string }>('/api/agents/opendots/conduit/turn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dotId, prompt: prompt.trim(), threadId }),
-      })
-      setThreadId(data.threadId)
-      setReply(data.text)
-      setPrompt('')
-      setPagesKey((key) => key + 1)
-    } catch (err) {
-      setTurnError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSending(false)
-    }
-  }
+    if (tab !== 'automations') return
+    const timer = setInterval(() => {
+      agentsApi<Automation[]>('conduit/automations').then(setAutomations).catch(() => {})
+    }, 20_000)
+    return () => clearInterval(timer)
+  }, [tab])
 
   const missing = workspace?.setup.missing ?? []
+  const paused = appState?.settings.paused ?? false
 
   return (
     <div className="space-y-6">
@@ -135,15 +105,18 @@ export default function AgentsPage() {
             <Badge variant="outline" className="text-[10px] bg-rose-50 text-rose-700 border-rose-200">OpenDots offline</Badge>
           ) : missing.length ? (
             <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">Setup required</Badge>
+          ) : paused ? (
+            <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">All Dots paused</Badge>
           ) : workspace ? (
             <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">OpenDots connected</Badge>
           ) : null}
-          <button
-            type="button"
-            onClick={() => setWorkspaceKey((key) => key + 1)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-600 hover:bg-slate-50 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          {role && (
+            <Badge variant="outline" className="text-[10px] text-slate-500 border-slate-200">
+              {canEdit ? 'Admin: can edit' : 'Read and run only'}
+            </Badge>
+          )}
+          <button type="button" onClick={reload} className={secondaryButton}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
         </div>
       </div>
@@ -160,90 +133,69 @@ export default function AgentsPage() {
         </Card>
       )}
 
-      <ProposalQueue />
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card className="card-opaque p-6 rounded-2xl space-y-4">
-          <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-            <Bot className="w-4 h-4 text-indigo-600" /> Ask a Dot
-          </h3>
-          <select
-            value={dotId}
-            onChange={(e) => selectDot(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-            aria-label="Dot"
+      <div role="tablist" aria-label="Agents sections" className="flex flex-wrap gap-1 border-b border-slate-200">
+        {TABS.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 -mb-px border-b-2 text-xs font-semibold cursor-pointer ${
+              tab === id ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
           >
-            {(workspace?.dots ?? []).map((dot) => (
-              <option key={dot.id} value={dot.id}>
-                {dot.name}
-              </option>
-            ))}
-          </select>
-          {selectedDot && <p className="text-[11px] text-slate-500 line-clamp-2">{selectedDot.instructions}</p>}
-          <textarea
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            rows={4}
-            maxLength={4000}
-            placeholder="e.g. Review today's bounce rates and propose pausing any campaign above 2%."
-            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-          />
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[11px] text-slate-400">
-              {threadId ? 'Continuing this conversation' : 'Starts a new conversation'}
-            </span>
-            <button
-              type="button"
-              onClick={send}
-              disabled={sending || !dotId || prompt.trim().length < 3 || missing.length > 0}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5" /> {sending ? 'Working…' : 'Send'}
-            </button>
-          </div>
-          {turnError && (
-            <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{turnError}</div>
-          )}
-          {reply && (
-            <div className="text-sm text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 whitespace-pre-wrap max-h-96 overflow-auto">
-              {reply}
-            </div>
-          )}
-        </Card>
-
-        <Card className="card-opaque p-6 rounded-2xl space-y-4">
-          <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-indigo-600" /> Dot output pages
-          </h3>
-          {!selectedDot ? (
-            <p className="text-xs text-slate-500">Select a Dot to see the pages in its Space.</p>
-          ) : pages.length === 0 ? (
-            <p className="text-xs text-slate-500">No pages in this Dot&apos;s Space yet.</p>
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {pages.map((page) => (
-                <li key={page.id}>
-                  <button
-                    type="button"
-                    onClick={() => setOpenPage(openPage?.id === page.id ? null : page)}
-                    className="w-full text-left py-2 text-sm text-slate-700 hover:text-indigo-700 cursor-pointer"
-                  >
-                    {page.title}
-                    <span className="block text-[11px] text-slate-400">
-                      Updated {new Date(page.updatedAt).toLocaleString()}
-                    </span>
-                  </button>
-                  {openPage?.id === page.id && (
-                    <pre className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3 whitespace-pre-wrap max-h-96 overflow-auto mb-2">
-                      {page.content ?? ''}
-                    </pre>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
+            <Icon className="w-3.5 h-3.5" /> {label}
+            {id === 'automations' && automations.some((task) => task.status === 'running') && (
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" aria-label="running" />
+            )}
+          </button>
+        ))}
       </div>
+
+      {tab === 'approvals' ? (
+        <ProposalQueue />
+      ) : !workspace ? (
+        <Card className="card-opaque p-6 rounded-2xl text-xs text-slate-500">
+          {workspaceError ? 'OpenDots is not reachable right now.' : 'Loading Dots…'}
+        </Card>
+      ) : tab === 'dots' ? (
+        <DotsPanel
+          workspace={workspace}
+          catalog={catalog}
+          dotModels={dotModels}
+          automations={automations}
+          canEdit={canEdit}
+          onChanged={reload}
+          onChat={(id) => {
+            setDotId(id)
+            setTab('chat')
+          }}
+        />
+      ) : tab === 'chat' ? (
+        workspace.dots.length === 0 ? (
+          <Card className="card-opaque p-6 rounded-2xl text-xs text-slate-500">Create a Dot on the Dots tab first.</Card>
+        ) : (
+          <DotChat
+            key={dotId}
+            workspace={workspace}
+            dotId={dotId}
+            dotModels={dotModels}
+            blocked={missing.length > 0 || paused}
+            onDotChange={setDotId}
+          />
+        )
+      ) : tab === 'automations' ? (
+        <AutomationsPanel
+          workspace={workspace}
+          automations={automations}
+          settings={appState?.settings ?? null}
+          canEdit={canEdit}
+          onChanged={reload}
+        />
+      ) : (
+        <WorkspacePanel state={appState} canEdit={canEdit} onChanged={reload} />
+      )}
     </div>
   )
 }

@@ -16,7 +16,9 @@ Operator browser ──> Conduit (Next.js, :3100 behind Caddy)
                       ▼
                   OpenDots app (Docker, 127.0.0.1:4310)
                       │  CopilotKit runtime + AG-UI ──> CopilotKit Intelligence (threads)
-                      │  TanStack AI ──> api.anthropic.com/v1 (OpenAI-compatible) ──> Claude
+                      │  TanStack AI ──> home gateway (Tailscale Funnel, chat-only token)
+                      │                    ├─ /omniroute/v1 ──> OmniRoute (default: auto/best-free)
+                      │                    └─ /v1 ──> Bonsai on llama-server (fallback)
                       │  conduit_* tools
                       ▼
                   Conduit /api/webhooks/agent-bridge/*     Bearer CONDUIT_AGENT_BRIDGE_TOKEN
@@ -55,15 +57,50 @@ payload is validated again before it runs. Dots get 20 proposals per hour, and
 each operator gets 6 prompts per minute through Conduit.
 
 The production server's Conduit has uncommitted changes of its own
-(middleware, auth, layout), so this feature adds only new files there and edits
-none. That's why the bridge sits under `/api/webhooks/` (already allowed
-through by the middleware), why the rate limits live in the new routes, and why
-`/agents` isn't linked in the server's navigation: open
-https://mail.gateways.global/agents directly.
+(middleware, auth, layout), so this feature adds only new files there. That's
+why the bridge sits under `/api/webhooks/` (already allowed through by the
+middleware) and why the rate limits live in the new routes. The one in-place
+edit is the **Agents** tab in the navbar: `scripts/opendots/add-agents-nav.mjs`
+inserts two lines into the server's own `AppNavbar.tsx` (backed up first) and
+changes nothing if its anchors are gone.
 
-Not proxied through Conduit, on purpose: Dot permissions, computer
-start/stop/actions, settings, and the AG-UI runtime. Manage those in the
-OpenDots UI, which you open over an SSH tunnel with the owner token.
+## The /agents page
+
+| Tab | What it does | Who |
+|---|---|---|
+| Dots | Create and edit Dots: name, role instructions, model, main Space (or a new one), extra Spaces, web research, shared preferences, computer apps (when computers are enabled) | view: operator, edit: admin |
+| Chat | Ask a Dot; its Space's output pages | operator |
+| Automations | Scheduled or one-off prompts a Dot runs on its own, in their own conversation. Run now, pause/resume, cancel, change schedule, read each run's result | run/pause/cancel: operator, create/reschedule: admin |
+| Approvals | The proposal queue | operator |
+| Workspace | Pause all Dots, global research and preference switches, shared preferences | admin |
+
+Automations need research allowed on the Workspace tab (upstream's rule).
+OpenDots has no delete for Dots. Proxied writes are rate limited to 30 per
+minute per user; chat turns and "run now" share the 6 per minute prompt limit.
+
+Not proxied through Conduit, on purpose: computer start/stop/takeover/actions,
+voice calls, raw conversations, and the AG-UI runtime. Use the OpenDots UI over
+an SSH tunnel with the owner token for those.
+
+## Models
+
+Dots talk OpenAI chat-completions through `services/opendots-overlay/src/server/model-sources.ts`:
+
+- `OPENDOTS_MODEL=omniroute::auto/best-free` is the default and
+  `OPENDOTS_FALLBACK_MODEL=bonsai::bonsai-2-27b` the fallback. A model is
+  `<source>::<model id>`, with sources `omniroute`, `bonsai`, and `openai`.
+- A request goes to the Dot's model first. If that source is unreachable,
+  sends no headers within 30 s, or answers 408, 429, or 5xx, the same request
+  is replayed once on the other model. Other errors surface as they are.
+- Each Dot can have its own model (Dots tab), stored in the
+  `conduit_dot_models` table of OpenDots' SQLite file. `GET /api/conduit/models`
+  lists every tool-calling model from all sources.
+- OmniRoute and Bonsai both run on the owner's home PC behind
+  `ai-summary-app/tools/gateway`, reached over Tailscale Funnel with its
+  chat-only `ARO_CHAT_TOKEN` (model lists and chat, nothing else). When that PC
+  is off, Dots cannot answer.
+- `OPENDOTS_RUN_TIMEOUT_MS=240000` gives a run time for a sleeping Bonsai
+  (16–26 s to wake); upstream's default is 90 s.
 
 ## Deploy to the server
 
@@ -84,7 +121,9 @@ run it again:
 ```bash
 ssh -t gateways-global-mail nano /opt/opendots/.env
 #   INTELLIGENCE_API_KEY=...   (CopilotKit Intelligence project key)
-#   OPENAI_API_KEY=...         (your Anthropic API key; base URL and model are preset)
+#   OMNIROUTE_BASE_URL=https://<home gateway>/omniroute/v1
+#   BONSAI_BASE_URL=https://<home gateway>/v1
+#   OMNIROUTE_API_KEY= and BONSAI_API_KEY=   (both the gateway's ARO_CHAT_TOKEN)
 bash scripts/opendots/deploy.sh
 ```
 
@@ -162,9 +201,12 @@ scripts/opendots/prepare.sh --tree-only   # fails loudly if the patch no longer 
 cd services/.opendots-build && npm ci && npm run typecheck && npm test
 ```
 
-Then commit the submodule bump and redeploy. The upstream edits are limited to
-`services/opendots-overlay/patches/0001-conduit-bridge.patch` (two imports, two
-mount lines, one prompt sentence). The rest of the integration is new files.
+Then commit the submodule bump and redeploy. The upstream edits are limited to two patches in
+`services/opendots-overlay/patches/`: `0001-conduit-bridge.patch` (two imports,
+two mount lines, one prompt sentence) and `0002-model-sources.patch` (model
+config, fallback fetch, per-Dot model, run timeout, in `index.ts`,
+`platform-config.ts`, `dot-agent.ts`, `research.ts`). The rest of the
+integration is new files.
 
 ## Tests
 

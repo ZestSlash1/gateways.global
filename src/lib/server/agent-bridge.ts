@@ -24,6 +24,8 @@ export const PROPOSAL_TTL_MS = 72 * 60 * 60 * 1000
 export const AGENT_RATE_LIMITS = {
   turn: { limit: 6, windowSeconds: 60 },
   proposal: { limit: 20, windowSeconds: 3600 },
+  // Admin edits on /agents (Dots, Spaces, schedules, settings, preferences).
+  config: { limit: 30, windowSeconds: 60 },
 } as const
 
 /** Returns a 429 Response when over the limit, otherwise null. */

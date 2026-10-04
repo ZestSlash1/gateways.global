@@ -1,8 +1,8 @@
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { NextRequest } from 'next/server'
-import { isAllowedOpenDotsRoute } from '@/lib/server/opendots-proxy'
-import { GET as proxyGet, POST as proxyPost } from '@/app/api/agents/opendots/[...path]/route'
+import { findOpenDotsRoute, isAllowedOpenDotsRoute } from '@/lib/server/opendots-proxy'
+import { GET as proxyGet, POST as proxyPost, PUT as proxyPut } from '@/app/api/agents/opendots/[...path]/route'
 import { GET as listGet } from '@/app/api/agents/proposals/route'
 import { POST as bridgePost } from '@/app/api/webhooks/agent-bridge/proposals/route'
 import { GET as overviewGet } from '@/app/api/webhooks/agent-bridge/overview/route'
@@ -17,15 +17,43 @@ afterEach(() => {
 })
 
 describe('OpenDots proxy allowlist', () => {
-  it('exposes read endpoints and the turn endpoint only', () => {
+  it('exposes reads, turns, Dot management, and automations', () => {
     assert.equal(isAllowedOpenDotsRoute('GET', 'workspace'), true)
     assert.equal(isAllowedOpenDotsRoute('GET', 'spaces/abc/pages/p1'), true)
     assert.equal(isAllowedOpenDotsRoute('POST', 'conduit/turn'), true)
+    assert.equal(isAllowedOpenDotsRoute('POST', 'dots'), true)
+    assert.equal(isAllowedOpenDotsRoute('PUT', 'dots/abc'), true)
+    assert.equal(isAllowedOpenDotsRoute('PUT', 'conduit/dots/abc/model'), true)
+    assert.equal(isAllowedOpenDotsRoute('POST', 'conduit/automations'), true)
+    assert.equal(isAllowedOpenDotsRoute('POST', 'tasks/t1/actions'), true)
+    assert.equal(isAllowedOpenDotsRoute('DELETE', 'memories/m1'), true)
+  })
+
+  it('keeps computer control, the runtime, and traversal out', () => {
     assert.equal(isAllowedOpenDotsRoute('POST', 'dots/abc/computer/start'), false)
     assert.equal(isAllowedOpenDotsRoute('POST', 'dots/abc/computer/actions'), false)
+    assert.equal(isAllowedOpenDotsRoute('POST', 'dots/abc/computer/take'), false)
     assert.equal(isAllowedOpenDotsRoute('GET', 'copilotkit/info'), false)
     assert.equal(isAllowedOpenDotsRoute('GET', 'spaces/../settings/pages'), false)
     assert.equal(isAllowedOpenDotsRoute('POST', 'workspace'), false)
+    assert.equal(isAllowedOpenDotsRoute('DELETE', 'dots/abc'), false)
+    assert.equal(isAllowedOpenDotsRoute('POST', 'conversations'), false)
+  })
+
+  it('requires an admin to configure and an operator to read or run', () => {
+    assert.equal(findOpenDotsRoute('GET', 'conduit/automations')?.role, 'operator')
+    assert.equal(findOpenDotsRoute('POST', 'tasks/t1/actions')?.role, 'operator')
+    for (const [method, path] of [
+      ['POST', 'dots'],
+      ['PUT', 'dots/abc'],
+      ['PUT', 'conduit/dots/abc/model'],
+      ['PATCH', 'settings'],
+      ['POST', 'conduit/automations'],
+      ['PUT', 'tasks/t1/schedule'],
+      ['DELETE', 'memories/m1'],
+    ]) {
+      assert.equal(findOpenDotsRoute(method, path)?.role, 'admin', `${method} ${path}`)
+    }
   })
 })
 
@@ -36,6 +64,26 @@ describe('/api/agents/opendots proxy', () => {
       ctx(['workspace'])
     )
     assert.equal(res.status, 403)
+  })
+
+  it('refuses Dot edits from an operator before reaching OpenDots', async () => {
+    process.env.OPENDOTS_URL = 'http://127.0.0.1:4310'
+    process.env.OPENDOTS_OWNER_TOKEN = 'o'.repeat(48)
+    let called = false
+    globalThis.fetch = (async () => {
+      called = true
+      return new Response('{}')
+    }) as unknown as typeof fetch
+    const res = await proxyPut(
+      new NextRequest('http://localhost:3000/api/agents/opendots/dots/dot-1', {
+        method: 'PUT',
+        headers: { 'x-test-role': 'operator', 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'X', instructions: 'Do things.', researchAllowed: false, memoryAllowed: false }),
+      }),
+      ctx(['dots', 'dot-1'])
+    )
+    assert.equal(res.status, 403)
+    assert.equal(called, false)
   })
 
   it('reports missing configuration instead of failing silently', async () => {
