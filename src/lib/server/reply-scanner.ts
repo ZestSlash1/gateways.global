@@ -176,7 +176,7 @@ export async function scanForReplies(now: Date = new Date()): Promise<ReplyScanR
   const imapPort = Number(process.env.BOUNCE_IMAP_PORT?.trim() || '993')
   const credentials = await listMailboxCredentials()
   const since = await scanSince(now)
-  const ownDomains = new Set(credentials.map((c) => c.email.split('@')[1]).filter(Boolean))
+  const ownDomains = new Set<string>(credentials.map((c: { email: string }) => c.email.split('@')[1]).filter((d): d is string => Boolean(d)))
   const result: ReplyScanResult = { mailboxesScanned: 0, since: since.toISOString(), replies: [], errors: [] }
 
   for (const { email, password } of credentials) {
