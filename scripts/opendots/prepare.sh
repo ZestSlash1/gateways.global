@@ -37,8 +37,9 @@ cp "$OVERLAY/compose.conduit.yml" "$OVERLAY/env.example" "$BUILD/"
 mv "$BUILD/env.example" "$BUILD/conduit.env.example"
 
 # A Windows checkout (core.autocrlf=true) adds CRs; the committed files have
-# none, and the tree is built and run on Linux.
-{ grep -rIlZ $'\r' "$BUILD" || true; } | xargs -0 -r sed -i 's/\r$//'
+# none, and the tree is built and run on Linux. -U stops Git for Windows' grep
+# from hiding the CRs it is meant to find.
+{ grep -rIlUZ $'\r' "$BUILD" || true; } | xargs -0 -r sed -i 's/\r$//'
 
 # Apply the patch in a throwaway repo: the build dir is ignored by this repo,
 # and a plain `git apply` would find this repo and silently skip those paths.
@@ -47,7 +48,7 @@ for patch in "$OVERLAY"/patches/*.patch; do
   tr -d '\r' < "$patch" | git -C "$BUILD" -c core.autocrlf=false apply --verbose
 done
 rm -rf "$BUILD/.git"
-if grep -rIlq $'\r' "$BUILD"; then
+if grep -rIlUq $'\r' "$BUILD"; then
   echo "CRLF line endings remain in $BUILD; refusing to ship them to Linux." >&2
   exit 1
 fi
