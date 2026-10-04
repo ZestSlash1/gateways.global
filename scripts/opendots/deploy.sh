@@ -55,6 +55,7 @@ ADDED=(
   src/components/agents/WorkspacePanel.tsx
   src/lib/server/telegram-bot.ts
   src/app/api/telegram/webhook/route.ts
+  src/app/api/webhooks/telegram/route.ts
   scripts/telegram-daemon.mjs
 )
 NAVBAR=src/components/layout/AppNavbar.tsx

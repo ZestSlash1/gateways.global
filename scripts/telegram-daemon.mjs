@@ -101,7 +101,7 @@ async function poll() {
         let reply = '⚠️ Conduit is not answering.'
 
         try {
-          const webhookRes = await fetch(`${conduitUrl}/api/telegram/webhook`, {
+          const webhookRes = await fetch(`${conduitUrl}/api/webhooks/telegram`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(update),
