@@ -1,3 +1,5 @@
+import { getSupabaseAdminClient } from '@/lib/server/auth'
+
 /**
  * Telegram Command & Control (C2) Bot Engine
  * Provides remote monitoring, pausing, resuming, and approval controls for the Dot Cold Outreach Fleet.
@@ -249,3 +251,83 @@ export async function sendTelegramAlert(
     return false
   }
 }
+
+/**
+ * Handles interactive inline button clicks from Telegram (1-tap approval/rejection).
+ */
+export async function handleTelegramCallbackQuery(
+  data: string,
+  chatId: string
+): Promise<{ text: string; messageUpdate?: string }> {
+  if (!verifyTelegramSender(chatId)) {
+    return { text: 'Access denied.' }
+  }
+
+  if (data.startsWith('reply_approve:')) {
+    const proposalId = data.replace('reply_approve:', '').trim()
+    const supabase = getSupabaseAdminClient()
+    if (!supabase) return { text: 'Database error' }
+
+    const { data: proposal } = await supabase
+      .from('agent_action_proposals')
+      .select('*')
+      .eq('id', proposalId)
+      .maybeSingle()
+
+    if (!proposal) return { text: 'Proposal not found' }
+    if (proposal.status !== 'pending') return { text: `Already ${proposal.status}` }
+
+    const payload = proposal.payload as any
+    const { sendMail } = await import('@/lib/server/mailer')
+
+    try {
+      await sendMail({
+        to: payload.prospectEmail,
+        from: payload.mailboxEmail,
+        subject: payload.subject,
+        text: payload.draftBody,
+        html: `<p style="white-space: pre-line; font-family: sans-serif; font-size: 14px; color: #1e293b;">${payload.draftBody}</p>`,
+      })
+
+      await supabase
+        .from('agent_action_proposals')
+        .update({
+          status: 'executed',
+          decided_by: 'telegram_c2',
+          decided_at: new Date().toISOString(),
+          result: { sentAt: new Date().toISOString(), by: 'telegram_1tap' },
+        })
+        .eq('id', proposalId)
+
+      return {
+        text: `✅ Reply dispatched to ${payload.prospectEmail}!`,
+        messageUpdate: `✅ <b>Approved & Sent!</b> Reply was sent to <code>${payload.prospectEmail}</code> by Telegram C2.`,
+      }
+    } catch (err) {
+      return { text: `❌ Send failed: ${err instanceof Error ? err.message : String(err)}` }
+    }
+  }
+
+  if (data.startsWith('reply_reject:')) {
+    const proposalId = data.replace('reply_reject:', '').trim()
+    const supabase = getSupabaseAdminClient()
+    if (supabase) {
+      await supabase
+        .from('agent_action_proposals')
+        .update({
+          status: 'rejected',
+          decided_by: 'telegram_c2',
+          decided_at: new Date().toISOString(),
+        })
+        .eq('id', proposalId)
+    }
+
+    return {
+      text: '❌ Reply rejected.',
+      messageUpdate: '❌ <b>Proposal rejected by operator.</b> No reply was sent.',
+    }
+  }
+
+  return { text: 'Action recorded.' }
+}
+

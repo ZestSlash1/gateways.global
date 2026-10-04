@@ -61,6 +61,8 @@ ADDED=(
   src/app/api/fleet/route.ts
   "src/app/api/fleet/[id]/route.ts"
   src/components/agents/FleetPanel.tsx
+  src/lib/server/reply-scanner.ts
+  src/app/api/cron/scan-replies/route.ts
 )
 NAVBAR=src/components/layout/AppNavbar.tsx
 MIGRATION=supabase/migrations/20261003_agent_action_proposals.sql

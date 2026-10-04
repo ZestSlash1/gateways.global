@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { handleTelegramCommand, verifyTelegramSender } from '@/lib/server/telegram-bot'
+import {
+  handleTelegramCommand,
+  handleTelegramCallbackQuery,
+  verifyTelegramSender,
+} from '@/lib/server/telegram-bot'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -74,7 +78,7 @@ export async function POST(req: NextRequest) {
     })
   }
 
-  // Handle callback queries (inline buttons for future 1-tap approvals)
+  // Handle callback queries (inline buttons for 1-tap approvals)
   if (body.callback_query?.data) {
     const chatId = String(body.callback_query.message?.chat.id || body.callback_query.from.id)
     if (!verifyTelegramSender(chatId)) {
@@ -86,10 +90,13 @@ export async function POST(req: NextRequest) {
       })
     }
 
+    const outcome = await handleTelegramCallbackQuery(body.callback_query.data, chatId)
+
     return NextResponse.json({
       method: 'answerCallbackQuery',
       callback_query_id: body.callback_query.id,
-      text: 'Action received.',
+      text: outcome.text,
+      show_alert: true,
     })
   }
 
