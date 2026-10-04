@@ -60,6 +60,7 @@ ADDED=(
 )
 NAVBAR=src/components/layout/AppNavbar.tsx
 MIGRATION=supabase/migrations/20261003_agent_action_proposals.sql
+FLEET_MIGRATION=supabase/migrations/20261005_fleet_agents.sql
 
 say() { printf '\n==> %s\n' "$*"; }
 blob_sha() {
@@ -167,9 +168,10 @@ echo "OpenDots did not come up; see: docker compose -p conduit-opendots logs app
 exit 1
 REMOTE
 
-say "4/6 Apply the approval-queue migration"
+say "4/6 Apply database migrations"
 ssh "$SERVER" "cd $SUPABASE_DIR && docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q" < "$MIGRATION"
-echo "  agent_action_proposals is in place."
+ssh "$SERVER" "cd $SUPABASE_DIR && docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q" < "$FLEET_MIGRATION"
+echo "  agent_action_proposals and fleet_agents are in place."
 
 say "5/6 Deploy Conduit changes"
 # autocrlf off: ship the committed LF content, not a Windows checkout's CRLF.
