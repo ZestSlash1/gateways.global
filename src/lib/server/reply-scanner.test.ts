@@ -1,74 +1,70 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  classifyReplyIntent,
-  isAutoResponder,
-  type InboundEmailMessage,
-} from './reply-scanner'
+  classifyReply,
+  newReplyText,
+  type ReplyInput,
+} from '@/lib/reply-classifier'
 
-test('Reply Scanner: isAutoResponder', () => {
+test('Reply Scanner / Classifier: auto responders', () => {
   assert.equal(
-    isAutoResponder({
+    classifyReply({
       subject: 'Automatic reply: Out of Office until Monday',
       headers: {},
       text: 'I am currently away from my desk.',
     }),
-    true
+    'auto'
   )
 
   assert.equal(
-    isAutoResponder({
+    classifyReply({
       subject: 'Re: Quick question',
       headers: { 'auto-submitted': 'auto-replied' },
       text: 'Out of office.',
     }),
-    true
+    'auto'
   )
 
   assert.equal(
-    isAutoResponder({
+    classifyReply({
       subject: 'Re: Quick question',
       headers: {},
       text: 'Thanks, what does your pricing look like?',
     }),
-    false
+    'human'
   )
 })
 
-test('Reply Scanner: classifyReplyIntent', () => {
-  const unsubMsg: InboundEmailMessage = {
-    from: 'prospect@acme.com',
-    to: 'sarah@getgatewaysglobal.com',
+test('Reply Scanner / Classifier: intent classification', () => {
+  const unsubMsg: ReplyInput = {
     subject: 'Re: Collaboration',
     text: 'Please remove me from your mailing list and unsubscribe.',
     headers: {},
   }
-  assert.equal(classifyReplyIntent(unsubMsg), 'unsubscribe')
+  assert.equal(classifyReply(unsubMsg), 'unsubscribe')
 
-  const positiveMsg: InboundEmailMessage = {
-    from: 'ceo@bigcorp.com',
-    to: 'sarah@getgatewaysglobal.com',
+  const positiveMsg: ReplyInput = {
     subject: 'Re: Partnership',
     text: 'This sounds interesting. What are your pricing plans? Can we set up a quick demo this week?',
     headers: {},
   }
-  assert.equal(classifyReplyIntent(positiveMsg), 'positive_lead')
+  assert.equal(classifyReply(positiveMsg), 'human')
 
-  const oofMsg: InboundEmailMessage = {
-    from: 'lead@corp.com',
-    to: 'sarah@getgatewaysglobal.com',
+  const oofMsg: ReplyInput = {
     subject: 'Out of Office Re: Cold Outreach',
-    text: 'I will be returning on the 10th.',
+    text: 'I will be back in the office next Tuesday.',
     headers: {},
   }
-  assert.equal(classifyReplyIntent(oofMsg), 'auto_responder')
+  assert.equal(classifyReply(oofMsg), 'auto')
+})
 
-  const generalMsg: InboundEmailMessage = {
-    from: 'info@startup.io',
-    to: 'sarah@getgatewaysglobal.com',
-    subject: 'Re: Question',
-    text: 'Who gave you my email address?',
-    headers: {},
-  }
-  assert.equal(classifyReplyIntent(generalMsg), 'neutral_query')
+test('Reply Scanner / Classifier: newReplyText cuts quote headers', () => {
+  const body = `Sounds great, let's chat tomorrow.
+
+On Mon, Oct 5, 2026 at 10:00 AM Sarah Jenkins <sarah@getgatewaysglobal.com> wrote:
+> Hi John,
+> Hope you are doing well!`
+
+  const parsed = newReplyText(body)
+  assert.equal(parsed, "Sounds great, let's chat tomorrow.")
 })
