@@ -14,6 +14,7 @@ import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
 import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
 import { injectSeedProbes } from '@/lib/server/inbox-placement-scanner'
 import { buildListUnsubscribeHeaders, buildUnsubscribeUrl, getPublicBaseUrl } from '@/lib/server/unsubscribe-link'
+import { getPersonaForMailbox, getFleetSendingPool } from '@/lib/server/fleet-service'
 
 export interface DirectBlastThrottling {
   minDelaySeconds: number
@@ -76,13 +77,23 @@ function leadToRecord(lead: LeadRow): Record<string, string> {
  */
 export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void> {
   const { campaignId, domain, subject, bodyTemplate, throttling } = input
-  const pool = Array.from(
+  let pool = Array.from(
     new Set(
       [...(input.fromMailboxes || []), input.fromMailbox]
         .filter((m): m is string => Boolean(m))
         .map((m) => m.toLowerCase().trim())
     )
   )
+  if (pool.length === 0) {
+    try {
+      const fleet = await getFleetSendingPool()
+      if (fleet.length > 0) {
+        pool = fleet.map((f) => f.email.toLowerCase().trim())
+      }
+    } catch (err) {
+      console.warn('[blast-worker] Could not load fleet pool:', err)
+    }
+  }
   if (pool.length === 0) pool.push(process.env.SMTP_USER || `dispatch@${domain}`)
   const sendingMailbox = pool[0]
 
@@ -206,6 +217,7 @@ async function drainMailbox(input: {
   rows: { recipient_email: string; recipient_data: unknown }[]
 }): Promise<{ sent: number; failed: number; blocked: number }> {
   const { campaignId, throttling, mailbox, rows } = input
+  const personaVars = await getPersonaForMailbox(mailbox)
   const warmupCheck = await checkWarmupAllowed(mailbox, rows.length)
   const rowsToSend = rows.slice(0, warmupCheck.allowed)
   let sent = 0
@@ -234,7 +246,7 @@ async function drainMailbox(input: {
       subject: input.subject,
       bodyTemplate: input.bodyTemplate,
       recipientEmail: row.recipient_email,
-      mergeData: (row.recipient_data as Record<string, string>) || {},
+      mergeData: { ...personaVars, ...((row.recipient_data as Record<string, string>) || {}) },
       sendingMailbox: mailbox,
       trackOpens: throttling.trackOpens,
     })
