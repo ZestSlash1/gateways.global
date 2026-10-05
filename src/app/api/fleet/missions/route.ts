@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole, getSupabaseAdminClient } from '@/lib/server/auth'
-import { assignLeadsToMission } from '@/lib/server/fleet-mission-service'
+import { assignLeadsToMission, assignUploadedLeadsToMission } from '@/lib/server/fleet-mission-service'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -56,6 +56,7 @@ export async function POST(req: NextRequest) {
       aiPrompt,
       aiFallbackText,
       targetLeadCount = 100,
+      uploadedLeads,
     } = body
 
     if (!dotId || !title || !subject || !bodyHtml) {
@@ -70,6 +71,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'Database unavailable' }, { status: 500 })
     }
 
+    const leadCount = Array.isArray(uploadedLeads) && uploadedLeads.length > 0
+      ? uploadedLeads.length
+      : Number(targetLeadCount) || 100
+
     const { data: mission, error: insertErr } = await supabase
       .from('fleet_missions')
       .insert({
@@ -79,7 +84,7 @@ export async function POST(req: NextRequest) {
         body_html: bodyHtml,
         ai_prompt: aiPrompt || null,
         ai_fallback_text: aiFallbackText || 'I came across your profile and wanted to connect directly.',
-        target_lead_count: Number(targetLeadCount) || 100,
+        target_lead_count: leadCount,
         status: 'running',
       })
       .select()
@@ -92,11 +97,16 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Carve out and assign balanced leads from pool
+    // Assign leads: either directly uploaded leads or from pool
     let assignedCount = 0
     try {
-      const res = await assignLeadsToMission(mission.id, mission.target_lead_count)
-      assignedCount = res.assignedCount
+      if (Array.isArray(uploadedLeads) && uploadedLeads.length > 0) {
+        const res = await assignUploadedLeadsToMission(mission.id, uploadedLeads)
+        assignedCount = res.assignedCount
+      } else {
+        const res = await assignLeadsToMission(mission.id, mission.target_lead_count)
+        assignedCount = res.assignedCount
+      }
     } catch (assignErr) {
       console.warn(`[fleet-missions] Lead assignment warning for mission ${mission.id}:`, assignErr)
     }

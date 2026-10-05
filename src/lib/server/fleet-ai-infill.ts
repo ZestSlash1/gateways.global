@@ -22,10 +22,13 @@ export interface InfillPersona {
   signatureHtml?: string
 }
 
+import { DotLearningProfile, formatLearningsPromptContext } from './fleet-learning'
+
 export interface InfillContext {
   lead: InfillLead
   persona?: InfillPersona
   customVariables?: Record<string, string>
+  learningProfile?: DotLearningProfile
   aiPrompt?: string
   aiFallbackText?: string
   aiGenerator?: (prompt: string, context: Record<string, string>) => Promise<string>
@@ -92,6 +95,7 @@ export async function renderMissionHtml(
     aiFallbackText = DEFAULT_AI_FALLBACK,
     aiGenerator,
     timeoutMs = DEFAULT_TIMEOUT_MS,
+    learningProfile,
   } = context
 
   // Check if AI dynamic tags are present before making any AI calls
@@ -106,7 +110,11 @@ export async function renderMissionHtml(
       jobTitle: lead.jobTitle || '',
       email: lead.email || '',
     }
-    aiIntroText = await resolveAiIntro(aiPrompt, contextPayload, aiGenerator, aiFallbackText, timeoutMs)
+    const effectivePrompt = learningProfile
+      ? `${aiPrompt}\n\n${formatLearningsPromptContext(learningProfile)}`
+      : aiPrompt
+
+    aiIntroText = await resolveAiIntro(effectivePrompt, contextPayload, aiGenerator, aiFallbackText, timeoutMs)
   }
 
   // Fallback signature formatting if HTML signature is absent

@@ -165,7 +165,7 @@ export async function assignLeadsToMission(
 
   const { data: candidates, error: fetchErr } = await supabase
     .from('leads')
-    .select('id, email, first_name, last_name, company, title, status')
+    .select('id, email, first_name, last_name, company, status, custom_fields')
     .eq('status', 'active')
     .limit(targetQuota * 3) // Fetch ample candidates to ensure variety
 
@@ -194,6 +194,79 @@ export async function assignLeadsToMission(
 
   if (insertErr) {
     throw new Error(`Failed to assign leads to mission: ${insertErr.message}`)
+  }
+
+  return { assignedCount: insertRows.length }
+}
+
+export interface RawUploadedLead {
+  email: string
+  firstName?: string
+  lastName?: string
+  company?: string
+  jobTitle?: string
+}
+
+/**
+ * Assigns directly uploaded and cleaned leads to a mission, upserting them
+ * into the master leads table and interleaving them across ESPs.
+ */
+export async function assignUploadedLeadsToMission(
+  missionId: string,
+  rawLeads: RawUploadedLead[]
+): Promise<{ assignedCount: number }> {
+  const supabase = getSupabaseAdminClient()
+  if (!supabase) {
+    throw new Error('Supabase admin client unavailable')
+  }
+
+  if (!rawLeads || rawLeads.length === 0) {
+    return { assignedCount: 0 }
+  }
+
+  // Normalize and prepare leads
+  const leadsToUpsert = rawLeads.map((l, idx) => {
+    const domain = l.email.split('@')[1]?.toLowerCase().trim() || 'gateways.global'
+    const id = `lead-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`
+    return {
+      id,
+      domain,
+      email: l.email.toLowerCase().trim(),
+      first_name: l.firstName || '',
+      last_name: l.lastName || '',
+      company: l.company || '',
+      status: 'active',
+      custom_fields: l.jobTitle ? { jobTitle: l.jobTitle } : {},
+    }
+  })
+
+  // Upsert leads in batches of 500
+  for (let i = 0; i < leadsToUpsert.length; i += 500) {
+    const chunk = leadsToUpsert.slice(i, i + 500)
+    const { error: upsertErr } = await supabase.from('leads').upsert(chunk, { onConflict: 'id' })
+    if (upsertErr) {
+      console.warn('[fleet-missions] Warning upserting leads chunk:', upsertErr)
+    }
+  }
+
+  // Interleave leads across ESP providers for balance
+  const balanced = interleaveLeads(leadsToUpsert, leadsToUpsert.length)
+
+  // Insert into fleet_mission_leads
+  const insertRows = balanced.map((b) => ({
+    mission_id: missionId,
+    lead_id: b.lead.id,
+    esp_provider: b.espProvider,
+    queue_order: b.queueOrder,
+    status: 'pending',
+  }))
+
+  for (let i = 0; i < insertRows.length; i += 500) {
+    const chunk = insertRows.slice(i, i + 500)
+    const { error: insertErr } = await supabase.from('fleet_mission_leads').insert(chunk)
+    if (insertErr) {
+      throw new Error(`Failed to assign uploaded leads: ${insertErr.message}`)
+    }
   }
 
   return { assignedCount: insertRows.length }

@@ -68,6 +68,7 @@ ADDED=(
   src/app/api/fleet/replies/route.ts
   src/components/agents/RepliesPanel.tsx
   src/lib/server/fleet-balancer.ts
+  src/lib/server/fleet-learning.ts
   src/lib/server/fleet-ai-infill.ts
   src/lib/server/fleet-mission-service.ts
   src/app/api/fleet/missions/route.ts

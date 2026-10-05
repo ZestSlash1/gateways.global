@@ -140,5 +140,34 @@ describe('AI Dynamic Infill Personalization', () => {
     assert.match(rendered, /\$12,500/)
     assert.match(rendered, /Q4-DISPATCH-50/)
   })
+
+  it('incorporates Dot learning profile insights into the prompt passed to AI generator', async () => {
+    const html = '<p>Hi {{firstName}}. {{ai_intro}}</p>'
+    let receivedPrompt = ''
+
+    const context: InfillContext = {
+      lead: { firstName: 'Taylor' },
+      learningProfile: {
+        dotId: 'dot-taylor',
+        learningLevel: 3,
+        insightsCount: 4,
+        totalRepliesAnalyzed: 18,
+        positiveRepliesCount: 6,
+        objectionsCount: 2,
+        topPositiveHooks: ['Low latency infrastructure guarantees'],
+        objectionAvoidancePatterns: ['Never promise unlimited scale without SLA'],
+        summaryText: 'Level 3 autonomous agent',
+      },
+      aiGenerator: async (prompt) => {
+        receivedPrompt = prompt
+        return 'Noticed your team is scaling infrastructure rapidly.'
+      },
+    }
+
+    const rendered = await renderMissionHtml(html, context)
+    assert.match(rendered, /Noticed your team is scaling infrastructure rapidly\./)
+    assert.match(receivedPrompt, /Low latency infrastructure guarantees/)
+    assert.match(receivedPrompt, /Never promise unlimited scale without SLA/)
+  })
 })
 

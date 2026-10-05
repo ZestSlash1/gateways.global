@@ -44,6 +44,7 @@ export default function AgentsPage() {
   const [dotModels, setDotModels] = useState<Record<string, string>>({})
   const [automations, setAutomations] = useState<Automation[]>([])
   const [appState, setAppState] = useState<AppState | null>(null)
+  const [runningMissionsCount, setRunningMissionsCount] = useState(0)
   const [dotId, setDotId] = useState('')
   const [loading, setLoading] = useState(true)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -92,6 +93,30 @@ export default function AgentsPage() {
     }, 20_000)
     return () => clearInterval(timer)
   }, [tab])
+
+  // Track running Dot missions to display live counter badge on Fleet tab
+  useEffect(() => {
+    let cancelled = false
+    const loadFleetRunning = async () => {
+      try {
+        const res = await fetch('/api/fleet/missions', { cache: 'no-store' })
+        if (!res.ok) return
+        const json = await res.json()
+        if (!cancelled && json.ok && Array.isArray(json.missions)) {
+          const count = json.missions.filter((m: any) => m.status === 'running').length
+          setRunningMissionsCount(count)
+        }
+      } catch {
+        // silent fallback
+      }
+    }
+    loadFleetRunning()
+    const timer = setInterval(loadFleetRunning, 15_000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [refreshKey])
 
   const missing = workspace?.setup.missing ?? []
   const paused = appState?.settings.paused ?? false
@@ -175,6 +200,12 @@ export default function AgentsPage() {
             }`}
           >
             <Icon className="w-3.5 h-3.5" /> {label}
+            {id === 'fleet' && runningMissionsCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                {runningMissionsCount} running
+              </span>
+            )}
             {id === 'automations' && automations.some((task) => task.status === 'running') && (
               <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" aria-label="running" />
             )}
