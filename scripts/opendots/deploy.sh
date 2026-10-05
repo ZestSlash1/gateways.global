@@ -88,7 +88,7 @@ if ! git diff --quiet HEAD -- "${MODIFIED[@]}" "${ADDED[@]}" "$MIGRATION" servic
 fi
 [ -f services/opendots/package.json ] || { echo "Run: git submodule update --init services/opendots" >&2; exit 1; }
 
-REMOTE_SHAS="$(ssh "$SERVER" "cd $APP_DIR && for f in $(printf '%q ' "${MODIFIED[@]}" "${ADDED[@]}"); do if [ -f \"\$f\" ]; then tr -d '\r' < \"\$f\" | sha256sum | awk -v f=\"\$f\" '{print \$1, f}'; else echo \"absent  \$f\"; fi; done")"
+REMOTE_SHAS="$(ssh "$SERVER" "cd $APP_DIR && for f in $(printf '%q ' "${MODIFIED[@]}" "${ADDED[@]}"); do if [ -f \"\$f\" ]; then tr -d '\r' < \"\$f\" | sha256sum | awk -v f=\"\$f\" '{print \$1 \"  \" f}'; else echo \"absent  \$f\"; fi; done")"
 conflicts=0
 for f in "${MODIFIED[@]}" "${ADDED[@]}"; do
   remote="$(printf '%s\n' "$REMOTE_SHAS" | awk -v f="$f" '{ p=$0; sub(/^[^ ]+  /, "", p); if (p == f) print $1 }')"
