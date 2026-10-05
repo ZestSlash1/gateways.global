@@ -31,6 +31,7 @@ import {
   TrendingUp,
   Layers,
   Loader2,
+  Users,
 } from 'lucide-react'
 import type { FleetAgentItem } from './FleetPanel'
 import {
@@ -38,6 +39,7 @@ import {
   applyDomainAudit,
   exportCleanedWorkbook,
   type ParseResult,
+  type WorkbookParseResult,
   type AuditProgress,
   type ContactRecord,
 } from '@/lib/csv-importer'
@@ -88,11 +90,13 @@ export function MissionDrawer({
   const [leadSource, setLeadSource] = useState<'pool' | 'upload'>('pool')
   const leadFileInputRef = useRef<HTMLInputElement>(null)
   const [leadFile, setLeadFile] = useState<File | null>(null)
+  const [selectedSheet, setSelectedSheet] = useState<string>('')
+  const [availableSheets, setAvailableSheets] = useState<string[]>([])
   const [isProcessingLeads, setIsProcessingLeads] = useState(false)
   const [isAuditingLeads, setIsAuditingLeads] = useState(false)
   const [leadAuditProgress, setLeadAuditProgress] = useState<AuditProgress | null>(null)
   const [leadAuditError, setLeadAuditError] = useState<string | null>(null)
-  const [leadParseResult, setLeadParseResult] = useState<ParseResult | null>(null)
+  const [leadParseResult, setLeadParseResult] = useState<WorkbookParseResult | null>(null)
 
   // Continuous Learning state for Dot
   const [applyLearnings, setApplyLearnings] = useState(true)
@@ -121,7 +125,21 @@ export function MissionDrawer({
     if (agent) {
       setTitle(`${agent.displayName}'s Outreach Sprint`)
     }
-  }, [agent])
+    // Cleanly reset upload state whenever drawer opens or agent switches
+    if (isOpen) {
+      setLeadFile(null)
+      setSelectedSheet('')
+      setAvailableSheets([])
+      setLeadParseResult(null)
+      setLeadAuditError(null)
+      setLeadAuditProgress(null)
+      setIsProcessingLeads(false)
+      setIsAuditingLeads(false)
+      setLaunchError(null)
+      setTestResult(null)
+      setTargetQuota(200)
+    }
+  }, [agent?.id, isOpen])
 
   if (!isOpen || !agent) return null
 
@@ -153,16 +171,24 @@ export function MissionDrawer({
     e.target.value = ''
   }
 
-  const processLeadFile = (file: File) => {
+  const processLeadFile = (file: File, sheetName?: string) => {
     setLeadFile(file)
     setIsProcessingLeads(true)
     setLeadAuditError(null)
     setLeadAuditProgress(null)
 
-    parseContactsFile(file)
+    parseContactsFile(file, sheetName ? { sheetName } : undefined)
       .then(async (localResult) => {
         setLeadParseResult(localResult)
+        if (localResult.sheetNames && localResult.sheetNames.length > 0) {
+          setAvailableSheets(localResult.sheetNames)
+          setSelectedSheet(localResult.activeSheet || localResult.sheetNames[0])
+        }
         setIsProcessingLeads(false)
+
+        // Set default quota allocation: capped at 1,000 or valid count
+        const initialAllocation = Math.min(1000, localResult.valid)
+        setTargetQuota(initialAllocation > 0 ? initialAllocation : Math.min(200, localResult.valid))
 
         if (localResult.valid === 0) return
 
@@ -173,13 +199,17 @@ export function MissionDrawer({
             'gateways.global',
             (prog) => setLeadAuditProgress(prog)
           )
-          setLeadParseResult(audited)
-          setTargetQuota(audited.valid)
+          setLeadParseResult({
+            ...audited,
+            sheetNames: localResult.sheetNames,
+            activeSheet: localResult.activeSheet,
+          })
+          const auditedAllocation = Math.min(1000, audited.valid)
+          setTargetQuota(auditedAllocation > 0 ? auditedAllocation : Math.min(200, audited.valid))
         } catch (err) {
           setLeadAuditError(
             err instanceof Error ? err.message : 'Domain audit request failed'
           )
-          setTargetQuota(localResult.valid)
         } finally {
           setIsAuditingLeads(false)
         }
@@ -188,6 +218,12 @@ export function MissionDrawer({
         setLeadAuditError(err instanceof Error ? err.message : 'Failed to parse lead file')
         setIsProcessingLeads(false)
       })
+  }
+
+  const handleSheetChange = (sheetName: string) => {
+    if (!leadFile || sheetName === selectedSheet) return
+    setSelectedSheet(sheetName)
+    processLeadFile(leadFile, sheetName)
   }
 
   // Sample live email rendering using configured preview fields
@@ -271,11 +307,12 @@ export function MissionDrawer({
     setLaunchError(null)
 
     try {
-      // If direct lead upload is used, collect validated leads
+      // If direct lead upload is used, collect validated leads capped by targetQuota
       const uploadedLeads =
         leadSource === 'upload' && leadParseResult
           ? leadParseResult.contacts
               .filter((c) => c.status === 'valid')
+              .slice(0, targetQuota)
               .map((c) => ({
                 email: c.email,
                 firstName: c.firstName,
@@ -817,6 +854,27 @@ export function MissionDrawer({
                         <span className="text-slate-500">({(leadFile.size / 1024).toFixed(1)} KB)</span>
                       </div>
                     )}
+
+                    {/* Multi-sheet selector for Excel workbooks */}
+                    {availableSheets.length > 1 && (
+                      <div className="flex items-center justify-between p-3 bg-slate-900 rounded-xl border border-slate-800 text-xs mt-2">
+                        <div className="flex items-center gap-2 text-slate-300">
+                          <FileSpreadsheet className="h-4 w-4 text-indigo-400" />
+                          <span>Select Workbook Sheet:</span>
+                        </div>
+                        <select
+                          value={selectedSheet}
+                          onChange={(e) => handleSheetChange(e.target.value)}
+                          className="bg-slate-950 text-indigo-300 font-semibold border border-indigo-900/60 rounded-lg px-2.5 py-1 text-xs focus:outline-none"
+                        >
+                          {availableSheets.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
 
                   {/* Processing / Auditing Indicator */}
@@ -902,6 +960,65 @@ export function MissionDrawer({
                           <div className="text-[10px] font-medium text-slate-400">Already Suppressed</div>
                         </div>
                       </div>
+
+                      {/* Target Quota Allocation Card for Uploaded List */}
+                      {leadParseResult.valid > 0 && (
+                        <div className="p-4 bg-slate-950 rounded-xl border border-indigo-950/80 space-y-3">
+                          <div className="flex justify-between items-center">
+                            <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                              <Users className="h-3.5 w-3.5 text-indigo-400" />
+                              Leads to Allocate to this Mission
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min={1}
+                                max={leadParseResult.valid}
+                                value={targetQuota}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value)
+                                  setTargetQuota(Math.max(1, Math.min(leadParseResult.valid, val || 1)))
+                                }}
+                                className="w-24 text-right font-mono font-bold text-xs px-2.5 py-1 bg-slate-900 border border-indigo-800 rounded-lg text-emerald-400 focus:outline-none focus:border-indigo-500"
+                              />
+                              <span className="text-[11px] text-slate-400">/ {leadParseResult.valid.toLocaleString()}</span>
+                            </div>
+                          </div>
+
+                          {/* Quick-select quota presets */}
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <span className="text-[10px] text-slate-500 font-medium">Quick Preset:</span>
+                            {[
+                              { label: '500', count: 500 },
+                              { label: '1,000', count: 1000 },
+                              { label: '2,500', count: 2500 },
+                              { label: 'All Valid', count: leadParseResult.valid },
+                            ].map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => setTargetQuota(Math.min(leadParseResult.valid, preset.count))}
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded border transition cursor-pointer ${
+                                  targetQuota === Math.min(leadParseResult.valid, preset.count)
+                                    ? 'bg-indigo-600 text-white border-indigo-500 font-bold'
+                                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <p className="text-[11px] text-slate-400">
+                            Allocates the first <b className="text-emerald-400">{targetQuota.toLocaleString()}</b> clean leads to <b>{agent.displayName}</b>.
+                            {leadParseResult.valid > targetQuota && (
+                              <span className="text-slate-500">
+                                {' '}({(leadParseResult.valid - targetQuota).toLocaleString()} leads kept in reserve for other Dots).
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-between text-xs pt-1">
                         <span className="text-slate-400">

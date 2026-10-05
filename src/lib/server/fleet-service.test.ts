@@ -1,11 +1,31 @@
+// Stub 'server-only' in the test runner before importing server modules
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const mod = require('module')
+  const origRequire = mod.prototype.require
+  mod.prototype.require = function (path: string) {
+    if (path === 'server-only') {
+      return {}
+    }
+    return origRequire.apply(this, arguments)
+  }
+} catch {
+  // Ignore
+}
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  calculatePacedDelays,
-  formatPersonaVariables,
-  filterActiveFleetPool,
-  type FleetAgentWithMailbox,
-} from './fleet-service'
+
+let calculatePacedDelays: typeof import('./fleet-service').calculatePacedDelays
+let formatPersonaVariables: typeof import('./fleet-service').formatPersonaVariables
+let filterActiveFleetPool: typeof import('./fleet-service').filterActiveFleetPool
+
+test.before(async () => {
+  const mod = await import('./fleet-service')
+  calculatePacedDelays = mod.calculatePacedDelays
+  formatPersonaVariables = mod.formatPersonaVariables
+  filterActiveFleetPool = mod.filterActiveFleetPool
+})
 
 test('Fleet Service: calculatePacedDelays', async (t) => {
   await t.test('calculates correct delays for 1000 emails across 50 Dots over 10 hours', () => {
