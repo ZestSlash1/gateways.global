@@ -30,7 +30,7 @@ CREATE INDEX IF NOT EXISTS idx_fleet_missions_status_audit
 CREATE TABLE IF NOT EXISTS fleet_mission_leads (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   mission_id uuid NOT NULL REFERENCES fleet_missions(id) ON DELETE CASCADE,
-  lead_id uuid NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  lead_id text NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
   esp_provider text NOT NULL, -- 'google', 'microsoft', 'yahoo', 'corporate'
   queue_order int NOT NULL,
   status text NOT NULL DEFAULT 'pending', -- 'pending', 'sent', 'bounced', 'failed'
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS fleet_mission_leads (
   error_message text,
   CONSTRAINT uq_mission_lead UNIQUE (mission_id, lead_id)
 );
+
 
 CREATE INDEX IF NOT EXISTS idx_mission_leads_status_order
   ON fleet_mission_leads (mission_id, status, queue_order);
