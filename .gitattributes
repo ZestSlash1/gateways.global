@@ -1,0 +1,5 @@
+# Files that run on, or ship to, the Linux server keep LF endings even in a
+# Windows checkout (core.autocrlf=true breaks bash scripts and .env values).
+*.sh text eol=lf
+services/opendots-overlay/** text eol=lf
+supabase/migrations/*.sql text eol=lf

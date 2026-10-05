@@ -42,7 +42,7 @@ export interface BounceScanResult {
  * so bounces naturally land back in the mailbox that sent the original
  * message, not a centralized inbox.
  */
-async function listMailboxCredentials(): Promise<Array<{ email: string; password: string }>> {
+export async function listMailboxCredentials(): Promise<Array<{ email: string; password: string }>> {
   const config = getSmtpConfig()
   const accounts = getSmtpAccounts()
   const seen = new Set<string>([config.user])

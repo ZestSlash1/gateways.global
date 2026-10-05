@@ -21,6 +21,7 @@ import {
   LogIn,
   User as UserIcon,
   ShieldCheck,
+  Bot,
 } from 'lucide-react'
 
 export function AppNavbar() {
@@ -39,6 +40,7 @@ export function AppNavbar() {
     { label: 'Campaigns', href: '/campaigns', icon: Send },
     { label: 'Analytics', href: '/analytics', icon: BarChart3 },
     { label: 'Automations', href: '/automations', icon: GitFork },
+    { label: 'Agents', href: '/agents', icon: Bot },
     { label: 'Settings', href: '/settings', icon: Settings },
   ]
 

@@ -24,6 +24,7 @@ import {
   Square,
   LogOut,
   LogIn,
+  Bot,
 } from 'lucide-react'
 
 interface SidebarContentProps {
@@ -105,6 +106,12 @@ export function SidebarContent({ onNavigate }: SidebarContentProps = {}) {
       href: '/audit',
       icon: ShieldCheck,
       isActive: pathname === '/audit' || pathname.startsWith('/audit/'),
+    },
+    {
+      label: 'Agents',
+      href: '/agents',
+      icon: Bot,
+      isActive: pathname === '/agents',
     },
   ]
 

@@ -1,0 +1,142 @@
+diff --git a/src/server/dot-agent.ts b/src/server/dot-agent.ts
+index aac8bbe..473319c 100644
+--- a/src/server/dot-agent.ts
++++ b/src/server/dot-agent.ts
+@@ -57,7 +57,10 @@ export class DotAgent extends AbstractAgent {
+       this.controller = controller;
+       let subscription: { unsubscribe(): void } | undefined;
+       let watcher: ReturnType<typeof setInterval> | undefined;
+-      const timeout = setTimeout(() => this.abortRun(), 90_000);
++      const timeout = setTimeout(
++        () => this.abortRun(),
++        this.config.runTimeoutMs ?? 90_000,
++      );
+       try {
+         const dot = this.workspace.dot(this.dotId);
+         if (!dot) throw new Error('Specialist Dot not found.');
+@@ -252,11 +255,17 @@ export class DotAgent extends AbstractAgent {
+           initialSettings.memoryAllowed && dot.memoryAllowed
+             ? this.store.memories().map((memory) => memory.text)
+             : [];
+-        const adapter = openaiCompatibleText(this.config.model, {
+-          apiKey: this.config.apiKey,
+-          baseURL: this.config.baseUrl ?? 'https://api.openai.com/v1',
++        // The Dot's own model when one is set (dot-models.ts), else the default.
++        const own = this.config.dotModels?.resolve(dot.id);
++        const adapter = openaiCompatibleText(own?.choice.model ?? this.config.model, {
++          apiKey: own?.choice.source.apiKey ?? this.config.apiKey,
++          baseURL:
++            own?.choice.source.baseUrl ??
++            this.config.baseUrl ??
++            'https://api.openai.com/v1',
+           api: 'chat-completions',
+           maxRetries: 1,
++          fetch: own?.fetch ?? this.config.modelFetch,
+         });
+         const serverTools = [
+           ...tools,
+diff --git a/src/server/index.ts b/src/server/index.ts
+index 6f8978e..2487dca 100644
+--- a/src/server/index.ts
++++ b/src/server/index.ts
+@@ -9,6 +9,8 @@ import { createApp } from './app.js';
+ import { WorkspaceStore } from './workspace.js';
+ import { Platform } from './platform.js';
+ import type { PlatformConfig } from './platform-config.js';
++import { createModelFetch, loadModelSetup } from './model-sources.js';
++import { dotModels } from './dot-models.js';
+ const host = process.env.HOST ?? '127.0.0.1';
+ const port = Number(process.env.PORT ?? 4310);
+ const ownerToken = process.env.OWNER_TOKEN;
+@@ -25,13 +27,21 @@ const workspace = new WorkspaceStore(
+   database,
+   process.env.OWNER_ID ?? 'opendots-owner',
+ );
++const models = loadModelSetup(process.env);
++for (const warning of models.warnings)
++  console.warn(`OpenDots model setup: ${warning}`);
+ const config: PlatformConfig = {
+   intelligenceKey: process.env.INTELLIGENCE_API_KEY,
+   intelligenceApiUrl: process.env.INTELLIGENCE_API_URL || undefined,
+   intelligenceWsUrl: process.env.INTELLIGENCE_WS_URL || undefined,
+-  apiKey: process.env.OPENAI_API_KEY,
+-  model: process.env.OPENAI_MODEL,
+-  baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
++  apiKey: models.primary?.source.apiKey,
++  model: models.primary?.model,
++  baseUrl: models.primary?.source.baseUrl ?? 'https://api.openai.com/v1',
++  modelFetch:
++    models.primary && createModelFetch(models.primary, models.fallbacks),
++  modelMissing: models.missing,
++  runTimeoutMs: models.runTimeoutMs,
++  dotModels: dotModels(),
+   webSearchProvider: webSearchProvider(process.env.WEB_SEARCH_PROVIDER),
+   parallelApiKey: process.env.PARALLEL_API_KEY,
+   browserUrl: process.env.BROWSER_URL,
+@@ -59,6 +69,7 @@ const researchConfig = {
+   apiKey: config.apiKey,
+   model: config.model,
+   baseUrl: config.baseUrl,
++  fetch: config.modelFetch,
+   webSearchProvider: config.webSearchProvider,
+   parallelApiKey: config.parallelApiKey,
+   browserUrl: config.browserUrl,
+diff --git a/src/server/platform-config.ts b/src/server/platform-config.ts
+index 4d4e8ad..a2b339c 100644
+--- a/src/server/platform-config.ts
++++ b/src/server/platform-config.ts
+@@ -1,5 +1,6 @@
+ import type { WebConfig } from './parallel.js';
+ import type { SetupStatus } from '../shared/types.js';
++import type { DotModels } from './dot-models.js';
+ export interface PlatformConfig extends WebConfig {
+   intelligenceKey?: string;
+   intelligenceApiUrl?: string;
+@@ -7,6 +8,13 @@ export interface PlatformConfig extends WebConfig {
+   model?: string;
+   apiKey?: string;
+   baseUrl: string;
++  /** Sends model requests, with fallback (model-sources.ts). */
++  modelFetch?: typeof fetch;
++  /** Model env vars still missing, from loadModelSetup(). */
++  modelMissing?: string[];
++  runTimeoutMs?: number;
++  /** Per-Dot model choices (dot-models.ts); absent means every Dot uses the default. */
++  dotModels?: Pick<DotModels, 'resolve'>;
+   computerSupervisorUrl?: string;
+   computerSupervisorToken?: string;
+   computerToken?: string;
+@@ -30,8 +38,10 @@ export function setupStatus(
+ ): SetupStatus {
+   const missing = [
+     !config.intelligenceKey && 'INTELLIGENCE_API_KEY',
+-    !config.apiKey && 'OPENAI_API_KEY',
+-    !config.model && 'OPENAI_MODEL',
++    ...(config.modelMissing ?? [
++      !config.apiKey && 'OPENAI_API_KEY',
++      !config.model && 'OPENAI_MODEL',
++    ]),
+   ].filter((item): item is string => !!item);
+   const declaredSlack = !!(
+     config.slackChannel &&
+diff --git a/src/server/research.ts b/src/server/research.ts
+index a5954b9..d1db7e1 100644
+--- a/src/server/research.ts
++++ b/src/server/research.ts
+@@ -8,6 +8,7 @@ export interface Config extends WebConfig {
+   model?: string;
+   browserUrl?: string;
+   browserSecret?: string;
++  fetch?: typeof fetch;
+ }
+ export const browserResponse = z.object({
+   title: z.string(),
+@@ -131,7 +132,7 @@ export async function research(
+   }
+   progress('Sources captured. Writing a brief grounded in the evidence.');
+   signal.throwIfAborted();
+-  const completion = await fetch(
++  const completion = await (config.fetch ?? fetch)(
+     `${config.baseUrl.replace(/\/$/, '')}/chat/completions`,
+     {
+       method: 'POST',
