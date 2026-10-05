@@ -67,10 +67,19 @@ ADDED=(
   src/lib/server/reply-scanner.ts
   src/app/api/fleet/replies/route.ts
   src/components/agents/RepliesPanel.tsx
+  src/lib/server/fleet-balancer.ts
+  src/lib/server/fleet-ai-infill.ts
+  src/lib/server/fleet-mission-service.ts
+  src/app/api/fleet/missions/route.ts
+  "src/app/api/fleet/missions/[id]/route.ts"
+  src/app/api/fleet/missions/test-send/route.ts
+  src/app/api/cron/audit-missions/route.ts
+  src/components/agents/MissionDrawer.tsx
 )
 NAVBAR=src/components/layout/AppNavbar.tsx
 MIGRATION=supabase/migrations/20261003_agent_action_proposals.sql
 FLEET_MIGRATION=supabase/migrations/20261005_fleet_agents.sql
+MISSION_MIGRATION=supabase/migrations/20261005_fleet_missions.sql
 
 say() { printf '\n==> %s\n' "$*"; }
 blob_sha() {
@@ -82,7 +91,8 @@ blob_sha() {
 }
 
 say "1/6 Preflight"
-if ! git diff --quiet HEAD -- "${MODIFIED[@]}" "${ADDED[@]}" "$MIGRATION" services/opendots-overlay scripts/opendots; then
+if ! git diff --quiet HEAD -- "${MODIFIED[@]}" "${ADDED[@]}" "$MIGRATION" "$FLEET_MIGRATION" "$MISSION_MIGRATION" services/opendots-overlay scripts/opendots; then
+
   echo "Uncommitted changes in shipped files; commit or stash them first." >&2
   exit 1
 fi
@@ -181,7 +191,9 @@ REMOTE
 say "4/6 Apply database migrations"
 ssh "$SERVER" "cd $SUPABASE_DIR && docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q" < "$MIGRATION"
 ssh "$SERVER" "cd $SUPABASE_DIR && docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q" < "$FLEET_MIGRATION"
-echo "  agent_action_proposals and fleet_agents are in place."
+ssh "$SERVER" "cd $SUPABASE_DIR && docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q" < "$MISSION_MIGRATION"
+echo "  agent_action_proposals, fleet_agents, and fleet_missions are in place."
+
 
 say "5/6 Deploy Conduit changes"
 # autocrlf off: ship the committed LF content, not a Windows checkout's CRLF.
