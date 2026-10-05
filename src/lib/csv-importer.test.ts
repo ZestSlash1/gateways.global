@@ -8,6 +8,7 @@ import {
   buildCleanedSheetData,
   buildCleanedWorkbook,
   ContactRecord,
+  parseWorkbook,
 } from './csv-importer'
 
 test('local parse still classifies syntax and duplicates without any network call', () => {
@@ -276,6 +277,59 @@ test('applyDomainAudit emits progress updates and remaining time with batching',
   assert.equal(lastProgress.percent, 100)
   assert.equal(lastProgress.estimatedSecondsRemaining, 0)
   assert.equal(audited.deliverable, 5)
+})
+
+test('parseWorkbook filters out hidden rows (simulating Excel filter)', () => {
+  const wb = XLSX.utils.book_new()
+  const data = [
+    ['Email', 'First Name'],
+    ['visible1@example.com', 'Alex'],
+    ['hidden@example.com', 'HiddenUser'],
+    ['visible2@example.com', 'Sam'],
+  ]
+  const ws = XLSX.utils.aoa_to_sheet(data)
+  // Simulate an Excel filter where row index 2 (hidden@example.com) is hidden
+  ws['!rows'] = [
+    { hidden: false }, // header (row 0)
+    { hidden: false }, // row 1
+    { hidden: true },  // row 2 (hidden)
+    { hidden: false }, // row 3
+  ]
+  XLSX.utils.book_append_sheet(wb, ws, 'Leads')
+  const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+
+  const result = parseWorkbook(buffer)
+  assert.equal(result.total, 2)
+  assert.equal(result.valid, 2)
+  const emails = result.contacts.map((c) => c.email)
+  assert.deepEqual(emails, ['visible1@example.com', 'visible2@example.com'])
+})
+
+test('parseWorkbook supports multi-sheet selection and returns sheet metadata', () => {
+  const wb = XLSX.utils.book_new()
+  const sheet1Data = [
+    ['Email', 'Name'],
+    ['sheet1@example.com', 'Sheet 1 User'],
+  ]
+  const sheet2Data = [
+    ['Email', 'Name'],
+    ['sheet2_target@example.com', 'Sheet 2 Target'],
+  ]
+  const ws1 = XLSX.utils.aoa_to_sheet(sheet1Data)
+  const ws2 = XLSX.utils.aoa_to_sheet(sheet2Data)
+  XLSX.utils.book_append_sheet(wb, ws1, 'Master 20k')
+  XLSX.utils.book_append_sheet(wb, ws2, 'Selected 1k')
+  const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+
+  // By default, it returns sheet metadata
+  const defaultResult = parseWorkbook(buffer)
+  assert.deepEqual(defaultResult.sheetNames, ['Master 20k', 'Selected 1k'])
+
+  // Explicitly select sheet 2 by name or index
+  const sheet2Result = parseWorkbook(buffer, { sheetName: 'Selected 1k' })
+  assert.equal(sheet2Result.valid, 1)
+  assert.equal(sheet2Result.contacts[0].email, 'sheet2_target@example.com')
+  assert.equal(sheet2Result.activeSheet, 'Selected 1k')
 })
 
 

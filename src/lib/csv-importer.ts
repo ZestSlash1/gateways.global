@@ -191,27 +191,91 @@ export function parseAndValidateContacts(rawContent: string): ParseResult {
   return buildResultFromRows(rows)
 }
 
+export interface WorkbookParseResult extends ParseResult {
+  sheetNames: string[]
+  activeSheet: string
+}
+
+export interface ParseWorkbookOptions {
+  sheetIndex?: number
+  sheetName?: string
+}
+
 /**
- * Parses a real Excel workbook (.xlsx/.xls) from its raw bytes using the
- * first sheet. Excel files are a binary/zip format, not text — feeding them
- * through the text-splitting path above produces garbage.
+ * Parses a real Excel workbook (.xlsx/.xls) from its raw bytes.
+ * Handles Excel filtered lists (skips hidden rows), prunes phantom empty rows,
+ * and supports multi-sheet workbooks with metadata.
  */
-export function parseWorkbook(buffer: ArrayBuffer): ParseResult {
-  const workbook = XLSX.read(buffer, { type: 'array' })
-  const firstSheetName = workbook.SheetNames[0]
-  if (!firstSheetName) {
-    return emptyParseResult()
+export function parseWorkbook(
+  buffer: ArrayBuffer,
+  options: ParseWorkbookOptions = {}
+): WorkbookParseResult {
+  const workbook = XLSX.read(buffer, { type: 'array', cellStyles: true })
+  const sheetNames = workbook.SheetNames || []
+
+  if (sheetNames.length === 0) {
+    return {
+      ...emptyParseResult(),
+      sheetNames: [],
+      activeSheet: '',
+    }
   }
 
-  const sheet = workbook.Sheets[firstSheetName]
-  const rows = XLSX.utils.sheet_to_json<string[]>(sheet, {
-    header: 1,
-    defval: '',
-    blankrows: false,
-    raw: false,
-  })
+  // Determine active sheet
+  let targetSheetName = sheetNames[0]
+  if (options.sheetName && sheetNames.includes(options.sheetName)) {
+    targetSheetName = options.sheetName
+  } else if (
+    options.sheetIndex !== undefined &&
+    options.sheetIndex >= 0 &&
+    options.sheetIndex < sheetNames.length
+  ) {
+    targetSheetName = sheetNames[options.sheetIndex]
+  }
 
-  return buildResultFromRows(rows)
+  const sheet = workbook.Sheets[targetSheetName]
+  if (!sheet || !sheet['!ref']) {
+    return {
+      ...emptyParseResult(),
+      sheetNames,
+      activeSheet: targetSheetName,
+    }
+  }
+
+  const range = XLSX.utils.decode_range(sheet['!ref'])
+  const rowProps = sheet['!rows'] || []
+  const rows: string[][] = []
+
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    // If the row is hidden (e.g. by an Excel filter or manual hide), skip it
+    if (rowProps[r]?.hidden) {
+      continue
+    }
+
+    const rowData: string[] = []
+    let hasContent = false
+
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cellAddress = XLSX.utils.encode_cell({ r, c })
+      const cell = sheet[cellAddress]
+      const cellVal = (cell?.w ?? cell?.v ?? '').toString().trim()
+      rowData.push(cellVal)
+      if (cellVal.length > 0) {
+        hasContent = true
+      }
+    }
+
+    if (hasContent) {
+      rows.push(rowData)
+    }
+  }
+
+  const result = buildResultFromRows(rows)
+  return {
+    ...result,
+    sheetNames,
+    activeSheet: targetSheetName,
+  }
 }
 
 const EXCEL_EXTENSIONS = /\.(xlsx|xls)$/i
@@ -219,9 +283,12 @@ const EXCEL_EXTENSIONS = /\.(xlsx|xls)$/i
 /**
  * Reads a File (from a file input) and parses it as either a real Excel
  * workbook or delimited text, based on its extension, returning the same
- * ParseResult shape either way.
+ * ParseResult shape either way. Supports sheet selection for Excel files.
  */
-export function parseContactsFile(file: File): Promise<ParseResult> {
+export function parseContactsFile(
+  file: File,
+  options: ParseWorkbookOptions = {}
+): Promise<WorkbookParseResult> {
   const isExcel = EXCEL_EXTENSIONS.test(file.name)
 
   return new Promise((resolve, reject) => {
@@ -232,7 +299,7 @@ export function parseContactsFile(file: File): Promise<ParseResult> {
       reader.onload = (event) => {
         try {
           const buffer = event.target?.result as ArrayBuffer
-          resolve(parseWorkbook(buffer))
+          resolve(parseWorkbook(buffer, options))
         } catch (err) {
           reject(err)
         }
@@ -242,7 +309,12 @@ export function parseContactsFile(file: File): Promise<ParseResult> {
       reader.onload = (event) => {
         try {
           const content = event.target?.result as string
-          resolve(parseAndValidateContacts(content))
+          const result = parseAndValidateContacts(content)
+          resolve({
+            ...result,
+            sheetNames: ['CSV Data'],
+            activeSheet: 'CSV Data',
+          })
         } catch (err) {
           reject(err)
         }
