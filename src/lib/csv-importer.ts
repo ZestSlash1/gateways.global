@@ -337,13 +337,19 @@ export function parseContactsFile(
  * "already-suppressed ... independent of whether it also passes syntax and
  * domain checks" - a suppressed address is suppressed regardless of what
  * else is also wrong with its domain.
+ * `verifyMailboxes: false` skips the per-address Reacher check. Reacher
+ * manages under 2 addresses a second, so a 20k-row list took hours; the
+ * campaign wizard skips it because the blast worker checks each address
+ * just before sending it instead.
  */
 export async function applyDomainAudit(
   result: ParseResult,
   suppressionDomain = 'gateways.global',
   onProgress?: (progress: AuditProgress) => void,
-  batchSize = 25
+  batchSize = 25,
+  options: { verifyMailboxes?: boolean } = {}
 ): Promise<ParseResult> {
+  const verifyMailboxes = options.verifyMailboxes ?? true
   const validContacts = result.contacts.filter((c) => c.status === 'valid')
   if (validContacts.length === 0) {
     if (onProgress) {
@@ -377,15 +383,24 @@ export async function applyDomainAudit(
       new Set(chunk.map((c) => c.email.split('@')[1]).filter(Boolean))
     )
 
-    const res = await fetch('/api/leads/preflight', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        domains: distinctDomains,
-        emails: chunk.map((c) => c.email),
-        suppressionDomain,
-      }),
-    })
+    const request = () =>
+      fetch('/api/leads/preflight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains: distinctDomains,
+          emails: chunk.map((c) => c.email),
+          suppressionDomain,
+          verifyMailboxes,
+        }),
+      })
+
+    // One retry, so a single dropped request doesn't throw away a long run.
+    let res = await request().catch(() => null)
+    if (!res?.ok) {
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      res = await request()
+    }
 
     if (!res.ok) {
       throw new Error(`Domain audit request failed: ${res.status}`)
