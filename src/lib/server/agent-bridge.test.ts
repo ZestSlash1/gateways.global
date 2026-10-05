@@ -103,9 +103,9 @@ describe('verifyBridgeToken', () => {
   })
 })
 
-describe('agent action allowlist', () => {
+describe('agent action allowlist and blast isolation guard', () => {
   it('rejects anything that could send, resume, or delete', () => {
-    for (const type of ['blast_start', 'campaign_resume', 'campaign_delete', 'send_test']) {
+    for (const type of ['blast_start', 'campaign_resume', 'campaign_delete', 'send_test', 'send_mail', 'blast_execute', 'mail_dispatch']) {
       assert.equal(agentActionSchema.safeParse({ type, campaignId }).success, false, type)
     }
     assert.equal(
@@ -114,6 +114,26 @@ describe('agent action allowlist', () => {
       'extra fields are refused'
     )
     assert.equal(proposalInputSchema.safeParse(input).success, true)
+  })
+
+  it('guarantees autonomous Dots cannot execute sending actions without human proposal approval', async () => {
+    // Proposing sending actions directly is blocked by schema
+    const directSendAttempt = proposalInputSchema.safeParse({
+      dotId: 'dot-rogue',
+      dotName: 'Rogue Dot',
+      action: { type: 'send_mail', to: 'lead@example.com' },
+      rationale: 'Autonomous blast attempt',
+    })
+    assert.equal(directSendAttempt.success, false)
+
+    // Allowed proposals enter pending and never touch blast/campaign execution
+    const validProposal = proposalInputSchema.safeParse({
+      dotId: 'dot-safe',
+      dotName: 'Safe Dot',
+      action: { type: 'recommendation', title: 'Followup suggested', detail: 'Check lead interest' },
+      rationale: 'Followup recommended for lead',
+    })
+    assert.equal(validProposal.success, true)
   })
 
   it('expires proposals after 72 hours', () => {

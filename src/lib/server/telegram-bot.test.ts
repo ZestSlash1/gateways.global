@@ -83,5 +83,20 @@ describe('Telegram Bot C2', () => {
     assert.match(response, /OpenDots Outreach Fleet/i)
     assert.match(response, /Capacity:/i)
   })
+
+  it('validates telegram webhook secret header correctly', async () => {
+    const { verifyTelegramWebhookSecret } = await import('./telegram-bot')
+
+    // When secret is configured
+    assert.equal(verifyTelegramWebhookSecret('my-secret-token', 'my-secret-token'), true)
+    assert.equal(verifyTelegramWebhookSecret('wrong-token', 'my-secret-token'), false)
+    assert.equal(verifyTelegramWebhookSecret(null, 'my-secret-token'), false)
+    assert.equal(verifyTelegramWebhookSecret(undefined, 'my-secret-token'), false)
+    assert.equal(verifyTelegramWebhookSecret('', 'my-secret-token'), false)
+
+    // When secret is not configured (optional / dev mode)
+    assert.equal(verifyTelegramWebhookSecret(null, ''), true)
+    assert.equal(verifyTelegramWebhookSecret(undefined, undefined), true)
+  })
 })
 

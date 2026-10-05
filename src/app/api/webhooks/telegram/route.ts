@@ -3,6 +3,7 @@ import {
   handleTelegramCommand,
   handleTelegramCallbackQuery,
   verifyTelegramSender,
+  verifyTelegramWebhookSecret,
 } from '@/lib/server/telegram-bot'
 
 export const runtime = 'nodejs'
@@ -39,12 +40,9 @@ interface TelegramUpdate {
  */
 export async function POST(req: NextRequest) {
   // 1. Verify webhook secret header if configured
-  const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET
-  if (webhookSecret) {
-    const tokenHeader = req.headers.get('x-telegram-bot-api-secret-token')
-    if (tokenHeader !== webhookSecret) {
-      return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 })
-    }
+  const tokenHeader = req.headers.get('x-telegram-bot-api-secret-token')
+  if (!verifyTelegramWebhookSecret(tokenHeader)) {
+    return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 })
   }
 
   let body: TelegramUpdate

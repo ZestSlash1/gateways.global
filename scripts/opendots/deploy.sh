@@ -63,6 +63,10 @@ ADDED=(
   src/components/agents/FleetPanel.tsx
   src/lib/server/fleet-reply-alerts.ts
   src/app/api/cron/scan-replies/route.ts
+  src/lib/reply-classifier.ts
+  src/lib/server/reply-scanner.ts
+  src/app/api/fleet/replies/route.ts
+  src/components/agents/RepliesPanel.tsx
 )
 NAVBAR=src/components/layout/AppNavbar.tsx
 MIGRATION=supabase/migrations/20261003_agent_action_proposals.sql
@@ -200,6 +204,7 @@ add_env() { grep -q "^$1=" .env.local || printf '%s=%s\n' "$1" "$2" >> .env.loca
 add_env OPENDOTS_URL "http://127.0.0.1:$port"
 add_env OPENDOTS_OWNER_TOKEN "$(get OWNER_TOKEN)"
 add_env CONDUIT_AGENT_BRIDGE_TOKEN "$(get CONDUIT_AGENT_BRIDGE_TOKEN)"
+chmod 600 .env.local
 
 tar -xzf "/tmp/conduit-agents-$STAMP.tgz"
 rm -f "/tmp/conduit-agents-$STAMP.tgz"
@@ -212,6 +217,7 @@ if ! npm run build > "/root/conduit-build-$STAMP.log" 2>&1; then
     if ! tar -tzf "$backup" "$f" >/dev/null 2>&1; then rm -f "$f"; fi
   done
   tar -xzf "$backup"
+  chmod 600 .env.local
   exit 1
 fi
 systemctl restart conduit-dashboard

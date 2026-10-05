@@ -27,10 +27,22 @@ export interface FleetAgentWithMailbox {
   warmupStage?: string
 }
 
+export interface DaytimeWindow {
+  isDaytime: boolean
+  currentHour: number
+  startHour: number
+  endHour: number
+  timeZone: string
+  secondsUntilWindowStart: number
+}
+
 export interface PacingInput {
   targetDailyVolume: number
   activeDotCount: number
   daylightHours?: number
+  timeZone?: string
+  startHour?: number
+  endHour?: number
 }
 
 export interface PacingMetrics {
@@ -40,14 +52,109 @@ export interface PacingMetrics {
   minDelaySeconds: number
   maxDelaySeconds: number
   maxPerHour: number
+  daytimeWindow?: DaytimeWindow
+}
+
+/**
+ * Calculates whether the current time in the given timezone falls within
+ * the daylight outreach window (default: 08:00 - 18:00, 10 daylight hours).
+ */
+export function calculateDaytimeWindow(
+  options: {
+    timeZone?: string
+    startHour?: number
+    endHour?: number
+    now?: Date
+  } = {}
+): DaytimeWindow {
+  const {
+    timeZone = 'America/New_York',
+    startHour = 8,
+    endHour = 18,
+    now = new Date(),
+  } = options
+
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+      hour12: false,
+    })
+    const parts = formatter.formatToParts(now)
+    const hourPart = parts.find((p) => p.type === 'hour')?.value
+    const minutePart = parts.find((p) => p.type === 'minute')?.value
+    const secondPart = parts.find((p) => p.type === 'second')?.value
+
+    const h = hourPart ? parseInt(hourPart, 10) : 12
+    const m = minutePart ? parseInt(minutePart, 10) : 0
+    const s = secondPart ? parseInt(secondPart, 10) : 0
+
+    const isDaytime = h >= startHour && h < endHour
+
+    let secondsUntilWindowStart = 0
+    if (!isDaytime) {
+      if (h < startHour) {
+        const hoursLeft = startHour - h - 1
+        const minutesLeft = 59 - m
+        const secondsLeft = 60 - s
+        secondsUntilWindowStart = Math.max(0, hoursLeft * 3600 + minutesLeft * 60 + secondsLeft)
+      } else {
+        const hoursLeftToday = 23 - h
+        const minutesLeft = 59 - m
+        const secondsLeft = 60 - s
+        const secondsUntilMidnight = hoursLeftToday * 3600 + minutesLeft * 60 + secondsLeft
+        secondsUntilWindowStart = secondsUntilMidnight + startHour * 3600
+      }
+    }
+
+    return {
+      isDaytime,
+      currentHour: h,
+      startHour,
+      endHour,
+      timeZone,
+      secondsUntilWindowStart,
+    }
+  } catch {
+    return {
+      isDaytime: true,
+      currentHour: 12,
+      startHour,
+      endHour,
+      timeZone: 'UTC',
+      secondsUntilWindowStart: 0,
+    }
+  }
+}
+
+/**
+ * Returns a randomized delay within ±25% of averageIntervalSeconds,
+ * constrained between minDelaySeconds and maxDelaySeconds.
+ */
+export function getRandomJitterDelay(pacing: PacingMetrics): number {
+  const range = pacing.maxDelaySeconds - pacing.minDelaySeconds
+  if (range <= 0) return pacing.minDelaySeconds
+  return Math.floor(pacing.minDelaySeconds + Math.random() * (range + 1))
 }
 
 /**
  * Calculates smooth, jittered delay pacing for the fleet to deliver
  * targetDailyVolume across activeDotCount over daylight hours.
+ * Supports prospect timezone daytime windows.
  */
-export function calculatePacedDelays(input: PacingInput): PacingMetrics {
-  const { targetDailyVolume, activeDotCount, daylightHours = 10 } = input
+export function calculatePacedDelays(input: PacingInput, now: Date = new Date()): PacingMetrics {
+  const { targetDailyVolume, activeDotCount, daylightHours = 10, timeZone, startHour, endHour } = input
+
+  const daytimeWindow = timeZone
+    ? calculateDaytimeWindow({
+        timeZone,
+        startHour: startHour ?? 8,
+        endHour: endHour ?? (startHour ? startHour + daylightHours : 18),
+        now,
+      })
+    : undefined
 
   if (targetDailyVolume <= 0 || activeDotCount <= 0 || daylightHours <= 0) {
     return {
@@ -57,6 +164,7 @@ export function calculatePacedDelays(input: PacingInput): PacingMetrics {
       minDelaySeconds: 45,
       maxDelaySeconds: 90,
       maxPerHour: 0,
+      daytimeWindow,
     }
   }
 
@@ -64,7 +172,7 @@ export function calculatePacedDelays(input: PacingInput): PacingMetrics {
   const emailsPerDotPerHour = Math.max(1, Math.ceil(emailsPerDotPerDay / daylightHours))
   const averageIntervalSeconds = Math.max(30, Math.floor(3600 / emailsPerDotPerHour))
 
-  // Add 25% jitter around the average spacing
+  // Add ±25% jitter around the average spacing
   const minDelaySeconds = Math.max(20, Math.floor(averageIntervalSeconds * 0.75))
   const maxDelaySeconds = Math.floor(averageIntervalSeconds * 1.25)
 
@@ -75,6 +183,7 @@ export function calculatePacedDelays(input: PacingInput): PacingMetrics {
     minDelaySeconds,
     maxDelaySeconds,
     maxPerHour: emailsPerDotPerHour,
+    daytimeWindow,
   }
 }
 
@@ -304,4 +413,133 @@ export async function getPersonaForMailbox(email: string): Promise<Record<string
   })
 
   return vars
+}
+
+export interface ReputationThrottleResult {
+  mailboxEmail: string
+  action: 'downscaled' | 'rested' | 'no_op'
+  oldLimit?: number
+  newLimit?: number
+  isActive?: boolean
+  reason: string
+}
+
+/**
+ * Automatically throttles a fleet Dot persona / mailbox when a hard bounce
+ * or spam complaint is detected.
+ * - Complaint: Immediately marks Dot persona and mailbox resting (`is_active: false`).
+ * - Hard bounce: Downscales daily limit by 50% (floor 5). If limit reaches floor, marks resting.
+ */
+export async function throttleFleetAgentReputation(
+  mailboxEmail: string,
+  kind: 'hard_bounce' | 'complaint' | 'bounce',
+  options: {
+    downscalePercentage?: number
+    autoRestOnComplaint?: boolean
+    client?: any
+  } = {}
+): Promise<ReputationThrottleResult> {
+  const normalized = mailboxEmail.trim().toLowerCase()
+  const supabase = options.client || getSupabaseAdminClient()
+  const downscalePct = options.downscalePercentage ?? 0.5
+  const autoRest = options.autoRestOnComplaint ?? true
+
+  if (!supabase) {
+    return {
+      mailboxEmail: normalized,
+      action: 'no_op',
+      reason: 'Database client unavailable',
+    }
+  }
+
+  try {
+    const { data: mailbox, error: mbErr } = await supabase
+      .from('mailboxes')
+      .select('id, email, daily_limit, status')
+      .eq('email', normalized)
+      .maybeSingle()
+
+    if (mbErr || !mailbox) {
+      return {
+        mailboxEmail: normalized,
+        action: 'no_op',
+        reason: `Mailbox not found: ${mbErr?.message || 'no row'}`,
+      }
+    }
+
+    const oldLimit = mailbox.daily_limit || 20
+
+    if (kind === 'complaint' && autoRest) {
+      await supabase
+        .from('mailboxes')
+        .update({ status: 'resting', updated_at: new Date().toISOString() })
+        .eq('id', mailbox.id)
+
+      await supabase
+        .from('fleet_agents')
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('mailbox_id', mailbox.id)
+
+      const reason = `Spam complaint detected for ${normalized}. Mailbox and Dot persona set to resting.`
+      await supabase.from('audit_log').insert({
+        actor: 'reputation_guard',
+        action: 'fleet_agent_rested',
+        detail: { mailbox: normalized, reason, kind },
+      })
+
+      return {
+        mailboxEmail: normalized,
+        action: 'rested',
+        oldLimit,
+        newLimit: oldLimit,
+        isActive: false,
+        reason,
+      }
+    }
+
+    const newLimit = Math.max(5, Math.floor(oldLimit * downscalePct))
+    const shouldRest = newLimit <= 5 && oldLimit <= 10
+
+    await supabase
+      .from('mailboxes')
+      .update({
+        daily_limit: newLimit,
+        status: shouldRest ? 'resting' : mailbox.status,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', mailbox.id)
+
+    if (shouldRest) {
+      await supabase
+        .from('fleet_agents')
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('mailbox_id', mailbox.id)
+    }
+
+    const action = shouldRest ? 'rested' : 'downscaled'
+    const reason = shouldRest
+      ? `Repeated bounce threshold reached for ${normalized}; daily limit reached floor (${newLimit}). Dot persona marked resting.`
+      : `Hard bounce detected for ${normalized}; daily sending cap downscaled by 50% (${oldLimit} -> ${newLimit}).`
+
+    await supabase.from('audit_log').insert({
+      actor: 'reputation_guard',
+      action: shouldRest ? 'fleet_agent_rested' : 'fleet_agent_downscaled',
+      detail: { mailbox: normalized, oldLimit, newLimit, reason, kind },
+    })
+
+    return {
+      mailboxEmail: normalized,
+      action,
+      oldLimit,
+      newLimit,
+      isActive: !shouldRest,
+      reason,
+    }
+  } catch (err) {
+    return {
+      mailboxEmail: normalized,
+      action: 'no_op',
+      reason: err instanceof Error ? err.message : String(err),
+    }
+  }
 }

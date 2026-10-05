@@ -284,17 +284,18 @@ export function FleetPanel({ canEdit }: { canEdit: boolean }) {
         </div>
       </div>
 
-      {/* Agents Table */}
+      {/* Agents Table & Mobile Cards */}
       <Card className="rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Desktop Table View (>= 768px) */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs text-slate-600">
             <thead className="bg-slate-50 border-b border-slate-100 text-slate-500 uppercase tracking-wider text-[10px]">
               <tr>
                 <th className="px-4 py-3">Dot Persona</th>
                 <th className="px-4 py-3">Assigned Mailbox</th>
-                <th className="px-4 py-3">Warmup & Limit</th>
+                <th className="px-4 py-3">Warmup & Cap</th>
                 <th className="px-4 py-3">Today's Sends</th>
-                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Pulse Status</th>
                 {canEdit && <th className="px-4 py-3 text-right">Action</th>}
               </tr>
             </thead>
@@ -306,56 +307,189 @@ export function FleetPanel({ canEdit }: { canEdit: boolean }) {
                   </td>
                 </tr>
               ) : (
-                filteredAgents.map((agent) => (
-                  <tr key={agent.id} className="hover:bg-slate-50/50 transition">
-                    <td className="px-4 py-3">
-                      <div className="font-semibold text-slate-900">{agent.displayName}</div>
-                      <div className="text-[11px] text-slate-400">{agent.title || 'Outreach Specialist'}</div>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-[11px] text-slate-700">
-                      <div className="flex items-center gap-1.5">
-                        <Mail className="h-3 w-3 text-slate-400" />
-                        {agent.email}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="text-slate-900 font-medium">{agent.warmupStage || 'Active'}</div>
-                      <div className="text-[11px] text-slate-400">Cap: {agent.dailyLimit} / day</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="font-semibold text-slate-900">{agent.sentToday}</span>
-                      <span className="text-slate-400"> / {agent.dailyLimit}</span>
-                    </td>
-                    <td className="px-4 py-3">
-                      {agent.isActive ? (
-                        <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">
-                          Active
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-[10px] bg-slate-100 text-slate-600 border-slate-200">
-                          Paused
-                        </Badge>
-                      )}
-                    </td>
-                    {canEdit && (
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => handleToggle(agent)}
-                          className={`text-[11px] font-medium px-2.5 py-1 rounded-md cursor-pointer transition ${
-                            agent.isActive
-                              ? 'text-amber-700 bg-amber-50 hover:bg-amber-100'
-                              : 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100'
-                          }`}
-                        >
-                          {agent.isActive ? 'Pause' : 'Activate'}
-                        </button>
+                filteredAgents.map((agent) => {
+                  const todayPct = Math.min(100, Math.round((agent.sentToday / Math.max(1, agent.dailyLimit)) * 100))
+                  const warmupPct = Math.min(100, Math.round((agent.dailyLimit / 150) * 100))
+                  const barColor = todayPct >= 95 ? 'bg-rose-500' : todayPct >= 75 ? 'bg-amber-500' : 'bg-emerald-500'
+
+                  return (
+                    <tr key={agent.id} className="hover:bg-slate-50/50 transition">
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-slate-900">{agent.displayName}</div>
+                        <div className="text-[11px] text-slate-400">{agent.title || 'Outreach Specialist'}</div>
                       </td>
-                    )}
-                  </tr>
-                ))
+                      <td className="px-4 py-3 font-mono text-[11px] text-slate-700">
+                        <div className="flex items-center gap-1.5">
+                          <Mail className="h-3 w-3 text-slate-400" />
+                          {agent.email}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-between text-[11px] mb-1">
+                          <span className="font-medium text-slate-800">{agent.warmupStage || 'Active'}</span>
+                          <span className="text-slate-400">{warmupPct}% of 150 cap</span>
+                        </div>
+                        <div className="w-28 bg-slate-100 rounded-full h-1.5">
+                          <div
+                            className="bg-indigo-500 h-1.5 rounded-full"
+                            style={{ width: `${warmupPct}%` }}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-between text-[11px] mb-1">
+                          <span className="font-semibold text-slate-900">{agent.sentToday}</span>
+                          <span className="text-slate-400">/ {agent.dailyLimit}</span>
+                        </div>
+                        <div className="w-28 bg-slate-100 rounded-full h-1.5">
+                          <div
+                            className={`${barColor} h-1.5 rounded-full transition-all`}
+                            style={{ width: `${todayPct}%` }}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        {!agent.isActive ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+                            Paused
+                          </span>
+                        ) : agent.sentToday > 0 ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <span className="relative flex h-2 w-2">
+                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                            </span>
+                            Sending
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                            Idle
+                          </span>
+                        )}
+                      </td>
+                      {canEdit && (
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            onClick={() => handleToggle(agent)}
+                            className={`text-[11px] font-medium px-2.5 py-1 rounded-md cursor-pointer transition ${
+                              agent.isActive
+                                ? 'text-amber-700 bg-amber-50 hover:bg-amber-100'
+                                : 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100'
+                            }`}
+                          >
+                            {agent.isActive ? 'Pause' : 'Activate'}
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Cards View (< 768px) */}
+        <div className="block md:hidden divide-y divide-slate-100">
+          {filteredAgents.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-400">
+              {loading ? 'Loading fleet...' : 'No Dots found matching criteria.'}
+            </div>
+          ) : (
+            filteredAgents.map((agent) => {
+              const todayPct = Math.min(100, Math.round((agent.sentToday / Math.max(1, agent.dailyLimit)) * 100))
+              const warmupPct = Math.min(100, Math.round((agent.dailyLimit / 150) * 100))
+              const barColor = todayPct >= 95 ? 'bg-rose-500' : todayPct >= 75 ? 'bg-amber-500' : 'bg-emerald-500'
+
+              return (
+                <div key={agent.id} className="p-4 space-y-3">
+                  {/* Top: Name, Title & Status */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-slate-900 text-sm">{agent.displayName}</div>
+                      <div className="text-[11px] text-slate-400">{agent.title || 'Outreach Specialist'}</div>
+                    </div>
+                    <div>
+                      {!agent.isActive ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                          <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+                          Paused
+                        </span>
+                      ) : agent.sentToday > 0 ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <span className="relative flex h-2 w-2">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                          </span>
+                          Sending
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                          Idle
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Mailbox */}
+                  <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-100">
+                    <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    <span className="truncate">{agent.email}</span>
+                  </div>
+
+                  {/* Dual Progression: Warmup Stage & Today Sends */}
+                  <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50/50 p-2.5 rounded-xl border border-slate-100">
+                    <div>
+                      <div className="flex justify-between text-[10px] text-slate-500 mb-1">
+                        <span>Warmup</span>
+                        <span>{warmupPct}%</span>
+                      </div>
+                      <div className="w-full bg-slate-200 rounded-full h-1.5">
+                        <div
+                          className="bg-indigo-500 h-1.5 rounded-full"
+                          style={{ width: `${warmupPct}%` }}
+                        />
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1 font-medium">{agent.warmupStage || 'Active'}</div>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] text-slate-500 mb-1">
+                        <span>Today</span>
+                        <span>{agent.sentToday}/{agent.dailyLimit}</span>
+                      </div>
+                      <div className="w-full bg-slate-200 rounded-full h-1.5">
+                        <div
+                          className={`${barColor} h-1.5 rounded-full`}
+                          style={{ width: `${todayPct}%` }}
+                        />
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1">
+                        {todayPct >= 95 ? 'Cap reached' : todayPct >= 75 ? 'Near limit' : 'Healthy pace'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mobile Action Button */}
+                  {canEdit && (
+                    <button
+                      onClick={() => handleToggle(agent)}
+                      className={`w-full py-2 rounded-xl text-xs font-semibold cursor-pointer transition shadow-xs flex items-center justify-center gap-1.5 ${
+                        agent.isActive
+                          ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                          : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                      }`}
+                    >
+                      {agent.isActive ? 'Pause Dot Persona' : 'Activate Dot Persona'}
+                    </button>
+                  )}
+                </div>
+              )
+            })
+          )}
         </div>
       </Card>
     </div>

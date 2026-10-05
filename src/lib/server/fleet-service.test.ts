@@ -117,3 +117,149 @@ test('Fleet Service: filterActiveFleetPool', () => {
   assert.equal(pool.length, 1)
   assert.equal(pool[0].dotId, 'dot-1')
 })
+
+test('Fleet Service: Daytime Window and Dynamic Jitter', async (t) => {
+  const { calculateDaytimeWindow, getRandomJitterDelay, calculatePacedDelays } = await import('./fleet-service')
+
+  await t.test('detects daytime window inside business hours', () => {
+    // 2:00 PM UTC = 14:00
+    const fixedTime = new Date('2026-10-05T14:00:00Z')
+    const window = calculateDaytimeWindow({
+      timeZone: 'UTC',
+      startHour: 9,
+      endHour: 18,
+      now: fixedTime,
+    })
+
+    assert.equal(window.isDaytime, true)
+    assert.equal(window.currentHour, 14)
+    assert.equal(window.secondsUntilWindowStart, 0)
+  })
+
+  await t.test('detects nighttime window and calculates seconds until window start', () => {
+    // 3:30 AM UTC = 03:30
+    const earlyMorning = new Date('2026-10-05T03:30:00Z')
+    const window = calculateDaytimeWindow({
+      timeZone: 'UTC',
+      startHour: 9,
+      endHour: 18,
+      now: earlyMorning,
+    })
+
+    assert.equal(window.isDaytime, false)
+    assert.equal(window.currentHour, 3)
+    assert.ok(window.secondsUntilWindowStart > 0)
+    // 3:30 to 9:00 is 5.5 hours = 19800 seconds
+    assert.equal(window.secondsUntilWindowStart, 5 * 3600 + 30 * 60)
+  })
+
+  await t.test('incorporates timezone into calculatePacedDelays', () => {
+    const fixedTime = new Date('2026-10-05T14:00:00Z')
+    const pacing = calculatePacedDelays(
+      {
+        targetDailyVolume: 1000,
+        activeDotCount: 50,
+        timeZone: 'UTC',
+      },
+      fixedTime
+    )
+
+    assert.ok(pacing.daytimeWindow)
+    assert.equal(pacing.daytimeWindow.isDaytime, true)
+  })
+
+  await t.test('getRandomJitterDelay returns value within jitter bounds', () => {
+    const pacing = calculatePacedDelays({
+      targetDailyVolume: 1000,
+      activeDotCount: 50,
+    })
+
+    for (let i = 0; i < 50; i++) {
+      const delay = getRandomJitterDelay(pacing)
+      assert.ok(delay >= pacing.minDelaySeconds, `delay ${delay} < min ${pacing.minDelaySeconds}`)
+      assert.ok(delay <= pacing.maxDelaySeconds, `delay ${delay} > max ${pacing.maxDelaySeconds}`)
+    }
+  })
+})
+
+test('Fleet Service: throttleFleetAgentReputation', async (t) => {
+  const { throttleFleetAgentReputation } = await import('./fleet-service')
+
+  // Mock client factory
+  const makeMockDb = (initialMailbox: any, initialAgent: any) => {
+    let mailbox = { ...initialMailbox }
+    let agent = { ...initialAgent }
+    const auditLogs: any[] = []
+
+    const mockSupabase: any = {
+      from: (table: string) => ({
+        select: () => ({
+          eq: (field: string, val: string) => ({
+            maybeSingle: async () => ({
+              data: table === 'mailboxes' ? (mailbox.email === val ? mailbox : null) : null,
+              error: null,
+            }),
+          }),
+        }),
+        update: (payload: any) => ({
+          eq: (field: string, val: string) => {
+            if (table === 'mailboxes') Object.assign(mailbox, payload)
+            if (table === 'fleet_agents') Object.assign(agent, payload)
+            return { error: null }
+          },
+        }),
+        insert: (payload: any) => {
+          auditLogs.push(payload)
+          return { error: null }
+        },
+      }),
+      _getState: () => ({ mailbox, agent, auditLogs }),
+    }
+
+    return mockSupabase
+  }
+
+  await t.test('downscales daily limit by 50% on hard bounce', async () => {
+    const mockDb = makeMockDb(
+      { id: 'mb-1', email: 'bounce@example.com', daily_limit: 40, status: 'active' },
+      { id: 'fa-1', mailbox_id: 'mb-1', is_active: true }
+    )
+
+    const result = await throttleFleetAgentReputation('bounce@example.com', 'hard_bounce', { client: mockDb })
+
+    assert.equal(result.action, 'downscaled')
+    assert.equal(result.oldLimit, 40)
+    assert.equal(result.newLimit, 20)
+    assert.equal(result.isActive, true)
+    assert.equal(mockDb._getState().mailbox.daily_limit, 20)
+  })
+
+  await t.test('auto-rests mailbox and Dot persona on spam complaint', async () => {
+    const mockDb = makeMockDb(
+      { id: 'mb-2', email: 'complaint@example.com', daily_limit: 40, status: 'active' },
+      { id: 'fa-2', mailbox_id: 'mb-2', is_active: true }
+    )
+
+    const result = await throttleFleetAgentReputation('complaint@example.com', 'complaint', { client: mockDb })
+
+    assert.equal(result.action, 'rested')
+    assert.equal(result.isActive, false)
+    assert.equal(mockDb._getState().mailbox.status, 'resting')
+    assert.equal(mockDb._getState().agent.is_active, false)
+  })
+
+  await t.test('marks agent resting if hard bounce drives limit to floor', async () => {
+    const mockDb = makeMockDb(
+      { id: 'mb-3', email: 'low@example.com', daily_limit: 8, status: 'active' },
+      { id: 'fa-3', mailbox_id: 'mb-3', is_active: true }
+    )
+
+    const result = await throttleFleetAgentReputation('low@example.com', 'hard_bounce', { client: mockDb })
+
+    assert.equal(result.action, 'rested')
+    assert.equal(result.newLimit, 5)
+    assert.equal(result.isActive, false)
+    assert.equal(mockDb._getState().mailbox.status, 'resting')
+    assert.equal(mockDb._getState().agent.is_active, false)
+  })
+})

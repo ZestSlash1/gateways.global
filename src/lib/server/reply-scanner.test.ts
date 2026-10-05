@@ -68,3 +68,26 @@ On Mon, Oct 5, 2026 at 10:00 AM Sarah Jenkins <sarah@getgatewaysglobal.com> wrot
   const parsed = newReplyText(body)
   assert.equal(parsed, "Sounds great, let's chat tomorrow.")
 })
+
+test('Reply Scanner: runInBatches processes items in chunks without exceeding batch limit', async () => {
+  const { runInBatches, IMAP_BATCH_CONCURRENCY } = await import('./reply-scanner')
+  assert.equal(IMAP_BATCH_CONCURRENCY, 10)
+
+  const items = Array.from({ length: 25 }, (_, i) => i + 1)
+  let activeConcurrency = 0
+  let maxObservedConcurrency = 0
+
+  const results = await runInBatches(items, 10, async (num) => {
+    activeConcurrency++
+    maxObservedConcurrency = Math.max(maxObservedConcurrency, activeConcurrency)
+    // Small async tick
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    activeConcurrency--
+    return num * 2
+  })
+
+  assert.equal(results.length, 25)
+  assert.equal(results[0], 2)
+  assert.equal(results[24], 50)
+  assert.ok(maxObservedConcurrency <= 10, `Expected max concurrency <= 10, got ${maxObservedConcurrency}`)
+})

@@ -35,6 +35,20 @@ export function verifyTelegramSender(chatId: string, adminChatId?: string): bool
   return String(chatId).trim() === String(authorized).trim()
 }
 
+/**
+ * Verifies the Telegram Bot API secret token header (x-telegram-bot-api-secret-token).
+ * Rejects requests if TELEGRAM_WEBHOOK_SECRET is set and the header is missing or mismatching.
+ */
+export function verifyTelegramWebhookSecret(
+  secretHeader?: string | null,
+  configuredSecret?: string
+): boolean {
+  const secret = configuredSecret || process.env.TELEGRAM_WEBHOOK_SECRET
+  if (!secret) return true
+  if (!secretHeader) return false
+  return secretHeader.trim() === secret.trim()
+}
+
 export function formatTelegramStatus(status: FleetStatus): string {
   const percent = Math.min(100, Math.round((status.sentToday / Math.max(1, status.dailyTarget)) * 100))
   const barFilled = Math.round(percent / 10)

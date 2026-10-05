@@ -165,11 +165,31 @@ async function scanMailbox(
   return hits
 }
 
+export const IMAP_BATCH_CONCURRENCY = 10
+
+/**
+ * Utility to process items in fixed concurrency batches to prevent server connection saturation.
+ */
+export async function runInBatches<T, R>(
+  items: T[],
+  batchSize: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = []
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize)
+    const chunkResults = await Promise.all(chunk.map((item) => fn(item)))
+    results.push(...chunkResults)
+  }
+  return results
+}
+
 /**
  * Reads recent mail in every sending mailbox and records replies from leads
  * (email_replies), marks the lead's blast_queue row replied_at, keeps
  * campaigns.replied_count current, and treats "remove me"-style replies as
  * unsubscribes. Messages are never marked read or moved.
+ * Mailboxes are scanned in concurrency chunks of 10 to protect Mailcow from connection saturation.
  */
 export async function scanForReplies(now: Date = new Date()): Promise<ReplyScanResult> {
   const config = getSmtpConfig()
@@ -179,18 +199,19 @@ export async function scanForReplies(now: Date = new Date()): Promise<ReplyScanR
   const ownDomains = new Set<string>(credentials.map((c: { email: string }) => c.email.split('@')[1]).filter((d): d is string => Boolean(d)))
   const result: ReplyScanResult = { mailboxesScanned: 0, since: since.toISOString(), replies: [], errors: [] }
 
-  for (const { email, password } of credentials) {
+  await runInBatches(credentials, IMAP_BATCH_CONCURRENCY, async ({ email, password }) => {
     const client = new ImapFlow({ host: config.host, port: imapPort, secure: true, auth: { user: email, pass: password }, logger: false })
     try {
       await client.connect()
-      result.replies.push(...(await scanMailbox(client, email, since, ownDomains)))
+      const mailboxHits = await scanMailbox(client, email, since, ownDomains)
+      result.replies.push(...mailboxHits)
       result.mailboxesScanned++
     } catch (err) {
       result.errors.push({ mailbox: email, message: err instanceof Error ? err.message : String(err) })
     } finally {
       await client.logout().catch(() => client.close())
     }
-  }
+  })
 
   for (const campaignId of new Set(result.replies.filter((r) => r.kind !== 'auto').map((r) => r.campaignId))) {
     try {
