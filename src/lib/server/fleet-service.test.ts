@@ -15,6 +15,7 @@ try {
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import type { FleetAgentWithMailbox } from './fleet-service'
 
 let calculatePacedDelays: typeof import('./fleet-service').calculatePacedDelays
 let formatPersonaVariables: typeof import('./fleet-service').formatPersonaVariables
