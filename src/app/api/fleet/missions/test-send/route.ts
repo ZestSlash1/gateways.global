@@ -23,6 +23,7 @@ export async function POST(req: NextRequest) {
       aiPrompt,
       aiFallbackText,
       testEmail,
+      customVariables,
     } = body
 
     if (!dotId || !subject || !bodyHtml || !testEmail) {
@@ -60,11 +61,13 @@ export async function POST(req: NextRequest) {
 
     // 2. Render HTML with test lead variables & AI infill
     const sampleLead = {
-      firstName: 'Jane',
-      lastName: 'Doe',
-      company: 'Acme Corporation',
-      jobTitle: 'VP of Growth',
+      firstName: customVariables?.firstName || 'Jane',
+      lastName: customVariables?.lastName || 'Doe',
+      company: customVariables?.company || 'Acme Corporation',
+      jobTitle: customVariables?.jobTitle || 'VP of Growth',
       email: testEmail,
+      date: customVariables?.date,
+      amount: customVariables?.amount,
     }
 
     const renderedHtml = await renderMissionHtml(bodyHtml, {
@@ -74,9 +77,11 @@ export async function POST(req: NextRequest) {
         title: agent.title || undefined,
         signatureHtml: agent.signature_html || undefined,
       },
+      customVariables,
       aiPrompt,
       aiFallbackText,
     })
+
 
     // 3. Dispatch test email over SMTP
     const result = await sendMail({

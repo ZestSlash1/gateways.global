@@ -11,6 +11,9 @@ export interface InfillLead {
   company?: string
   jobTitle?: string
   email?: string
+  date?: string
+  amount?: string
+  customFields?: Record<string, string>
 }
 
 export interface InfillPersona {
@@ -22,11 +25,13 @@ export interface InfillPersona {
 export interface InfillContext {
   lead: InfillLead
   persona?: InfillPersona
+  customVariables?: Record<string, string>
   aiPrompt?: string
   aiFallbackText?: string
   aiGenerator?: (prompt: string, context: Record<string, string>) => Promise<string>
   timeoutMs?: number
 }
+
 
 const DEFAULT_AI_FALLBACK = 'I came across your profile and wanted to connect directly.'
 const DEFAULT_TIMEOUT_MS = 3000
@@ -126,6 +131,24 @@ export async function renderMissionHtml(
     .replace(/\{\{\s*senderName\s*\}\}/gi, persona?.displayName || '')
     .replace(/\{\{\s*displayName\s*\}\}/gi, persona?.displayName || '')
     .replace(/\{\{\s*(ai_intro|ai_hook)\s*\}\}/gi, aiIntroText)
+    .replace(/\{\{\s*date\s*\}\}/gi, context.customVariables?.date || lead.date || 'this week')
+    .replace(/\{\{\s*meetingDate\s*\}\}/gi, context.customVariables?.meetingDate || context.customVariables?.date || 'this week')
+    .replace(/\{\{\s*amount\s*\}\}/gi, context.customVariables?.amount || lead.amount || '$5,000')
+
+  // Replace any additional custom variables or lead custom fields
+  const allCustom = {
+    ...(lead.customFields || {}),
+    ...(context.customVariables || {}),
+  }
+
+  for (const [key, value] of Object.entries(allCustom)) {
+    if (value !== undefined && value !== null) {
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const regex = new RegExp(`\\{\\{\\s*${escapedKey}\\s*\\}\\}`, 'gi')
+      rendered = rendered.replace(regex, String(value))
+    }
+  }
 
   return rendered
 }
+

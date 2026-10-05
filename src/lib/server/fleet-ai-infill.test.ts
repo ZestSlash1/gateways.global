@@ -121,4 +121,24 @@ describe('AI Dynamic Infill Personalization', () => {
     assert.match(rendered, /<p>Reaching out following your recent update\.<\/p>/)
     assert.match(rendered, /<a href="https:\/\/example\.com" class="btn">View Details<\/a>/)
   })
+
+  it('replaces customizable fields like date, amount, and arbitrary custom variables', async () => {
+    const html = '<p>Hi {{firstName}}, we scheduled your review for {{date}} with investment of {{amount}}. Offer code: {{offer}}.</p>'
+    const context: InfillContext = {
+      lead: {
+        firstName: 'Jordan',
+      },
+      customVariables: {
+        date: 'Thursday, Oct 15 at 3:00 PM EST',
+        amount: '$12,500',
+        offer: 'Q4-DISPATCH-50',
+      },
+    }
+
+    const rendered = await renderMissionHtml(html, context)
+    assert.match(rendered, /Thursday, Oct 15 at 3:00 PM EST/)
+    assert.match(rendered, /\$12,500/)
+    assert.match(rendered, /Q4-DISPATCH-50/)
+  })
 })
+
