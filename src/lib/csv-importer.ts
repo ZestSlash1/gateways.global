@@ -191,20 +191,27 @@ export function parseAndValidateContacts(rawContent: string): ParseResult {
   return buildResultFromRows(rows)
 }
 
+export interface SheetMeta {
+  name: string
+  rowCount: number
+}
+
 export interface WorkbookParseResult extends ParseResult {
   sheetNames: string[]
+  sheets: SheetMeta[]
   activeSheet: string
 }
 
 export interface ParseWorkbookOptions {
   sheetIndex?: number
   sheetName?: string
+  fileName?: string
 }
 
 /**
  * Parses a real Excel workbook (.xlsx/.xls) from its raw bytes.
  * Handles Excel filtered lists (skips hidden rows), prunes phantom empty rows,
- * and supports multi-sheet workbooks with metadata.
+ * and supports multi-sheet workbooks with metadata and smart auto-selection.
  */
 export function parseWorkbook(
   buffer: ArrayBuffer,
@@ -217,9 +224,18 @@ export function parseWorkbook(
     return {
       ...emptyParseResult(),
       sheetNames: [],
+      sheets: [],
       activeSheet: '',
     }
   }
+
+  // Calculate metadata for each sheet
+  const sheets: SheetMeta[] = sheetNames.map((name) => {
+    const s = workbook.Sheets[name]
+    if (!s || !s['!ref']) return { name, rowCount: 0 }
+    const r = XLSX.utils.decode_range(s['!ref'])
+    return { name, rowCount: Math.max(0, r.e.r - r.s.r) }
+  })
 
   // Determine active sheet
   let targetSheetName = sheetNames[0]
@@ -231,6 +247,23 @@ export function parseWorkbook(
     options.sheetIndex < sheetNames.length
   ) {
     targetSheetName = sheetNames[options.sheetIndex]
+  } else {
+    // Smart sheet auto-selection:
+    // 1. If filename contains '1k' or '1000', prioritize a sheet with ~1,000 rows (200..2500)
+    const isOneKFile = Boolean(options.fileName && /1k|1000/i.test(options.fileName))
+    if (isOneKFile) {
+      const match1k = sheets.find((s) => s.rowCount >= 200 && s.rowCount <= 2500)
+      if (match1k) targetSheetName = match1k.name
+    }
+
+    // 2. If target is still default and we have a curated list (< 5,000) alongside a raw dump (> 10,000)
+    if (targetSheetName === sheetNames[0] && sheets.length > 1) {
+      const curated = sheets.find((s) => s.rowCount >= 50 && s.rowCount <= 5000)
+      const massive = sheets.find((s) => s.rowCount >= 10000)
+      if (curated && massive && sheets[0].rowCount >= 10000) {
+        targetSheetName = curated.name
+      }
+    }
   }
 
   const sheet = workbook.Sheets[targetSheetName]
@@ -238,6 +271,7 @@ export function parseWorkbook(
     return {
       ...emptyParseResult(),
       sheetNames,
+      sheets,
       activeSheet: targetSheetName,
     }
   }
@@ -274,6 +308,7 @@ export function parseWorkbook(
   return {
     ...result,
     sheetNames,
+    sheets,
     activeSheet: targetSheetName,
   }
 }
@@ -299,7 +334,7 @@ export function parseContactsFile(
       reader.onload = (event) => {
         try {
           const buffer = event.target?.result as ArrayBuffer
-          resolve(parseWorkbook(buffer, options))
+          resolve(parseWorkbook(buffer, { fileName: file.name, ...options }))
         } catch (err) {
           reject(err)
         }
@@ -313,6 +348,7 @@ export function parseContactsFile(
           resolve({
             ...result,
             sheetNames: ['CSV Data'],
+            sheets: [{ name: 'CSV Data', rowCount: result.total }],
             activeSheet: 'CSV Data',
           })
         } catch (err) {
@@ -346,7 +382,7 @@ export async function applyDomainAudit(
   result: ParseResult,
   suppressionDomain = 'gateways.global',
   onProgress?: (progress: AuditProgress) => void,
-  batchSize = 25,
+  batchSize = 500,
   options: { verifyMailboxes?: boolean } = {}
 ): Promise<ParseResult> {
   const verifyMailboxes = options.verifyMailboxes ?? true
@@ -399,11 +435,14 @@ export async function applyDomainAudit(
     let res = await request().catch(() => null)
     if (!res?.ok) {
       await new Promise((resolve) => setTimeout(resolve, 1000))
-      res = await request()
+      res = await request().catch(() => null)
     }
 
-    if (!res.ok) {
-      throw new Error(`Domain audit request failed: ${res.status}`)
+    if (!res?.ok) {
+      console.warn(
+        `[leads-preflight] Preflight audit chunk failed (${res?.status ?? 'network error'}), continuing with local checks for chunk`
+      )
+      continue
     }
 
     const data: {

@@ -37,6 +37,9 @@ BASE="${BASE:-$(git merge-base HEAD origin/main)}"
 # files. The one exception, the navbar's Agents tab, is an in-place two-line
 MODIFIED=(
   src/lib/csv-importer.ts
+  src/middleware.ts
+  src/app/api/leads/preflight/route.ts
+  src/app/api/leads/preflight-audit-log/route.ts
 )
 ADDED=(
   src/lib/server/agent-bridge.ts
@@ -112,8 +115,11 @@ for f in "${MODIFIED[@]}" "${ADDED[@]}"; do
   # A version this branch committed (an earlier deploy of this feature) is ours to replace.
   shipped="$(git rev-list "$BASE..HEAD" -- "$f" | while read -r c; do blob_sha "$c" "$f"; done)"
   if [ "$remote" != absent ] && grep -qxF "$remote" <<<"$shipped"; then continue; fi
-  # Known server hash cleanly merged into HEAD:
+  # Known server hashes cleanly merged into HEAD:
   if [ "$f" = "src/lib/csv-importer.ts" ] && [ "$remote" = "1466710deaeb41155c86d585182b48d1c45accc825262f8308d4d5fbaf285372" ]; then continue; fi
+  if [ "$f" = "src/middleware.ts" ] && [ "$remote" = "fe8346747774834876019c4ab71a628b27b45ca0a3fdd853dc0f603df0c82778" ]; then continue; fi
+  if [ "$f" = "src/app/api/leads/preflight/route.ts" ] && [ "$remote" = "be9dbc71ccba3998652d5f44e3a118092e23a2a501e9de9197edd8317bba0817" ]; then continue; fi
+  if [ "$f" = "src/app/api/leads/preflight-audit-log/route.ts" ] && [ "$remote" = "d5c34d2dbeeecc8dc51b7f9a4261506d3251fe1c2ef2185f84fbf1b405b6a862" ]; then continue; fi
   echo "  server copy differs from git: $f" >&2
   conflicts=1
 done

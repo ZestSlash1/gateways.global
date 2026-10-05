@@ -40,6 +40,7 @@ import {
   exportCleanedWorkbook,
   type ParseResult,
   type WorkbookParseResult,
+  type SheetMeta,
   type AuditProgress,
   type ContactRecord,
 } from '@/lib/csv-importer'
@@ -91,7 +92,7 @@ export function MissionDrawer({
   const leadFileInputRef = useRef<HTMLInputElement>(null)
   const [leadFile, setLeadFile] = useState<File | null>(null)
   const [selectedSheet, setSelectedSheet] = useState<string>('')
-  const [availableSheets, setAvailableSheets] = useState<string[]>([])
+  const [availableSheets, setAvailableSheets] = useState<SheetMeta[]>([])
   const [isProcessingLeads, setIsProcessingLeads] = useState(false)
   const [isAuditingLeads, setIsAuditingLeads] = useState(false)
   const [leadAuditProgress, setLeadAuditProgress] = useState<AuditProgress | null>(null)
@@ -177,11 +178,14 @@ export function MissionDrawer({
     setLeadAuditError(null)
     setLeadAuditProgress(null)
 
-    parseContactsFile(file, sheetName ? { sheetName } : undefined)
+    parseContactsFile(file, sheetName ? { sheetName, fileName: file.name } : { fileName: file.name })
       .then(async (localResult) => {
         setLeadParseResult(localResult)
-        if (localResult.sheetNames && localResult.sheetNames.length > 0) {
-          setAvailableSheets(localResult.sheetNames)
+        if (localResult.sheets && localResult.sheets.length > 0) {
+          setAvailableSheets(localResult.sheets)
+          setSelectedSheet(localResult.activeSheet || localResult.sheets[0].name)
+        } else if (localResult.sheetNames && localResult.sheetNames.length > 0) {
+          setAvailableSheets(localResult.sheetNames.map((name) => ({ name, rowCount: localResult.total })))
           setSelectedSheet(localResult.activeSheet || localResult.sheetNames[0])
         }
         setIsProcessingLeads(false)
@@ -202,6 +206,7 @@ export function MissionDrawer({
           setLeadParseResult({
             ...audited,
             sheetNames: localResult.sheetNames,
+            sheets: localResult.sheets,
             activeSheet: localResult.activeSheet,
           })
           const auditedAllocation = Math.min(1000, audited.valid)
@@ -868,8 +873,8 @@ export function MissionDrawer({
                           className="bg-slate-950 text-indigo-300 font-semibold border border-indigo-900/60 rounded-lg px-2.5 py-1 text-xs focus:outline-none"
                         >
                           {availableSheets.map((s) => (
-                            <option key={s} value={s}>
-                              {s}
+                            <option key={s.name} value={s.name}>
+                              {s.name} ({s.rowCount.toLocaleString()} leads)
                             </option>
                           ))}
                         </select>
@@ -1192,7 +1197,7 @@ export function MissionDrawer({
               ) : (
                 <>
                   <Zap className="h-3.5 w-3.5" />
-                  Launch Mission ({leadSource === 'upload' && leadParseResult ? leadParseResult.valid : targetQuota} Leads)
+                  Launch Mission ({leadSource === 'upload' && leadParseResult ? Math.min(targetQuota, leadParseResult.valid) : targetQuota} Leads)
                 </>
               )}
             </button>

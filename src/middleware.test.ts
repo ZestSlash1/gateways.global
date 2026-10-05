@@ -16,7 +16,7 @@ function createMockJwt(role: string): string {
 }
 
 describe('Middleware Role-Based Route Gating', () => {
-  it('redirects viewer hitting /campaigns to /visitor', () => {
+  it('redirects viewer hitting /campaigns to /visitor', async () => {
     const prevEnv = process.env.NODE_ENV
     try {
       ;(process.env as any).NODE_ENV = 'production'
@@ -25,7 +25,7 @@ describe('Middleware Role-Based Route Gating', () => {
           cookie: `sb-access-token=${createMockJwt('viewer')}`,
         },
       })
-      const res = middleware(req)
+      const res = await middleware(req)
       assert.strictEqual(res.status, 307)
       const location = res.headers.get('location')
       assert.ok(location)
@@ -35,7 +35,7 @@ describe('Middleware Role-Based Route Gating', () => {
     }
   })
 
-  it('redirects viewer hitting root / to /visitor', () => {
+  it('redirects viewer hitting root / to /visitor', async () => {
     const prevEnv = process.env.NODE_ENV
     try {
       ;(process.env as any).NODE_ENV = 'production'
@@ -44,7 +44,7 @@ describe('Middleware Role-Based Route Gating', () => {
           cookie: `sb-access-token=${createMockJwt('viewer')}`,
         },
       })
-      const res = middleware(req)
+      const res = await middleware(req)
       assert.strictEqual(res.status, 307)
       const location = res.headers.get('location')
       assert.ok(location)
@@ -63,7 +63,7 @@ describe('Middleware Role-Based Route Gating', () => {
           authorization: `Bearer ${createMockJwt('viewer')}`,
         },
       })
-      const res = middleware(req)
+      const res = await middleware(req)
       assert.strictEqual(res.status, 403)
       const body = await res.json()
       assert.strictEqual(body.code, 'FORBIDDEN')
@@ -73,7 +73,7 @@ describe('Middleware Role-Based Route Gating', () => {
     }
   })
 
-  it('allows admin and operator full access to /campaigns and /api/campaigns/blast', () => {
+  it('allows admin and operator full access to /campaigns and /api/campaigns/blast', async () => {
     const prevEnv = process.env.NODE_ENV
     try {
       ;(process.env as any).NODE_ENV = 'production'
@@ -82,29 +82,29 @@ describe('Middleware Role-Based Route Gating', () => {
       const adminReqPage = new NextRequest('http://localhost:3000/campaigns', {
         headers: { cookie: `sb-access-token=${createMockJwt('admin')}` },
       })
-      assert.strictEqual(middleware(adminReqPage).status, 200)
+      assert.strictEqual((await middleware(adminReqPage)).status, 200)
 
       const adminReqApi = new NextRequest('http://localhost:3000/api/campaigns/blast', {
         headers: { authorization: `Bearer ${createMockJwt('admin')}` },
       })
-      assert.strictEqual(middleware(adminReqApi).status, 200)
+      assert.strictEqual((await middleware(adminReqApi)).status, 200)
 
       // Operator access
       const opReqPage = new NextRequest('http://localhost:3000/campaigns', {
         headers: { cookie: `sb-access-token=${createMockJwt('operator')}` },
       })
-      assert.strictEqual(middleware(opReqPage).status, 200)
+      assert.strictEqual((await middleware(opReqPage)).status, 200)
 
       const opReqApi = new NextRequest('http://localhost:3000/api/campaigns/blast', {
         headers: { authorization: `Bearer ${createMockJwt('operator')}` },
       })
-      assert.strictEqual(middleware(opReqApi).status, 200)
+      assert.strictEqual((await middleware(opReqApi)).status, 200)
     } finally {
       ;(process.env as any).NODE_ENV = prevEnv
     }
   })
 
-  it('supports x-test-role header override for viewer in non-production', () => {
+  it('supports x-test-role header override for viewer in non-production', async () => {
     const prevEnv = process.env.NODE_ENV
     try {
       ;(process.env as any).NODE_ENV = 'test'
@@ -113,7 +113,7 @@ describe('Middleware Role-Based Route Gating', () => {
           'x-test-role': 'viewer',
         },
       })
-      const res = middleware(req)
+      const res = await middleware(req)
       assert.strictEqual(res.status, 307)
       const location = res.headers.get('location')
       assert.ok(location)
@@ -123,22 +123,22 @@ describe('Middleware Role-Based Route Gating', () => {
     }
   })
 
-  it('lets OpenDots bridge calls (under /api/webhooks/) reach their token-checked routes but keeps /api/agents gated', () => {
+  it('lets OpenDots bridge calls (under /api/webhooks/) reach their token-checked routes but keeps /api/agents gated', async () => {
     const prevEnv = process.env.NODE_ENV
     try {
       ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
       const bridge = new NextRequest('http://localhost:3000/api/webhooks/agent-bridge/overview', {
         headers: { authorization: 'Bearer not-a-jwt-bridge-token-0123456789' },
       })
-      assert.strictEqual(middleware(bridge).status, 200)
+      assert.strictEqual((await middleware(bridge)).status, 200)
 
       const viewerAgents = new NextRequest('http://localhost:3000/api/agents/proposals', {
         headers: { authorization: `Bearer ${createMockJwt('viewer')}` },
       })
-      assert.strictEqual(middleware(viewerAgents).status, 403)
+      assert.strictEqual((await middleware(viewerAgents)).status, 403)
 
       const anonymousAgents = new NextRequest('http://localhost:3000/api/agents/proposals')
-      assert.strictEqual(middleware(anonymousAgents).status, 401)
+      assert.strictEqual((await middleware(anonymousAgents)).status, 401)
     } finally {
       ;(process.env as Record<string, string | undefined>).NODE_ENV = prevEnv
     }
