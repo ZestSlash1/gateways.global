@@ -98,5 +98,49 @@ describe('Telegram Bot C2', () => {
     assert.equal(verifyTelegramWebhookSecret(null, ''), true)
     assert.equal(verifyTelegramWebhookSecret(undefined, undefined), true)
   })
+
+  it('formats post-mission deliverability scorecard with metrics and action buttons', async () => {
+    const { formatMissionScorecard } = await import('./telegram-bot')
+
+    const scorecard = formatMissionScorecard({
+      missionTitle: 'Q4 Fintech Outbound',
+      dotName: 'Sarah Jenkins',
+      dotEmail: 'sarah@gateways.global',
+      targetCount: 100,
+      metrics: {
+        sent: 100,
+        delivered: 98,
+        bounced: 2,
+        complaints: 0,
+        deliverabilityRate: 98.0,
+        bounceRate: 2.0,
+        complaintRate: 0.0,
+        estimatedInboxing: 96,
+      },
+      espBreakdown: {
+        google: 40,
+        microsoft: 30,
+        yahoo: 20,
+        corporate: 10,
+      },
+      dashboardBaseUrl: 'https://mail.gateways.global',
+    })
+
+    assert.match(scorecard.message, /Mission Scorecard: Q4 Fintech Outbound/i)
+    assert.match(scorecard.message, /Sarah Jenkins/i)
+    assert.match(scorecard.message, /sarah@gateways\.global/i)
+    assert.match(scorecard.message, /98 \/ 100/i)
+    assert.match(scorecard.message, /Bounce Rate:<\/b> 2%|Bounce Rate:<\/b> 2\.0%/i)
+    assert.match(scorecard.message, /Estimated Inboxing:<\/b> 96%/i)
+    assert.match(scorecard.message, /Google: 40/i)
+
+
+    // Verify inline keyboard action buttons
+    assert.ok(scorecard.replyMarkup?.inline_keyboard)
+    const buttons = scorecard.replyMarkup.inline_keyboard.flat()
+    assert.ok(buttons.some((b) => b.text.includes('View Inbound Replies')))
+    assert.ok(buttons.some((b) => b.text.includes('Queue Next Mission')))
+  })
 })
+
 

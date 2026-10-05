@@ -345,3 +345,81 @@ export async function handleTelegramCallbackQuery(
   return { text: 'Action recorded.' }
 }
 
+export interface MissionScorecardInput {
+  missionTitle: string
+  dotName: string
+  dotEmail: string
+  targetCount: number
+  metrics: {
+    sent: number
+    delivered: number
+    bounced: number
+    complaints: number
+    deliverabilityRate: number
+    bounceRate: number
+    complaintRate: number
+    estimatedInboxing: number
+  }
+  espBreakdown?: Record<string, number>
+  dashboardBaseUrl?: string
+}
+
+export function formatMissionScorecard(input: MissionScorecardInput): {
+  message: string
+  replyMarkup: { inline_keyboard: Array<Array<{ text: string; url?: string; callback_data?: string }>> }
+} {
+  const {
+    missionTitle,
+    dotName,
+    dotEmail,
+    targetCount,
+    metrics,
+    espBreakdown,
+    dashboardBaseUrl = process.env.CONDUIT_URL || 'https://mail.gateways.global',
+  } = input
+
+  const baseUrl = dashboardBaseUrl.replace(/\/+$/, '')
+
+  const espLine = espBreakdown
+    ? Object.entries(espBreakdown)
+        .map(([k, v]) => `${k.charAt(0).toUpperCase() + k.slice(1)}: ${v}`)
+        .join(' | ')
+    : ''
+
+  const message = [
+    `🚀 <b>Mission Scorecard: ${missionTitle}</b>`,
+    ``,
+    `👤 <b>Dot Persona:</b> ${dotName} (<code>${dotEmail}</code>)`,
+    `📦 <b>Delivered:</b> ${metrics.delivered} / ${targetCount} (${metrics.deliverabilityRate}%)`,
+    ``,
+    `📊 <b>Deliverability Health:</b>`,
+    `• <b>Bounce Rate:</b> ${metrics.bounceRate}% (${metrics.bounced} bounced)`,
+    `• <b>Complaints:</b> ${metrics.complaintRate}% (${metrics.complaints} complaints)`,
+    `• <b>Estimated Inboxing:</b> ${metrics.estimatedInboxing}%`,
+    ...(espLine ? [``, `🌐 <b>ESP Distribution:</b> ${espLine}`] : []),
+    ``,
+    `🏁 <i>Mission completed & audited. Ready for next assignment.</i>`,
+  ].join('\n')
+
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: '📋 View Inbound Replies', url: `${baseUrl}/agents?tab=replies` },
+        { text: '🚀 Queue Next Mission', url: `${baseUrl}/agents?tab=fleet` },
+      ],
+    ],
+  }
+
+  return { message, replyMarkup }
+}
+
+export async function sendMissionScorecardTelegram(
+  input: MissionScorecardInput,
+  token?: string,
+  chatId?: string
+): Promise<boolean> {
+  const { message, replyMarkup } = formatMissionScorecard(input)
+  return sendTelegramAlert(message, replyMarkup, token, chatId)
+}
+
+
