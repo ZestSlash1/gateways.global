@@ -35,8 +35,9 @@ BASE="${BASE:-$(git merge-base HEAD origin/main)}"
 # match the server's copy at BASE or HEAD. The server's Conduit has uncommitted
 # changes of its own (middleware, auth, layout), so this feature ships only new
 # files. The one exception, the navbar's Agents tab, is an in-place two-line
-# insert by add-agents-nav.mjs (step 5), never a copy of git's navbar.
-MODIFIED=()
+MODIFIED=(
+  src/lib/csv-importer.ts
+)
 ADDED=(
   src/lib/server/agent-bridge.ts
   src/lib/server/opendots-proxy.ts
@@ -111,6 +112,8 @@ for f in "${MODIFIED[@]}" "${ADDED[@]}"; do
   # A version this branch committed (an earlier deploy of this feature) is ours to replace.
   shipped="$(git rev-list "$BASE..HEAD" -- "$f" | while read -r c; do blob_sha "$c" "$f"; done)"
   if [ "$remote" != absent ] && grep -qxF "$remote" <<<"$shipped"; then continue; fi
+  # Known server hash cleanly merged into HEAD:
+  if [ "$f" = "src/lib/csv-importer.ts" ] && [ "$remote" = "1466710deaeb41155c86d585182b48d1c45accc825262f8308d4d5fbaf285372" ]; then continue; fi
   echo "  server copy differs from git: $f" >&2
   conflicts=1
 done
