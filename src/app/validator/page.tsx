@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo, useRef } from 'react'
+import React, { useState, useMemo, useRef, useEffect } from 'react'
 import {
   ShieldCheck,
   UploadCloud,
@@ -41,9 +41,19 @@ const STATUS_META: Record<
   { label: string; badge: string; category: 'clean' | 'risky' | 'rejected' }
 > = {
   deliverable: {
-    label: 'Deliverable',
+    label: 'Verified Deliverable',
     badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     category: 'clean',
+  },
+  unverified: {
+    label: 'Unverified',
+    badge: 'bg-slate-100 text-slate-700 border-slate-300',
+    category: 'risky',
+  },
+  undeliverable: {
+    label: 'Undeliverable',
+    badge: 'bg-rose-50 text-rose-700 border-rose-200',
+    category: 'rejected',
   },
   'role-account': {
     label: 'Role Account',
@@ -106,8 +116,38 @@ export default function EmailValidatorPage() {
   const [pasteInput, setPasteInput] = useState('')
   const [fileName, setFileName] = useState<string | null>(null)
   const [isDragging, setIsDragging] = useState(false)
-  const [deepSmtp, setDeepSmtp] = useState(false)
   const [includeRoleInExport, setIncludeRoleInExport] = useState(false)
+  const [verifier, setVerifier] = useState<{
+    configured: boolean
+    online: boolean
+    detail: string | null
+    error: string | null
+  } | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/leads/verify')
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}))
+        if (cancelled) return
+        if (!res.ok) {
+          setVerifier({ configured: false, online: false, detail: null, error: body?.error || `HTTP ${res.status}` })
+          return
+        }
+        setVerifier({
+          configured: Boolean(body?.configured),
+          online: body?.status?.online === true,
+          detail: body?.status?.detail ?? null,
+          error: body?.statusError ?? null,
+        })
+      })
+      .catch((err) => {
+        if (!cancelled) setVerifier({ configured: false, online: false, detail: null, error: String(err) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const [isRunning, setIsRunning] = useState(false)
   const [progress, setProgress] = useState<BulkValidationProgress | null>(null)
@@ -148,7 +188,8 @@ export default function EmailValidatorPage() {
         domainBatchSize: 500,
         suppressionBatchSize: 5000,
         domainConcurrency: 2,
-        verifyWithReacher: deepSmtp && rows.length <= 500,
+        verifyMailboxes: true,
+        label: label || fileName || 'Validator',
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
       })
@@ -306,9 +347,9 @@ export default function EmailValidatorPage() {
             Email ID Validator
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Multi-layer verification built for 5k–100k+ lead files: RFC 5322 strict syntax, exact deduplication,
-            disposable/burner detection, role-account tagging, spamtrap guards, typo suggestions, domain-deduplicated
-            DNS MX &amp; RFC 7505 Null MX checks, and suppression list screening.
+            Syntax, duplicates, disposable and typo domains, DNS MX and suppression are checked here; then every
+            remaining address goes to the mailbox verifier. Only addresses whose mailbox is confirmed to exist count
+            as deliverable. Results are cached for 30 days, so re-running a list doesn&apos;t pay twice.
           </p>
         </div>
 
@@ -350,15 +391,31 @@ export default function EmailValidatorPage() {
             </button>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={deepSmtp}
-              onChange={(e) => setDeepSmtp(e.target.checked)}
-              className="rounded border-slate-300 text-[#0A041A] focus:ring-0"
-            />
-            <span>Deep SMTP probe (auto-enabled for &le;500 emails when Reacher is active)</span>
-          </label>
+          <div className="inline-flex items-center gap-2 text-xs text-slate-600" role="status">
+            {verifier === null ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Checking mailbox verifier...</span>
+              </>
+            ) : verifier.configured && verifier.online ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>
+                  Mailbox checker online: <strong>{verifier.detail}</strong>. Other providers stay &ldquo;Unverified&rdquo;.
+                </span>
+              </>
+            ) : verifier.configured ? (
+              <>
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                <span>Mailbox checker offline (is the checker PC on?): results will be &ldquo;Unverified&rdquo;</span>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                <span>No mailbox verifier configured: results will be &ldquo;Unverified&rdquo;, not deliverable</span>
+              </>
+            )}
+          </div>
         </div>
 
         {mode === 'file' ? (
@@ -502,22 +559,25 @@ export default function EmailValidatorPage() {
             </div>
 
             <div className="bg-white rounded-2xl border border-emerald-200/80 p-4">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Clean Deliverable</div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Verified Deliverable</div>
               <div className="mt-1 text-2xl font-extrabold text-slate-900">
                 {summary.counts.deliverable.toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                {summary.counts.businessDomain.toLocaleString()} B2B &middot; {summary.counts.freeProvider.toLocaleString()} Free
+                {summary.mailboxVerification.configured
+                  ? 'mailbox confirmed by its own mail server'
+                  : 'no verifier configured'}
               </div>
             </div>
 
             <div className="bg-white rounded-2xl border border-amber-200/80 p-4">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-600">Role &amp; Risky</div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-600">Unverified &amp; Risky</div>
               <div className="mt-1 text-2xl font-extrabold text-slate-900">
-                {(summary.counts.roleAccount + summary.counts.risky).toLocaleString()}
+                {(summary.counts.unverified + summary.counts.roleAccount + summary.counts.risky).toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                {summary.counts.roleAccount.toLocaleString()} role &middot; {summary.counts.risky.toLocaleString()} catch-all/risky
+                {summary.counts.unverified.toLocaleString()} unverified &middot; {summary.counts.roleAccount.toLocaleString()} role &middot;{' '}
+                {summary.counts.risky.toLocaleString()} catch-all/risky
               </div>
             </div>
 
@@ -525,6 +585,7 @@ export default function EmailValidatorPage() {
               <div className="text-[11px] font-bold uppercase tracking-wider text-rose-600">Rejected / Undeliverable</div>
               <div className="mt-1 text-2xl font-extrabold text-slate-900">
                 {(
+                  summary.counts.undeliverable +
                   summary.counts.noMailServer +
                   summary.counts.disposable +
                   summary.counts.likelyTypo +
@@ -534,7 +595,8 @@ export default function EmailValidatorPage() {
                 ).toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                {summary.counts.noMailServer.toLocaleString()} dead MX &middot; {summary.counts.disposable.toLocaleString()} disposable
+                {summary.counts.undeliverable.toLocaleString()} dead mailbox &middot; {summary.counts.noMailServer.toLocaleString()} dead MX &middot;{' '}
+                {summary.counts.disposable.toLocaleString()} disposable
               </div>
             </div>
 
@@ -622,6 +684,9 @@ export default function EmailValidatorPage() {
                   [
                     ['all', `All (${summary.counts.total.toLocaleString()})`],
                     ['deliverable', `Deliverable (${summary.counts.deliverable.toLocaleString()})`],
+                    ['unverified', `Unverified (${summary.counts.unverified.toLocaleString()})`],
+                    ['undeliverable', `Undeliverable (${summary.counts.undeliverable.toLocaleString()})`],
+                    ['risky', `Risky (${summary.counts.risky.toLocaleString()})`],
                     ['role-account', `Role (${summary.counts.roleAccount.toLocaleString()})`],
                     ['no-mail-server', `No MX (${summary.counts.noMailServer.toLocaleString()})`],
                     ['disposable', `Disposable (${summary.counts.disposable.toLocaleString()})`],

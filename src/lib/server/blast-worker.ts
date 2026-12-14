@@ -256,6 +256,12 @@ async function drainMailbox(input: {
 
     // The mailbox check happens here, not on the whole upload: see send-time-verify.ts.
     const verdict = await sendTimeVerdict(row.recipient_email)
+    if (verdict?.stopDrain) {
+      // No verifier answer at all (not configured / outage): keep this and
+      // later rows pending rather than sending unverified or dropping them.
+      console.warn(`[blast-worker] Pausing ${mailbox} drain: ${verdict.reason}`)
+      break
+    }
     if (verdict) {
       if (verdict.suppress) {
         // A mailbox that doesn't exist would hard-bounce; suppressing it

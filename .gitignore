@@ -2,3 +2,5 @@ node_modules
 .next
 .env*
 *.tsbuildinfo
+tools/mailbox-checker/data/
+!.env.example

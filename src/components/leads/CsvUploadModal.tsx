@@ -379,7 +379,7 @@ export function CsvUploadModal({
                     : parseResult.valid.toLocaleString()}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
-                  {parseResult.reacherActive ? 'Deliverable (mailbox exists)' : 'Valid Leads'}
+                  {parseResult.reacherActive ? 'Deliverable (mailbox exists)' : 'Well-formed (mailbox not checked)'}
                 </div>
               </div>
 

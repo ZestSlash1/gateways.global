@@ -1,8 +1,14 @@
 import * as XLSX from 'xlsx'
 import { checkTypoDomain } from './typo-domain-check'
+import type { MailboxCheck } from './mailbox-verdict'
 
 export type ValidationStatus =
+  /** A verifier confirmed the mailbox exists. Nothing else is "deliverable". */
   | 'deliverable'
+  /** Well-formed, live domain, but the mailbox itself has not been confirmed. */
+  | 'unverified'
+  /** A verifier says the mailbox doesn't exist or is disabled. */
+  | 'undeliverable'
   | 'role-account'
   | 'disposable'
   | 'likely-typo'
@@ -36,6 +42,8 @@ export interface ValidatedEmailRecord extends RawValidationRow {
 export interface ValidationCounts {
   total: number
   deliverable: number
+  unverified: number
+  undeliverable: number
   roleAccount: number
   disposable: number
   likelyTypo: number
@@ -50,7 +58,7 @@ export interface ValidationCounts {
 }
 
 export interface BulkValidationProgress {
-  phase: 'parsing' | 'local-checks' | 'dns-mx' | 'suppression' | 'reacher' | 'complete'
+  phase: 'parsing' | 'local-checks' | 'dns-mx' | 'suppression' | 'mailbox' | 'complete'
   label: string
   completed: number
   total: number
@@ -67,6 +75,8 @@ export interface BulkValidationSummary {
   hygieneScore: number // 0-100
   hygieneGrade: 'A' | 'B' | 'C' | 'D' | 'F'
   warnings: string[]
+  /** False when no mailbox verifier is configured on the server. */
+  mailboxVerification: { configured: boolean; provider: string | null; checked: number }
 }
 
 export interface BulkValidationOptions {
@@ -74,7 +84,12 @@ export interface BulkValidationOptions {
   domainBatchSize?: number
   suppressionBatchSize?: number
   domainConcurrency?: number
-  verifyWithReacher?: boolean
+  /** Run the mailbox-existence pass (default true). */
+  verifyMailboxes?: boolean
+  /** Name shown on the provider's task list. */
+  label?: string
+  /** How often to ask the server about a running bulk job. */
+  pollIntervalMs?: number
   signal?: AbortSignal
   onProgress?: (progress: BulkValidationProgress) => void
   fetchFn?: typeof fetch
@@ -355,11 +370,138 @@ async function fetchJsonWithRetry(
   throw lastErr
 }
 
+async function getJson<T>(fetchFn: typeof fetch, url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetchFn(url, { method: 'GET', signal })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`)
+  return body as T
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+    const t = setTimeout(resolve, ms)
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t)
+        reject(new DOMException('Aborted', 'AbortError'))
+      },
+      { once: true }
+    )
+  })
+}
+
+interface VerifyJobSummary {
+  id: string
+  status: 'running' | 'completed' | 'failed'
+  total: number
+  checked: number
+  error: string | null
+}
+
+/**
+ * Asks the server's mailbox verifier about `emails` (POST /api/leads/verify),
+ * waits for any bulk jobs to finish, then asks again so every address comes
+ * back with a verdict from the cache. Leaving the page mid-way is safe: the
+ * job keeps running at the provider and the next run of the same list picks
+ * it up instead of paying again.
+ */
+export async function verifyMailboxesViaServer(
+  emails: string[],
+  opts: {
+    fetchFn?: typeof fetch
+    signal?: AbortSignal
+    label?: string
+    pollIntervalMs?: number
+    onProgress?: (checked: number, total: number) => void
+  } = {}
+): Promise<{ configured: boolean; provider: string | null; checks: Map<string, MailboxCheck>; warnings: string[] }> {
+  const { fetchFn = fetch, signal, label, pollIntervalMs = 5000, onProgress } = opts
+  const warnings: string[] = []
+  const checks = new Map<string, MailboxCheck>()
+
+  const start = async (lookupOnly = false) => {
+    const data = await fetchJsonWithRetry(fetchFn, '/api/leads/verify', { emails, label, lookupOnly }, signal, 1)
+    for (const c of (data.verdicts || []) as MailboxCheck[]) checks.set(c.email, c)
+    for (const e of (data.errors || []) as string[]) warnings.push(`Mailbox check failed for ${e}`)
+    return data as { configured: boolean; provider: string | null; jobs: VerifyJobSummary[]; pending: number }
+  }
+
+  const first = await start()
+  if (!first.configured) {
+    return { configured: false, provider: null, checks, warnings }
+  }
+
+  let jobs = first.jobs || []
+  if (jobs.length > 0) {
+    const totalInJobs = jobs.reduce((n, j) => n + j.total, 0)
+    onProgress?.(jobs.reduce((n, j) => n + j.checked, 0), totalInJobs)
+    while (jobs.some((j) => j.status === 'running')) {
+      await abortableDelay(pollIntervalMs, signal)
+      jobs = await Promise.all(
+        jobs.map(async (j) => {
+          if (j.status !== 'running') return j
+          try {
+            const data = await getJson<{ job?: VerifyJobSummary }>(
+              fetchFn,
+              `/api/leads/verify?job=${encodeURIComponent(j.id)}`,
+              signal
+            )
+            return data.job || j
+          } catch (err) {
+            if ((err as Error)?.name === 'AbortError') throw err
+            return j // transient; ask again next round
+          }
+        })
+      )
+      onProgress?.(jobs.reduce((n, j) => n + j.checked, 0), totalInJobs)
+    }
+    for (const j of jobs) {
+      if (j.status === 'failed') warnings.push(`A verification batch failed: ${j.error || 'unknown error'}`)
+    }
+    // Everything finished is now cached; this returns the full set of
+    // verdicts without resubmitting what a failed batch left unchecked.
+    await start(true)
+  }
+
+  return { configured: true, provider: first.provider, checks, warnings }
+}
+
+/** Folds a mailbox verdict into a record checked so far by syntax/MX/suppression. */
+export function applyMailboxCheck(rec: ValidatedEmailRecord, check: MailboxCheck): void {
+  rec.isDisposable = rec.isDisposable || check.isDisposable
+  rec.isRoleAccount = rec.isRoleAccount || check.isRoleAccount
+  switch (check.verdict) {
+    case 'deliverable':
+      rec.status = rec.isRoleAccount ? 'role-account' : 'deliverable'
+      rec.score = rec.isRoleAccount ? 70 : 100
+      rec.reason = rec.isRoleAccount ? `${check.reason}; role-based group inbox` : check.reason
+      break
+    case 'undeliverable':
+      rec.status = check.isDisposable ? 'disposable' : 'undeliverable'
+      rec.score = 0
+      rec.reason = check.reason
+      break
+    case 'risky':
+      rec.status = 'risky'
+      rec.score = 50
+      rec.reason = check.reason
+      break
+    default:
+      rec.status = 'unverified'
+      rec.score = 40
+      rec.reason = check.reason
+  }
+}
+
 /**
  * High-throughput, 100k-capable email validation pipeline:
  * 1. Local pass (syntax, exact dedup, disposable, reserved/sinkhole, typo-domain, role-account)
  * 2. Domain-deduplicated DNS MX + RFC 7505 Null MX verification (500 unique domains/batch, concurrent)
  * 3. Chunked suppression-list check (5,000 emails/batch)
+ * 4. Mailbox existence via the server's verifier (bulk jobs, cached per address)
+ * Only step 4 can make an address "deliverable".
  */
 export async function runBulkEmailValidation(
   rows: RawValidationRow[],
@@ -371,7 +513,9 @@ export async function runBulkEmailValidation(
     domainBatchSize = 500,
     suppressionBatchSize = 5000,
     domainConcurrency = 2,
-    verifyWithReacher = false,
+    verifyMailboxes = true,
+    label,
+    pollIntervalMs,
     signal,
     onProgress,
     fetchFn = fetch,
@@ -492,15 +636,18 @@ export async function runBulkEmailValidation(
       continue
     }
 
-    // Passes local hard checks; mark provisional status & queue domain for DNS MX check
+    // Passes local hard checks. Syntax + MX say nothing about whether the
+    // mailbox exists, so this stays 'unverified' until the mailbox pass.
     records[i] = {
       ...row,
       id: `val-${i}`,
       email: cleanEmail,
       domain,
-      status: role ? 'role-account' : 'deliverable',
-      score: role ? 65 : 95,
-      reason: role ? 'Role-based group inbox (elevated complaint risk)' : 'Valid syntax & active mail server',
+      status: role ? 'role-account' : 'unverified',
+      score: role ? 40 : 50,
+      reason: role
+        ? 'Role-based group inbox; mailbox not checked yet'
+        : 'Valid syntax and mail server; mailbox not checked yet',
       isFreeProvider: free,
       isRoleAccount: role,
       isDisposable: false,
@@ -618,49 +765,61 @@ export async function runBulkEmailValidation(
     }
   }
 
-  // Optional Pass 4: Deep SMTP / Catch-All via Reacher (only when explicitly requested on <= 500 emails)
-  if (verifyWithReacher && suppressionCandidateIndices.length > 0 && suppressionCandidateIndices.length <= 500) {
-    const reacherIndices = suppressionCandidateIndices.filter((idx) => records[idx].status === 'deliverable' || records[idx].status === 'role-account')
-    if (reacherIndices.length > 0) {
-      emit('reacher', `Running deep SMTP mailbox probe on ${reacherIndices.length} addresses...`, 0, reacherIndices.length)
-      try {
-        const data = await fetchJsonWithRetry(
+  // Pass 4: does the mailbox exist? (server-side provider, cached per address)
+  // Before 2026-12 this was an optional Reacher probe that read a `status`
+  // field the API never returned, so it changed nothing, and everything
+  // that passed syntax + MX was reported as "deliverable".
+  const mailboxVerification: BulkValidationSummary['mailboxVerification'] = {
+    configured: false,
+    provider: null,
+    checked: 0,
+  }
+  const mailboxIndices = suppressionCandidateIndices.filter(
+    (idx) => records[idx].status === 'unverified' || records[idx].status === 'role-account'
+  )
+  if (verifyMailboxes && mailboxIndices.length > 0) {
+    const total = mailboxIndices.length
+    emit('mailbox', `Checking ${total.toLocaleString()} mailboxes with the verifier...`, 0, total)
+    try {
+      const outcome = await verifyMailboxesViaServer(
+        mailboxIndices.map((idx) => records[idx].email),
+        {
           fetchFn,
-          '/api/leads/preflight',
-          {
-            domains: [],
-            emails: reacherIndices.map((idx) => records[idx].email),
-            suppressionDomain,
-            verifyMailboxes: true,
-          },
           signal,
-          1
-        )
-        const reacherByEmail = new Map<string, any>()
-        for (const m of data.mailboxVerifications || []) {
-          reacherByEmail.set(String(m.email).toLowerCase(), m)
+          label,
+          pollIntervalMs,
+          onProgress: (done, inJobs) =>
+            emit(
+              'mailbox',
+              `Verifier checked ${done.toLocaleString()} / ${inJobs.toLocaleString()} mailboxes (safe to leave; re-run this list later to collect results)...`,
+              done,
+              inJobs
+            ),
         }
-        for (const idx of reacherIndices) {
-          const rec = records[idx]
-          const m = reacherByEmail.get(rec.email)
-          if (!m) continue
-          if (m.status === 'undeliverable') {
-            rec.status = 'no-mail-server'
-            rec.score = 0
-            rec.reason = m.bounceReason || 'SMTP mailbox rejected by receiving server'
-          } else if (m.status === 'risky' || m.isCatchAll) {
-            rec.status = 'risky'
-            rec.score = 60
-            rec.reason = m.isCatchAll ? 'Catch-all mail server (cannot verify exact mailbox)' : m.bounceReason || 'Risky mailbox'
-          } else if (m.status === 'deliverable' && rec.status === 'deliverable') {
-            rec.score = 100
-            rec.reason = 'Verified deliverable via SMTP + DNS MX'
-          }
-        }
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError') throw err
-        warnings.push('Deep SMTP verification unavailable; DNS MX results retained.')
+      )
+      mailboxVerification.configured = outcome.configured
+      mailboxVerification.provider = outcome.provider
+      warnings.push(...outcome.warnings)
+      for (const idx of mailboxIndices) {
+        const check = outcome.checks.get(records[idx].email)
+        if (!check) continue
+        applyMailboxCheck(records[idx], check)
+        mailboxVerification.checked++
       }
+      if (!outcome.configured) {
+        warnings.push(
+          'No mailbox verifier is configured on the server, so no mailbox was confirmed. "Unverified" addresses are well-formed with a live mail server, but about half of a consumer list can still be dead.'
+        )
+      } else if (mailboxVerification.checked < total) {
+        warnings.push(
+          `${(total - mailboxVerification.checked).toLocaleString()} addresses have no mailbox verdict yet and stay "unverified".`
+        )
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') throw err
+      warnings.push(
+        `Mailbox verification failed (${err instanceof Error ? err.message : 'network error'}); those addresses stay "unverified".`
+      )
     }
   }
 
@@ -668,6 +827,8 @@ export async function runBulkEmailValidation(
   const counts: ValidationCounts = {
     total: records.length,
     deliverable: 0,
+    unverified: 0,
+    undeliverable: 0,
     roleAccount: 0,
     disposable: 0,
     likelyTypo: 0,
@@ -683,6 +844,8 @@ export async function runBulkEmailValidation(
 
   for (const rec of records) {
     if (rec.status === 'deliverable') counts.deliverable++
+    else if (rec.status === 'unverified') counts.unverified++
+    else if (rec.status === 'undeliverable') counts.undeliverable++
     else if (rec.status === 'role-account') counts.roleAccount++
     else if (rec.status === 'disposable') counts.disposable++
     else if (rec.status === 'likely-typo') counts.likelyTypo++
@@ -693,7 +856,7 @@ export async function runBulkEmailValidation(
     else if (rec.status === 'duplicate') counts.duplicate++
     else if (rec.status === 'risky') counts.risky++
 
-    if (rec.status === 'deliverable' || rec.status === 'role-account' || rec.status === 'risky') {
+    if (rec.status === 'deliverable' || rec.status === 'role-account' || rec.status === 'risky' || rec.status === 'unverified') {
       if (rec.isFreeProvider) counts.freeProvider++
       else counts.businessDomain++
     }
@@ -716,6 +879,7 @@ export async function runBulkEmailValidation(
     hygieneScore,
     hygieneGrade,
     warnings,
+    mailboxVerification,
   }
 }
 
@@ -754,7 +918,9 @@ export function downloadAuditedWorkbook(summary: BulkValidationSummary, filename
 
   const summaryRows = [
     { Metric: 'Total Rows Processed', Count: summary.counts.total },
-    { Metric: 'Clean Deliverable', Count: summary.counts.deliverable },
+    { Metric: 'Verified Deliverable (mailbox confirmed)', Count: summary.counts.deliverable },
+    { Metric: 'Unverified (mailbox not confirmed)', Count: summary.counts.unverified },
+    { Metric: 'Undeliverable (mailbox dead / disabled)', Count: summary.counts.undeliverable },
     { Metric: 'Role-Based Accounts (Risky)', Count: summary.counts.roleAccount },
     { Metric: 'Catch-All / Risky', Count: summary.counts.risky },
     { Metric: 'No Mail Server / Null MX', Count: summary.counts.noMailServer },
@@ -782,12 +948,14 @@ export function downloadAuditedWorkbook(summary: BulkValidationSummary, filename
   })
 
   const clean = summary.records.filter((r) => r.status === 'deliverable').map(toRow)
+  const unverified = summary.records.filter((r) => r.status === 'unverified').map(toRow)
   const risky = summary.records.filter((r) => r.status === 'role-account' || r.status === 'risky').map(toRow)
   const rejected = summary.records
-    .filter((r) => r.status !== 'deliverable' && r.status !== 'role-account' && r.status !== 'risky')
+    .filter((r) => !['deliverable', 'unverified', 'role-account', 'risky'].includes(r.status))
     .map(toRow)
 
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(clean.length > 0 ? clean : [{ Email: '' }]), 'Clean Deliverable')
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(clean.length > 0 ? clean : [{ Email: '' }]), 'Verified Deliverable')
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(unverified.length > 0 ? unverified : [{ Email: '' }]), 'Unverified')
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(risky.length > 0 ? risky : [{ Email: '' }]), 'Role & Risky')
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rejected.length > 0 ? rejected : [{ Email: '' }]), 'Rejected')
 

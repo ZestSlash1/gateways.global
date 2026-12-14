@@ -943,7 +943,7 @@ export function MissionDrawer({
                           <div className="text-lg font-bold text-success-strong">
                             {leadParseResult.valid.toLocaleString()}
                           </div>
-                          <div className="text-[10px] font-medium text-slate-600">Valid Leads</div>
+                          <div className="text-[10px] font-medium text-slate-600">Well-formed (checked again before send)</div>
                         </div>
 
                         <div className="p-3 rounded-xl bg-danger-subtle border border-danger/30">
