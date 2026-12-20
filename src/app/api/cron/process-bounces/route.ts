@@ -70,7 +70,9 @@ async function scan(domain: string) {
       replies = { error: err instanceof Error ? err.message : String(err) }
       console.error('[process-bounces] Reply scan failed:', replies.error)
     }
-    await recordAutomationRun('process-bounces', 'Bounce scanner', 'ok', {
+    const replyErrors = 'error' in replies ? 1 : replies.errors.length
+    const failed = result.errors.length > 0 || replyErrors > 0
+    await recordAutomationRun('process-bounces', 'Bounce scanner', failed ? 'failed' : 'ok', {
       domain,
       mailboxesScanned: result.mailboxesScanned.length,
       messagesSeen: result.messagesSeen,
@@ -78,11 +80,14 @@ async function scan(domain: string) {
       blockBounces: result.blockBounces.length,
       dmarcReportsStored: result.dmarcReportsStored,
       errors: result.errors.length,
+      replyErrors,
     }).catch((err) => console.error('[process-bounces] Failed to record automation run:', err))
 
     return NextResponse.json({ checkedAt: new Date().toISOString(), domain, ...result, replies })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
+    await recordAutomationRun('process-bounces', 'Bounce scanner', 'failed', { domain, errors: 1 })
+      .catch(() => console.error('[process-bounces] Failed to record scan failure'))
     console.error('[process-bounces] Scan failed:', msg)
     return NextResponse.json({ error: msg }, { status: 500 })
   }

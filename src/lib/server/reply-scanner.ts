@@ -1,6 +1,7 @@
 import { rowsIn } from '@/lib/postgrest'
 import 'server-only'
 
+import { scannerTls } from './imap-tls'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import { getSmtpConfig } from './secrets'
@@ -201,7 +202,7 @@ export async function scanForReplies(now: Date = new Date()): Promise<ReplyScanR
   const result: ReplyScanResult = { mailboxesScanned: 0, since: since.toISOString(), replies: [], errors: [] }
 
   await runInBatches(credentials, IMAP_BATCH_CONCURRENCY, async ({ email, password }) => {
-    const client = new ImapFlow({ host: config.host, port: imapPort, secure: true, auth: { user: email, pass: password }, logger: false })
+    const client = new ImapFlow({ host: config.host, port: imapPort, secure: true, ...scannerTls(), auth: { user: email, pass: password }, logger: false })
     try {
       await client.connect()
       const mailboxHits = await scanMailbox(client, email, since, ownDomains)

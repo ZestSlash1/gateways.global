@@ -1,6 +1,7 @@
 import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
+import { scannerTls } from './imap-tls'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import { getSmtpConfig, getSmtpAccounts } from './secrets'
@@ -64,7 +65,7 @@ export async function listMailboxCredentials(): Promise<Array<{ email: string; p
   // their bounces were never read.
   if (supabase) {
     const { data, error } = await allRows(supabase.from('mailboxes').select('email, smtp_password'))
-    if (error) console.error('[bounce-scanner] Could not load dashboard mailboxes:', error)
+    if (error) throw new Error('Could not load dashboard mailboxes')
     for (const row of data || []) add(row.email, row.smtp_password)
   }
   return creds
@@ -153,6 +154,7 @@ async function scanMailbox(
     host,
     port,
     secure: true,
+    ...scannerTls(),
     auth: { user: email, pass: password },
     logger: false,
   })

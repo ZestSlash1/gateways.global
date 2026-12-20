@@ -88,6 +88,10 @@ test('no seed accounts is idle, mailbox and placement failures remain visible on
   })), false)
   assert.equal(await f.run('bounce-guard', () => ok({ evaluations: [{ actionTaken: 'pause_failed' }] })), false)
   assert.equal(await f.run('process-bounces', () => ok({ errors: [], replies: { error: 'sensitive' } })), false)
+  const scan = fixture(t)
+  assert.equal(await scan.run('process-bounces', () => ok({ errors: [{ message: 'self-signed certificate sensitive' }], replies: { errors: [] } })), false)
+  assert.match(scan.report('process-bounces').detail, /IMAP certificate/)
+  assert.doesNotMatch(JSON.stringify(scan.logs), /sensitive/)
   assert.doesNotMatch(JSON.stringify(f.logs), /sensitive/)
 })
 

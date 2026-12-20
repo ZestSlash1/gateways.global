@@ -59,8 +59,12 @@ function classify(id, { status, body }) {
   switch (id) {
     case 'process-bounces':
       if (!Array.isArray(body.errors) || !body.replies) break
-      if (body.errors.length || body.replies.error || body.replies.errors?.length)
+      if (body.errors.length || body.replies.error || body.replies.errors?.length) {
+        const errors = [...body.errors, ...(Array.isArray(body.replies.errors) ? body.replies.errors : [])]
+        if (errors.some(e => /certificate|self.signed|unable to verify/i.test(e?.message)))
+          return fail('IMAP certificate verification failed. Check the scanner certificate and server name.')
         return fail('Some mailboxes could not be scanned. Check the bounce and reply logs.')
+      }
       return { state: 'ok', detail: 'Mailbox scans completed.' }
     case 'bounce-guard':
       if (!Array.isArray(body.evaluations)) break
