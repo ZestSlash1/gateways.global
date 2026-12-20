@@ -1,211 +1,124 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
-import { GitFork, Clock, Zap, Flame, ShieldCheck, MailWarning, Send } from 'lucide-react'
-import { fetchAuditLog, fetchAutomationRuns, type AuditLogEntry, type AutomationRunRow } from '@/lib/supabase'
+import Link from 'next/link'
+import { RefreshCw } from 'lucide-react'
+import { useOperationalData } from '@/lib/hooks/useOperationalData'
+import type { RunnerHealth } from '@/lib/server/runner-health'
+import type { AutomationRunRecord } from '@/lib/server/automation-runs'
 
-interface BackgroundJob {
-  id: string
-  name: string
-  description: string
-  schedule: string
-  Icon: React.ComponentType<{ className?: string }>
-  // audit_log actions this job writes, used to correlate historical actions
-  auditActions?: string[]
+interface Report {
+  timestamp: string
+  jobs: RunnerHealth[]
+  alerts: string[]
+  runs: Record<string, AutomationRunRecord>
 }
 
-// These mirror the systemd timers / event hooks actually installed on the
-// server (conduit-*.timer) - keep in sync if a schedule changes.
-const JOBS: BackgroundJob[] = [
-  {
-    id: 'warmup-advance',
-    name: 'Adaptive warmup ramp',
-    description:
-      'Rolls each mailbox forward one day: raises its cap ~20% after a clean day of sending, holds it after a day without sends, and halves it on a bounce or complaint breach.',
-    schedule: 'Daily at 00:05 UTC',
-    Icon: Flame,
-    auditActions: ['warmup_advance', 'warmup_rollback', 'warmup_hold'],
-  },
-  {
-    id: 'bounce-guard',
-    name: 'Bounce circuit breaker',
-    description:
-      'Checks running campaigns and pauses any whose bounce or complaint rate crosses the safety threshold.',
-    schedule: 'Every 15 minutes',
-    Icon: ShieldCheck,
-    auditActions: ['bounce_guard_trip', 'bounce_guard_check'],
-  },
-  {
-    id: 'process-bounces',
-    name: 'Bounce scanner',
-    description:
-      'Reads returned mail in each sending mailbox, suppresses hard bounces so they are never mailed again, and counts policy blocks against the campaign and mailbox.',
-    schedule: 'Every 15 minutes',
-    Icon: MailWarning,
-    auditActions: ['process_bounces', 'bounce_detected'],
-  },
-  {
-    id: 'resume-blasts',
-    name: 'Stalled blast resume',
-    description:
-      'Picks up a running campaign whose dispatch stopped mid-send and continues sending its remaining queue.',
-    schedule: 'Every 5 minutes',
-    Icon: Send,
-    auditActions: ['campaign_resumed', 'resume_blasts'],
-  },
-  {
-    id: 'reputation-scan',
-    name: 'Blocklist scan',
-    description:
-      'Looks up the sending IP on Spamhaus ZEN, Barracuda and SpamCop, and each sending domain on Spamhaus DBL and SURBL. Logs an entry when anything is listed or a lookup fails.',
-    schedule: 'Daily at 06:15 UTC',
-    Icon: ShieldCheck,
-    auditActions: ['reputation_blocklisted', 'reputation_scan_incomplete', 'reputation_scan_clean'],
-  },
-  {
-    id: 'suppression-sync',
-    name: 'Suppression sync',
-    description:
-      'Unsubscribes and hard bounces are written to the blocklist as they happen, and every upload and send is checked against it.',
-    schedule: 'On every unsubscribe / bounce event',
-    Icon: Zap,
-    auditActions: ['suppression_added', 'unsubscribe'],
-  },
-]
+const states = {
+  ok: ['Healthy', 'success'], idle: ['Idle', undefined], running: ['Running', 'info'],
+  retrying: ['Retrying', 'warning'], failed: ['Failed', 'danger'], missing: ['No report', 'warning'],
+  stale: ['Overdue', 'warning'],
+} as const
 
-function formatWhen(iso?: string): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  // UTC, like the schedules above.
-  return Number.isNaN(d.getTime())
-    ? '—'
-    : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC'
+function when(iso?: string | null) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return 'No activity recorded'
+  return new Date(iso).toLocaleString('en-GB', {
+    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
+  }) + ' UTC'
+}
+
+async function loadReport(signal: AbortSignal): Promise<Report> {
+  const response = await fetch('/api/automations', {
+    cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+  })
+  if (response.status === 401) throw new Error('Sign in to see runner reports.')
+  if (!response.ok) throw new Error(`Runner reports are unavailable (HTTP ${response.status}).`)
+  const data = await response.json()
+  if (!data?.ok || !Array.isArray(data.jobs) || !Array.isArray(data.alerts) || !data.runs)
+    throw new Error('The server returned an incomplete report.')
+  return data
+}
+
+function JobRow({ job }: { job: RunnerHealth }) {
+  const [label, tone] = states[job.state]
+  return (
+    <li className="ops-body grid gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,1fr)_11rem] lg:grid-cols-[minmax(0,1.1fr)_11rem_minmax(0,1fr)] text-[13px]">
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-semibold text-sm">{job.name}</h3>
+          <span className="ops-status" data-tone={tone}>{label}</span>
+        </div>
+        <p className="text-muted-foreground mt-1">{job.description}</p>
+      </div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 sm:block">
+        <p className="font-medium">{when(job.lastRunAt)}</p>
+        <p className="text-muted-foreground sm:mt-1">{job.schedule}</p>
+      </div>
+      <div className="sm:col-span-2 lg:col-auto">
+        <p className={job.state === 'failed' ? 'text-danger-strong' : ''}>{job.detail}</p>
+        {job.attempts > 0 && <p className="mt-1 text-muted-foreground">{job.attempts} {job.attempts === 1 ? 'attempt' : 'attempts'}</p>}
+        {job.lastFailure && job.state !== 'failed' && (
+          <details className="mt-1">
+            <summary className="cursor-pointer text-muted-foreground">Last failure · {when(job.lastFailure.at)}</summary>
+            <p className="mt-1">{job.lastFailure.detail}</p>
+          </details>
+        )}
+      </div>
+    </li>
+  )
 }
 
 export default function AutomationsPage() {
-  // Newest execution heartbeat per job from automation_runs table / API
-  const [runs, setRuns] = useState<Record<string, { last_run_at: string; status?: string } | null>>({})
-  // Newest entry per job from audit_log
-  const [auditHits, setAuditHits] = useState<Record<string, AuditLogEntry | null>>({})
-  const [isLoading, setIsLoading] = useState(true)
-  const [hasError, setHasError] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadTelemetry() {
-      setIsLoading(true)
-      setHasError(false)
-
-      // 1. Fetch latest automation execution heartbeats via /api/automations with Supabase fallback
-      try {
-        const res = await fetch('/api/automations')
-        if (res.ok) {
-          const json = await res.json()
-          if (!cancelled && json.runs) {
-            setRuns(json.runs)
-          }
-        } else {
-          throw new Error(`API returned ${res.status}`)
-        }
-      } catch {
-        try {
-          const directRuns = await fetchAutomationRuns()
-          if (!cancelled && directRuns) {
-            setRuns(directRuns)
-          }
-        } catch (dbErr) {
-          console.warn('[automations] Direct automation_runs read failed:', dbErr)
-        }
-      }
-
-      // 2. Query audit_log for jobs with defined auditActions (e.g. warmup_advance / warmup_hold)
-      const auditPromises = JOBS.map(async (job) => {
-        if (!job.auditActions?.length) return
-        try {
-          const rows = await fetchAuditLog({ actions: job.auditActions, limit: 1 })
-          if (!cancelled && rows[0]) {
-            setAuditHits((prev) => ({ ...prev, [job.id]: rows[0] }))
-          }
-        } catch (err) {
-          console.error(`Failed to load audit run for ${job.id}:`, err)
-        }
-      })
-
-      try {
-        await Promise.allSettled(auditPromises)
-      } catch {
-        if (!cancelled) setHasError(true)
-      } finally {
-        if (!cancelled) setIsLoading(false)
-      }
-    }
-
-    loadTelemetry()
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  const lastRun = (job: BackgroundJob): string => {
-    const runHit = runs[job.id]
-    const auditHit = auditHits[job.id]
-
-    // Determine the newest timestamp between automation_runs and audit_log
-    const runTime = runHit?.last_run_at ? new Date(runHit.last_run_at).getTime() : 0
-    const auditTime = auditHit?.created_at ? new Date(auditHit.created_at).getTime() : 0
-
-    if (runTime > 0 || auditTime > 0) {
-      const newestIso = runTime >= auditTime ? runHit!.last_run_at : auditHit!.created_at
-      return formatWhen(newestIso)
-    }
-
-    if (isLoading) return 'Loading…'
-    if (hasError) return 'Could not load'
-    return 'No runs recorded yet'
-  }
-
+  const { data, error, refresh } = useOperationalData(loadReport)
+  const reputation = data?.runs['reputation-scan']
   return (
-    <div className="space-y-6 pb-12">
-      <div className="flex items-center gap-2">
-        <div className="p-2 rounded-xl bg-[#0A041A] text-white shadow-xs">
-          <GitFork className="w-5 h-5" />
-        </div>
+    <div className="ops-page">
+      <header className="ops-heading">
         <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            Automations
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500">
-            The background jobs that keep sending safe. These run on the server on a fixed
-            schedule and can&apos;t be switched on or off from here.
-          </p>
+          <h1>Automations</h1>
+          <p>Monitor scheduled jobs, retries and missed runs. Reports refresh every 15 seconds.</p>
         </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-        {JOBS.map((job) => (
-          <div key={job.id} className="dispatch-card p-5 space-y-3">
-            <div className="flex items-start gap-3">
-              <div className="p-2 rounded-xl bg-slate-100 text-slate-600 shrink-0">
-                <job.Icon className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-slate-900">{job.name}</h2>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">{job.description}</p>
-              </div>
+        <button type="button" onClick={refresh} className="ops-button"><RefreshCw size={15} /> Refresh</button>
+      </header>
+      {error && <p role="alert" className="ops-notice" data-tone="danger">{error} {data && 'Showing the last available report.'}</p>}
+      {!data && !error && <p role="status" className="ops-notice">Loading runner reports…</p>}
+      {data && (
+        <>
+          {data.alerts.length > 0 && (
+            <div role="alert" className="ops-notice" data-tone={data.jobs.some(job => job.state === 'failed') ? 'danger' : 'warning'}>
+              <h2 className="font-semibold">Needs attention</h2>
+              <ul className="list-disc ml-5 mt-1 text-[13px]">
+                {data.alerts.map(alert => <li key={alert}>{alert}</li>)}
+              </ul>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-[11px]">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-                <Clock className="w-3.5 h-3.5 text-slate-400" />
-                {job.schedule}
-              </span>
-              <span className="text-slate-500">
-                Last run: <span className="font-semibold text-slate-700">{lastRun(job)}</span>
-              </span>
+          )}
+          <section className="ops-panel">
+            <div className="ops-panel-head">
+              <h2>Scheduled jobs</h2>
+              <p>Updated {when(data.timestamp)}</p>
             </div>
-          </div>
-        ))}
-      </div>
+            {!data.jobs.length && <p className="ops-body text-sm">No scheduled jobs found.</p>}
+            <ul className="divide-y">
+              {data.jobs.map(job => <JobRow key={job.id} job={job} />)}
+            </ul>
+          </section>
+          <section className="ops-panel">
+            <div className="ops-panel-head">
+              <h2>Other activity</h2>
+              <Link href="/audit" className="ops-link">View audit log</Link>
+            </div>
+            <dl className="divide-y text-[13px]">
+              <div className="ops-body flex flex-wrap justify-between gap-2">
+                <dt>Blocklist scan · On demand</dt>
+                <dd>{reputation && <span className="mr-2 font-medium">{reputation.status}</span>}{when(reputation?.last_run_at)}</dd>
+              </div>
+              <div className="ops-body flex flex-wrap justify-between gap-2">
+                <dt>Suppression list · On unsubscribe or bounce</dt>
+                <dd>{when(data.runs['suppression-sync']?.last_run_at)}</dd>
+              </div>
+            </dl>
+          </section>
+        </>
+      )}
     </div>
   )
 }

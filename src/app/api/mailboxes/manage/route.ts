@@ -1,3 +1,4 @@
+import { inChunks } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
 import { supabase, insertAuditLog, deleteMailboxRows } from '@/lib/supabase'
@@ -102,13 +103,15 @@ export async function POST(req: NextRequest) {
     const change = archiving
       ? { status: 'paused' as const, archived_at: new Date().toISOString() }
       : { status: unarchivedStatus(), archived_at: null }
-    const { data, error } = await supabase
-      .from('mailboxes')
-      .update(change)
-      .in('email', targetEmails)
-      .select('email')
-    if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 })
-    const changed = (data || []).map((row: { email: string }) => row.email)
+    const changed: string[] = []
+    for (const batch of inChunks(targetEmails)) {
+      const { data, error, count } = await supabase.from('mailboxes')
+        .update(change, { count: 'exact' }).in('email', batch).select('email')
+      if (error || count !== data?.length) {
+        return NextResponse.json({ ok: false, error: error?.message ?? 'Unexpected mailbox update count', changed }, { status: 500 })
+      }
+      changed.push(...data.map(row => row.email))
+    }
     await insertAuditLog({
       action: `mailbox_${action}`,
       actor,

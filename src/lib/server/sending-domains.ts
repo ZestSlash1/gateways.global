@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { promises as dnsPromises } from 'node:dns'
@@ -500,10 +501,11 @@ interface WarmupRow {
 async function loadMailboxes(): Promise<{ mailboxes: WorkspaceMailbox[]; warmup: Map<string, WarmupRow> }> {
   if (!supabase) return { mailboxes: [], warmup: new Map() }
   const [mbRes, wuRes] = await Promise.all([
-    supabase.from('mailboxes').select('email, domain, status, daily_limit'),
-    supabase.from('mailbox_warmup').select('mailbox, ramp_day, daily_cap, target_cap, sent_today, last_sent_date'),
+    allRows(supabase.from('mailboxes').select('email, domain, status, daily_limit')),
+    allRows(supabase.from('mailbox_warmup').select('mailbox, ramp_day, daily_cap, target_cap, sent_today, last_sent_date'), 'mailbox'),
   ])
   if (mbRes.error) throw new Error(`Could not load mailboxes: ${mbRes.error.message}`)
+  if (wuRes.error) throw new Error('Could not load warmup: ' + wuRes.error.message)
   const warmup = new Map<string, WarmupRow>()
   for (const row of (wuRes.data || []) as WarmupRow[]) warmup.set(row.mailbox.toLowerCase(), row)
   return {
@@ -535,6 +537,7 @@ async function recentSends(domain: string): Promise<SendingDomainReport['recent'
       .eq('status', 'bounced')
       .gte('sent_at', since),
   ])
+  if (sentRes.error || bouncedRes.error) throw new Error('Could not count recent sends for ' + domain)
   const sent = sentRes.count || 0
   const bounced = bouncedRes.count || 0
   return { windowDays: RECENT_WINDOW_DAYS, sent, bounced, bouncePercent: sent > 0 ? Math.round((bounced / sent) * 1000) / 10 : null }
@@ -573,16 +576,15 @@ function summarizeMailboxes(domain: string, all: WorkspaceMailbox[], warmup: Map
 
 const STATE_ORDER: Record<SendingState, number> = { active: 0, no_mailboxes: 1, resting: 2 }
 
-/** sending_domains rows with their onboarding checklist, by domain. A read failure leaves the map empty. */
+/** sending_domains rows with their onboarding checklist, by domain. */
 async function loadRegistry(): Promise<Map<string, DomainRegistryView>> {
   const out = new Map<string, DomainRegistryView>()
   if (!supabase) return out
-  const { data, error } = await supabase
+  const { data, error } = await allRows(supabase
     .from('sending_domains')
-    .select('domain, state, daily_cap, ceiling_cap, approved_at, approved_by, aging_started_at, aging_days, domain_onboarding_steps(step, status, attempts, last_error, updated_at)')
+    .select('domain, state, daily_cap, ceiling_cap, approved_at, approved_by, aging_started_at, aging_days, domain_onboarding_steps(step, status, attempts, last_error, updated_at)'), 'domain')
   if (error) {
-    console.error('[sending-domains] Could not load the domain registry:', error.message)
-    return out
+    throw new Error('Could not load domain registry: ' + error.message)
   }
   for (const r of (data || []) as Array<{
     domain: string; state: SendingDomainState; daily_cap: number; ceiling_cap: number; approved_at: string | null
@@ -666,12 +668,9 @@ export async function inspectSendingDomains(only?: string): Promise<SendingDomai
         checkMx(domain, mailHost, sendingIp),
         usesLinkHost ? checkLinkHost(domain, sendingIp) : Promise.resolve(null),
         checkBlacklists(domain).catch(() => ({ listed: false, incomplete: true, listings: [] as BlacklistListing[] })),
-        recentSends(domain).catch(() => ({ windowDays: RECENT_WINDOW_DAYS, sent: 0, bounced: 0, bouncePercent: null })),
-        getDomainPostmasterData(domain).catch(() => null),
-        loadDmarcSummary(domain, sendingIp ? [sendingIp] : []).catch((err) => {
-          console.error(`[domains] DMARC reports unavailable for ${domain}:`, err)
-          return null
-        }),
+        recentSends(domain),
+        getDomainPostmasterData(domain),
+        loadDmarcSummary(domain, sendingIp ? [sendingIp] : []),
       ])
       const checks = [spf, dkim, dmarc, mx, ...(links ? [links] : [])]
       const dnsStatus = checks.some((c) => c.status === 'invalid')

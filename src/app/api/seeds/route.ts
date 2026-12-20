@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -75,10 +76,10 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('seed_accounts')
       .select('id, provider, email, imap_host, imap_port, credential_ref, active, created_at, app_password')
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
 
     if (error) {
       console.error('[seeds/GET] Failed to query seed_accounts:', error)

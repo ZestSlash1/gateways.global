@@ -58,3 +58,27 @@ export function normalizeEmail(email: unknown): string {
  *   not_checkable  the mail server refuses checks from the checker's IP
  */
 export const UNCHECKABLE_STATUSES: ReadonlySet<string> = new Set(['yahoo_hosted', 'not_checkable'])
+
+export interface VerificationTelemetry {
+  deliverable: number
+  risky: number
+  undeliverable: number
+  unknown: number
+  uncheckable: number
+  overQuota: number
+  perMinute?: number
+  etaSeconds?: number | null
+  mx?: string
+  pausedUntil?: string | null
+  limits?: { host: string; until: string }[]
+}
+
+export function resultCounts(results: MailboxCheck[]): VerificationTelemetry {
+  const counts = { deliverable: 0, risky: 0, undeliverable: 0, unknown: 0, uncheckable: 0, overQuota: 0 }
+  for (const check of results) {
+    counts[check.verdict]++
+    if (UNCHECKABLE_STATUSES.has(check.providerStatus)) counts.uncheckable++
+    if (['smtp_452_4.2.2', 'smtp_552_5.2.2', 'mailbox_quota_exceeded'].includes(check.providerStatus)) counts.overQuota++
+  }
+  return counts
+}

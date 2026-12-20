@@ -1,5 +1,5 @@
 import 'server-only'
-import { isFreshCheck, isSendableVerdict, normalizeEmail, UNCHECKABLE_STATUSES, type MailboxCheck } from '@/lib/mailbox-verdict'
+import { isFreshCheck, isSendableVerdict, normalizeEmail, type MailboxCheck } from '@/lib/mailbox-verdict'
 import { getMailboxVerifier, type MailboxVerifierProvider } from '@/lib/server/mailbox-verifier'
 import { supabaseVerificationStore, type VerificationStore } from '@/lib/server/mailbox-verification-store'
 
@@ -19,9 +19,7 @@ import { supabaseVerificationStore, type VerificationStore } from '@/lib/server/
  *                                next tick (fail closed, like suppression)
  *
  * The free checker can't check Yahoo/AOL-hosted mail or ISPs that refuse
- * its IP. Those come back "unknown" with an UNCHECKABLE_STATUSES status and
- * are skipped too, unless MAILBOX_SEND_UNCHECKABLE=1 is set: then they are
- * sent unverified and a hard bounce suppresses them afterwards.
+ * its IP. Unverified recipients cannot pass the send gate.
  */
 
 // Sends are paced 20-45s apart; this bounds parallel checker calls when
@@ -41,11 +39,8 @@ export interface SendTimeVerifyDeps {
   store: VerificationStore
   provider: MailboxVerifierProvider | null
   now?: number
-  /** Send addresses the checker can't check (Yahoo-hosted ...) unverified. */
-  sendUncheckable?: boolean
 }
 
-const sendUncheckableFromEnv = () => process.env.MAILBOX_SEND_UNCHECKABLE === '1'
 
 let active = 0
 const waiting: Array<() => void> = []
@@ -66,9 +61,8 @@ async function withCheckSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-function decide(check: MailboxCheck, sendUncheckable: boolean): SendTimeVerdict | null {
+function decide(check: MailboxCheck): SendTimeVerdict | null {
   if (isSendableVerdict(check.verdict)) return null
-  if (sendUncheckable && check.verdict === 'unknown' && UNCHECKABLE_STATUSES.has(check.providerStatus)) return null
   return {
     reason: `${check.verdict}: ${check.reason}`,
     suppress: check.verdict === 'undeliverable',
@@ -82,11 +76,13 @@ export async function sendTimeVerdict(
 ): Promise<SendTimeVerdict | null> {
   const clean = normalizeEmail(email)
   const now = deps.now ?? Date.now()
-  const sendUncheckable = deps.sendUncheckable ?? sendUncheckableFromEnv()
 
   try {
+    const history = (await deps.store.history?.([clean]))?.get(clean)
+    if (history && history !== 'lead') return { reason: 'Excluded by ' + history, suppress: false }
     const cached = (await deps.store.lookup([clean])).get(clean)
-    if (cached && isFreshCheck(cached, now)) return decide(cached, sendUncheckable)
+    if (cached && isFreshCheck(cached, now)) return decide(cached)
+    if (history === 'lead') return { reason: 'No current verdict for existing lead', suppress: false }
   } catch (err) {
     return {
       reason: `Verification cache unavailable (${err instanceof Error ? err.message : String(err)})`,
@@ -112,5 +108,5 @@ export async function sendTimeVerdict(
   await deps.store.save([check]).catch((err) => {
     console.warn('[send-time-verify] Could not cache verdict for', clean, err)
   })
-  return decide(check, sendUncheckable)
+  return decide(check)
 }

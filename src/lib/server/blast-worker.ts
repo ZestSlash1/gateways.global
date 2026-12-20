@@ -1,3 +1,4 @@
+import { allRows, inChunks } from '@/lib/postgrest'
 import 'server-only'
 
 import {
@@ -586,15 +587,13 @@ export async function resumeStalledCampaigns(
 ): Promise<StalledCampaignResumeResult[]> {
   if (!supabase) return []
 
-  const { data: runningCampaigns, error } = await supabase
+  const { data: runningCampaigns, error } = await allRows(supabase
     .from('campaigns')
     .select('id, name, domain, subject, body_template, throttling, updated_at')
-    .eq('status', 'running')
+    .eq('status', 'running'))
 
-  if (error || !runningCampaigns || runningCampaigns.length === 0) {
-    if (error) console.error('[blast-resume] Failed to list running campaigns:', error)
-    return []
-  }
+  if (error) throw new Error('Failed to list running campaigns: ' + error.message)
+  if (!runningCampaigns.length) return []
 
   const staleCutoff = Date.now() - staleMinutes * 60 * 1000
   const results: StalledCampaignResumeResult[] = []
@@ -614,12 +613,10 @@ export async function resumeStalledCampaigns(
       .eq('campaign_id', campaign.id)
       .eq('status', 'pending')
       .order('created_at', { ascending: true })
-      .limit(batchSize)
+      .order('id')
+      .limit(Math.max(1, Math.min(1000, batchSize)))
 
-    if (pendingErr) {
-      console.error(`[blast-resume] Failed to load pending queue for campaign ${campaign.id}:`, pendingErr)
-      continue
-    }
+    if (pendingErr) throw new Error('Failed to read pending queue: ' + pendingErr.message)
 
     if (!pendingRows || pendingRows.length === 0) {
       // Nothing left to send — the campaign just never got marked completed.
@@ -713,13 +710,14 @@ export async function redistributeMailboxPool(
     return { ok: false, reassigned: 0, perMailbox: {} }
   }
 
-  const { data: campaignRow } = await supabase
+  const { data: campaignRow, error: campaignError } = await supabase
     .from('campaigns')
     .select('throttling')
     .eq('id', campaignId)
     .single()
+  if (campaignError) throw campaignError
 
-  await supabase
+  const { error: updateError } = await supabase
     .from('campaigns')
     .update({
       throttling: { ...(campaignRow?.throttling || {}), selectedMailboxes: pool },
@@ -727,27 +725,11 @@ export async function redistributeMailboxPool(
     })
     .eq('id', campaignId)
 
-  // Page through all pending rows: a single select is capped at 1,000 rows,
-  // which left everything past the first 1,000 on the old mailbox.
-  const pendingRows: { id: string }[] = []
-  let error: unknown = null
-  for (let from = 0; ; from += 1000) {
-    const page = await supabase
-      .from('blast_queue')
-      .select('id')
-      .eq('campaign_id', campaignId)
-      .eq('status', 'pending')
-      .order('created_at', { ascending: true })
-      .range(from, from + 999)
-    if (page.error) {
-      error = page.error
-      break
-    }
-    pendingRows.push(...(page.data || []))
-    if (!page.data || page.data.length < 1000) break
-  }
-
-  if (error || pendingRows.length === 0) {
+  if (updateError) throw updateError
+  const { data: pendingRows, error } = await allRows(supabase.from('blast_queue')
+    .select('id').eq('campaign_id', campaignId).eq('status', 'pending').order('created_at'))
+  if (error) throw error
+  if (pendingRows.length === 0) {
     return { ok: true, reassigned: 0, perMailbox: Object.fromEntries(pool.map((m) => [m, 0])) }
   }
 
@@ -757,17 +739,19 @@ export async function redistributeMailboxPool(
   })
 
   const perMailbox: Record<string, number> = {}
-  const CHUNK_SIZE = 500
 
   for (const [mailbox, ids] of idsByMailbox) {
-    perMailbox[mailbox] = ids.length
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE)
-      await supabase.from('blast_queue').update({ assigned_mailbox: mailbox }).in('id', chunk)
+    perMailbox[mailbox] = 0
+    for (const chunk of inChunks(ids)) {
+      const { count, error } = await supabase.from('blast_queue')
+        .update({ assigned_mailbox: mailbox }, { count: 'exact' })
+        .eq('campaign_id', campaignId).eq('status', 'pending').in('id', chunk)
+      if (error) throw error
+      perMailbox[mailbox] += count ?? 0
     }
   }
 
-  return { ok: true, reassigned: pendingRows.length, perMailbox }
+  return { ok: true, reassigned: Object.values(perMailbox).reduce((total, count) => total + count, 0), perMailbox }
 }
 
 async function recordBlastResult(
@@ -912,4 +896,3 @@ async function markCampaignStatus(campaignId: string, status: 'completed' | 'pau
     console.error('[blast-worker] Failed to mark campaign status:', err)
   }
 }
-

@@ -1,9 +1,10 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { checkPendingProbes, fetchActiveSeedAccounts, sendDomainProbes, sendPlacementProbes } from '@/lib/server/inbox-placement-scanner'
 import { domainsToProbe, PROBED_STATES } from '@/lib/domain-ramp'
 import { requireRole } from '@/lib/server/auth'
 import { supabase } from '@/lib/supabase'
-import { recordAutomationRun } from '@/lib/server/automation-runs'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
 import { getSendWindow } from '@/lib/send-window'
 
 /** Probes go out once this share of the day's send window has passed (~2h in). */
@@ -75,17 +76,22 @@ async function handle(req: NextRequest) {
     return auth.response
   }
 
+  return withAutomationLock('inbox-placement-scan', () => scan(req))
+}
+
+async function scan(req: NextRequest) {
   // ?campaign_id=<id> sends that campaign's probes now (manual test), outside
   // the window if need be -- still at most once per UTC day.
   const url = new URL(req.url)
   const targetCampaignId = url.searchParams.get('campaign_id')?.trim()
 
   try {
+    if (!supabase) throw new Error('Database not configured')
     const seedAccounts = await fetchActiveSeedAccounts()
     if (seedAccounts.length === 0) {
-      return NextResponse.json({ ok: true, message: 'No seed accounts configured', probesSent: [] })
+      await recordAutomationRun('inbox-placement-scan', 'Inbox placement probe', 'idle', { seedAccountsCount: 0 })
+      return NextResponse.json({ ok: true, message: 'No seed accounts configured', seedAccountsCount: 0, probesSent: [] })
     }
-    if (!supabase) throw new Error('Database not configured')
 
     // 1. Look up probes sent earlier.
     const checked = await checkPendingProbes()
@@ -104,7 +110,7 @@ async function handle(req: NextRequest) {
       const columns = 'id, subject, body_template, throttling'
       let query = supabase.from('campaigns').select(columns).eq('status', 'running')
       if (targetCampaignId) query = supabase.from('campaigns').select(columns).eq('id', targetCampaignId)
-      let { data: campaigns, error } = await query
+      let { data: campaigns, error } = await allRows(query)
       if (error) throw error
       if (!targetCampaignId && (campaigns || []).length === 0) {
         ;({ data: campaigns, error } = await supabase
@@ -133,11 +139,11 @@ async function handle(req: NextRequest) {
       // runs only: a manual ?campaign_id test probes just that campaign).
       const copy = targetCampaignId ? null : ((campaigns || [])[0] ?? (await latestCampaignCopy(columns)))
       if (copy) {
-        const { data: domainRows, error: domainError } = await supabase
-          .from('sending_domains').select('domain, state').in('state', [...PROBED_STATES])
+        const { data: domainRows, error: domainError } = await allRows(supabase
+          .from('sending_domains').select('domain, state').in('state', [...PROBED_STATES]), 'domain')
         if (domainError) throw domainError
-        const { data: today, error: todayError } = await supabase
-          .from('inbox_placement_results').select('sending_mailbox').gte('sent_at', dayStart)
+        const { data: today, error: todayError } = await allRows(supabase
+          .from('inbox_placement_results').select('sending_mailbox').gte('sent_at', dayStart))
         if (todayError) throw todayError
         const probed = new Set((today || []).map((r: { sending_mailbox: string | null }) => String(r.sending_mailbox || '').split('@')[1] || '').filter(Boolean))
         for (const domain of domainsToProbe(domainRows || [], probed)) {

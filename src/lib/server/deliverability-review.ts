@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { supabase, fetchSendStats } from '@/lib/supabase'
@@ -120,14 +121,16 @@ export async function generateWeeklyDeliverabilityReview(periodDays = 7): Promis
 
     if (supabase) {
       try {
-        const { data: probeRows } = await supabase
+        const { data: probeRows, error } = await allRows(supabase
           .from('inbox_placement_results')
-          .select('provider, folder, status, checked_at')
-          .gte('checked_at', sinceDate)
+          .select('provider, landed_in, checked_at')
+          .ilike('sending_mailbox', '%@' + domain)
+          .gte('checked_at', sinceDate))
+        if (error) throw error
 
         if (probeRows && probeRows.length > 0) {
           const totalChecked = probeRows.length
-          const totalInbox = probeRows.filter((r) => r.folder === 'inbox' || r.status === 'inbox').length
+          const totalInbox = probeRows.filter((r) => r.landed_in === 'inbox').length
           const overallPercentage = Number(((totalInbox / totalChecked) * 100).toFixed(1))
 
           const byProvider: DomainWeeklyReport['placement']['byProvider'] = {}
@@ -135,7 +138,7 @@ export async function generateWeeklyDeliverabilityReview(periodDays = 7): Promis
             const prov = row.provider || 'Other'
             if (!byProvider[prov]) byProvider[prov] = { total: 0, inbox: 0, percentage: 0 }
             byProvider[prov].total++
-            if (row.folder === 'inbox' || row.status === 'inbox') byProvider[prov].inbox++
+            if (row.landed_in === 'inbox') byProvider[prov].inbox++
           }
           for (const k of Object.keys(byProvider)) {
             const entry = byProvider[k]
@@ -150,7 +153,7 @@ export async function generateWeeklyDeliverabilityReview(periodDays = 7): Promis
           }
         }
       } catch {
-        // Non-fatal
+        actionItems.push('Placement unavailable for ' + domain + '. Check inbox probe health.')
       }
     }
 

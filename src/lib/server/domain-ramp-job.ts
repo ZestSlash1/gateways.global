@@ -1,3 +1,4 @@
+import { allRows, inChunks } from '@/lib/postgrest'
 import 'server-only'
 
 import { supabase, insertAuditLog } from '@/lib/supabase'
@@ -37,7 +38,7 @@ function dayBefore(iso: string): string {
 async function domainDay(domain: string, todayIso: string): Promise<DomainDay> {
   const db = supabase!
   const suffix = `%@${domain}`
-  const { data: rows, error } = await db.from('mailbox_warmup').select('*').ilike('mailbox', suffix)
+  const { data: rows, error } = await allRows(db.from('mailbox_warmup').select('*').ilike('mailbox', suffix), 'mailbox')
   if (error) throw new Error(`mailbox_warmup read failed for ${domain}: ${error.message}`)
 
   const day: DomainDay = { sent: 0, bounces: 0, complaints: 0, inboxProbes: 0, spamProbes: 0 }
@@ -48,13 +49,13 @@ async function domainDay(domain: string, todayIso: string): Promise<DomainDay> {
     day.complaints += c.complaints
   }
 
-  const { data: probes, error: probeError } = await db
+  const { data: probes, error: probeError } = await allRows(db
     .from('inbox_placement_results')
     .select('landed_in')
     .ilike('sending_mailbox', suffix)
     .in('landed_in', ['inbox', 'spam'])
     .gte('checked_at', `${dayBefore(todayIso)}T00:00:00.000Z`)
-    .lt('checked_at', `${todayIso}T00:00:00.000Z`)
+    .lt('checked_at', `${todayIso}T00:00:00.000Z`))
   if (probeError) throw new Error(`inbox_placement_results read failed for ${domain}: ${probeError.message}`)
   for (const p of probes || []) {
     if (p.landed_in === 'inbox') day.inboxProbes += 1
@@ -72,8 +73,8 @@ async function splitCapsAcrossMailboxes(row: SendingDomainRecord): Promise<{ per
   const db = supabase!
   const suffix = `%@${row.domain}`
   const [boxes, warm] = await Promise.all([
-    db.from('mailboxes').select('email, status').ilike('email', suffix),
-    db.from('mailbox_warmup').select('mailbox').ilike('mailbox', suffix),
+    allRows(db.from('mailboxes').select('email, status').ilike('email', suffix)),
+    allRows(db.from('mailbox_warmup').select('mailbox').ilike('mailbox', suffix), 'mailbox'),
   ])
   if (boxes.error) throw new Error(`mailboxes read failed for ${row.domain}: ${boxes.error.message}`)
   if (warm.error) throw new Error(`mailbox_warmup read failed for ${row.domain}: ${warm.error.message}`)
@@ -84,7 +85,7 @@ async function splitCapsAcrossMailboxes(row: SendingDomainRecord): Promise<{ per
     .filter((email) => warming.has(email))
 
   const perMailboxCap = splitDomainCap(row.daily_cap, sending.length)
-  if (sending.length > 0) {
+  for (const batch of inChunks(sending)) {
     const { error } = await db
       .from('mailbox_warmup')
       .update({
@@ -92,7 +93,7 @@ async function splitCapsAcrossMailboxes(row: SendingDomainRecord): Promise<{ per
         target_cap: splitDomainCap(row.ceiling_cap, sending.length),
         updated_at: new Date().toISOString(),
       })
-      .in('mailbox', sending)
+      .in('mailbox', batch)
     if (error) throw new Error(`mailbox_warmup cap update failed for ${row.domain}: ${error.message}`)
   }
   return { perMailboxCap, count: sending.length }
@@ -154,7 +155,7 @@ export async function advanceSendingDomains(overrideDate?: string, now: Date = n
   const db = supabase
   const todayIso = overrideDate || now.toISOString().slice(0, 10)
 
-  const { data, error } = await db.from('sending_domains').select('*').in('state', ['aging', 'ramping', 'active'])
+  const { data, error } = await allRows(db.from('sending_domains').select('*').in('state', ['aging', 'ramping', 'active']), 'domain')
   if (error) throw new Error(`sending_domains read failed: ${error.message}`)
 
   const results: DomainAdvanceResult[] = []

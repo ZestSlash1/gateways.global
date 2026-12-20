@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole, getSupabaseAdminClient } from '@/lib/server/auth'
 import { assignLeadsToMission, assignUploadedLeadsToMission } from '@/lib/server/fleet-mission-service'
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
     query = query.eq('dot_id', dotId)
   }
 
-  const { data, error } = await query
+  const { data, error } = await allRows(query)
   if (error) {
     return NextResponse.json({ ok: false, error: error.message }, { status: 500 })
   }

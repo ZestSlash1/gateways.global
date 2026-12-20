@@ -59,9 +59,9 @@ export function CampaignPerformanceChart() {
     <div className="dispatch-card p-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
         <div>
-          <h3 className="font-bold text-sm text-slate-900 tracking-tight">Daily Sends</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            Campaign emails per UTC day, all campaigns. Bounced = rejected at send or bounced back later that day.
+          <h3 className="font-semibold text-base text-slate-900 tracking-tight">Daily sends</h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            All campaigns by UTC day. Acceptance does not confirm inbox placement.
             {unrecordedDays > 0 && ` Days before ${SEND_HISTORY_START} weren't recorded.`}
           </p>
         </div>
@@ -69,11 +69,11 @@ export function CampaignPerformanceChart() {
         <div className="flex flex-wrap items-center gap-3 sm:gap-4">
           <div className="flex items-center gap-3 text-xs font-medium text-slate-600">
             <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-[#3382F9]" />
+              <span className="w-2 h-2 rounded-full bg-[var(--chart-1)]" />
               <span>Accepted</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-[#BE123C]" />
+              <span className="w-2 h-2 rounded-full bg-[var(--chart-4)]" />
               <span>Bounced</span>
             </div>
           </div>
@@ -109,7 +109,7 @@ export function CampaignPerformanceChart() {
         </div>
       </div>
 
-      <div className="h-64 sm:h-72 w-full relative">
+      <div className="h-64 sm:h-80 w-full relative">
         {total === 0 && (
           <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
             <span className="px-3 py-1.5 rounded-full bg-white/90 border border-slate-200 text-xs font-semibold text-slate-500">
@@ -141,27 +141,27 @@ export function CampaignPerformanceChart() {
                 const row = payload[0].payload as (typeof data)[number]
                 return (
                   <div className="bg-[#0A041A] text-white p-3 rounded-xl shadow-xl text-xs space-y-1 border border-white/10">
-                    <div className="font-bold text-slate-200 border-b border-white/10 pb-1 mb-1">{label} (UTC)</div>
+                    <div className="font-bold text-white/90 border-b border-white/10 pb-1 mb-1">{label} (UTC)</div>
                     {row.recorded ? (
                       <>
-                        <div className="flex justify-between gap-4 text-slate-300">
+                        <div className="flex justify-between gap-4 text-white/80">
                           <span>Accepted</span>
                           <span className="font-bold text-white">{row.sent.toLocaleString()}</span>
                         </div>
-                        <div className="flex justify-between gap-4 text-slate-300">
+                        <div className="flex justify-between gap-4 text-white/80">
                           <span>Bounced</span>
                           <span className="font-bold text-[#FB7185]">{row.bounced.toLocaleString()}</span>
                         </div>
                       </>
                     ) : (
-                      <div className="text-slate-300">Not recorded</div>
+                      <div className="text-white/80">Not recorded</div>
                     )}
                   </div>
                 )
               }}
             />
-            <Bar dataKey="sent" stackId="s" fill="#3382F9" radius={[0, 0, 0, 0]} />
-            <Bar dataKey="bounced" stackId="s" fill="#BE123C" radius={[3, 3, 0, 0]} />
+            <Bar dataKey="sent" stackId="s" fill="var(--chart-1)" radius={[0, 0, 0, 0]} />
+            <Bar dataKey="bounced" stackId="s" fill="var(--chart-4)" radius={[3, 3, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
       </div>

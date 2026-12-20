@@ -36,6 +36,7 @@ export async function GET(
     })
     .eq('campaign_id', id)
     .order('created_at', { ascending: false })
+    .order('id')
     .range(offset, offset + limit - 1)
   if (status && status !== 'all') query = query.eq('status', status)
   if (search) query = query.ilike('recipient_email', `%${search}%`)

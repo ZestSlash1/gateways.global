@@ -4,29 +4,21 @@ import React, { useState, useMemo } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
+  Check,
   Search,
-  Filter,
-  ArrowUpDown,
   MoreVertical,
   Plus,
   Download,
-  CheckCircle2,
-  Clock,
-  Send,
-  FileText,
-  Copy,
   Trash2,
-  Edit,
-  Sparkles,
   Play,
   Pause,
   StopCircle,
   Edit3,
   X,
-  Check,
   AlertTriangle,
 } from 'lucide-react'
 import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
+import { useCampaignRefresh } from '@/lib/hooks/useOperationalData'
 import { ConnectMailboxModal } from '@/components/manage/ConnectMailboxModal'
 
 type TabType = 'all' | 'drafts' | 'paused' | 'sending' | 'complete'
@@ -37,21 +29,13 @@ export function CampaignsTableView() {
     campaigns,
     mailboxes,
     deleteCampaign,
-    toggleCampaignStatus,
     resumeCampaign,
     pauseCampaign,
     cancelCampaign,
     modifyCampaign,
-    loadRealData,
   } = useCampaignStore()
 
-  // Keep status/progress moving without a reload (it used to load once).
-  React.useEffect(() => {
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') loadRealData()
-    }, 15000)
-    return () => clearInterval(interval)
-  }, [loadRealData])
+  const { error, refresh, data } = useCampaignRefresh()
 
   // Server errors from start/pause/cancel/delete/modify (they used to be swallowed).
   const [actionError, setActionError] = useState<string | null>(null)
@@ -66,7 +50,6 @@ export function CampaignsTableView() {
 
   const [activeTab, setActiveTab] = useState<TabType>('all')
   const [searchQuery, setSearchQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
   const [timeRange, setTimeRange] = useState('all')
   const [sortBy, setSortBy] = useState<'date' | 'name' | 'audience'>('date')
 
@@ -124,9 +107,6 @@ export function CampaignsTableView() {
       if (activeTab === 'sending' && c.status !== 'running') return false
       if (activeTab === 'complete' && c.status !== 'completed') return false
 
-      // Status dropdown
-      if (statusFilter !== 'all' && c.status !== statusFilter) return false
-
       // Search matching
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
@@ -144,7 +124,7 @@ export function CampaignsTableView() {
           ? b.totalLeads - a.totalLeads
           : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     )
-  }, [campaigns, activeTab, statusFilter, searchQuery, timeRange, sortBy])
+  }, [campaigns, activeTab, searchQuery, timeRange, sortBy])
 
   const exportCsv = () => {
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
@@ -172,192 +152,83 @@ export function CampaignsTableView() {
   const sendingDomainsOf = (c: Campaign) =>
     Array.from(new Set((c.throttling?.selectedMailboxes || []).map((m) => m.split('@')[1]).filter(Boolean))).sort()
 
-  const getStatusPill = (status: Campaign['status']) => {
-    switch (status) {
-      case 'completed':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-success-subtle text-success-strong border border-success/25">
-            <CheckCircle2 className="w-3 h-3" />
-            Completed
-          </span>
-        )
-      case 'running':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-warning-subtle text-warning-strong border border-warning/25">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#F79009] animate-pulse" />
-            Sending
-          </span>
-        )
-      case 'paused':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#EBF3FE] text-[#3382F9] border border-[#3382F9]/25">
-            <Clock className="w-3 h-3" />
-            Paused
-          </span>
-        )
-      case 'draft':
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-            <FileText className="w-3 h-3" />
-            Draft
-          </span>
-        )
-    }
-  }
+  const labels = { running: 'Sending', paused: 'Paused', completed: 'Completed', draft: 'Draft' }
+  const tones = { running: 'info', paused: 'warning', completed: 'success', draft: undefined }
 
   return (
-    <div className="space-y-4">
-      {/* Top Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="ops-page">
+      <header className="ops-heading">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Campaigns
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Every campaign in the workspace. Sends are limited by each mailbox's daily warmup cap.
-          </p>
+          <h1>Campaigns</h1>
+          <p>Monitor sends and review recipients, replies and mailbox limits.</p>
         </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={exportCsv}
-            disabled={filteredCampaigns.length === 0}
-            className="flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200/80 rounded-full text-xs font-semibold text-slate-700 shadow-xs transition-colors disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" />
-            <span>Export CSV</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="ops-button" onClick={exportCsv} disabled={!data || filteredCampaigns.length === 0}>
+            <Download size={15} />Export CSV
           </button>
-
-          <Link
-            href="/campaigns/new"
-            className="dispatch-pill-dark px-5 py-2 text-xs font-semibold flex items-center gap-1.5 shadow-sm"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Create Campaign</span>
+          <Link href="/campaigns/new" className="ops-button" data-variant="primary">
+            <Plus size={16} />New campaign
           </Link>
         </div>
-      </div>
+      </header>
+      {error && <div className="ops-notice flex flex-wrap justify-between gap-2" data-tone="danger" role="alert">
+        Campaign data {data ? 'may be stale' : 'unavailable'}. {error}
+        <button type="button" className="underline" onClick={refresh}>Retry</button>
+      </div>}
+      {actionError && <p className="ops-notice" data-tone="danger" role="alert">{actionError}</p>}
 
-      {actionError && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">{actionError}</div>
-      )}
-
-      {/* Tabs & Filters Card */}
-      <div className="dispatch-card p-4 space-y-4">
-        {/* Status Pill Tabs */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'all', label: 'All', count: counts.all },
-              { id: 'drafts', label: 'Drafts', count: counts.drafts },
-              { id: 'paused', label: 'Paused', count: counts.paused },
-              { id: 'sending', label: 'Sending', count: counts.sending },
-              { id: 'complete', label: 'Complete', count: counts.complete },
-            ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.id
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                  active
-                    ? 'bg-[#0A041A] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                    active ? 'bg-white/20 text-white' : 'bg-slate-200/70 text-slate-600'
-                  }`}
-                >
-                  {tab.count}
-                </span>
+      <section className="ops-panel overflow-hidden">
+        <div className="ops-tabs px-2 border-b" aria-label="Filter by status">
+          {([['all','All campaigns'], ['sending','Sending'], ['paused','Paused'], ['drafts','Drafts'], ['complete','Completed']] as const)
+            .map(([id, label]) => (
+              <button type="button" key={id} aria-pressed={activeTab === id} onClick={() => setActiveTab(id)}>
+                {label}<span>{data ? counts[id] : '—'}</span>
               </button>
-            )
-          })}
+            ))}
         </div>
-
-        {/* Filter Bar */}
-        <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-2 border-t border-slate-100">
-          {/* Search Input */}
-          <div className="relative w-full md:w-80">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search campaigns..."
-              className="w-full pl-9 pr-3 py-1.5 bg-slate-50 hover:bg-slate-100/70 focus:bg-white border border-slate-200/70 focus:border-[#3382F9] rounded-full text-xs text-slate-800 placeholder-slate-400 focus:outline-none transition-colors"
-            />
+        <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+          <div className="relative w-full sm:w-80 mr-auto">
+            <Search size={15} className="text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+            <input type="search" aria-label="Search campaigns" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+              placeholder="Find a campaign or subject" className="ops-field w-full" style={{ paddingLeft: '2.25rem' }} />
           </div>
-
-          {/* Dropdown Filters */}
-          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200/70 rounded-full text-xs text-slate-700 font-medium focus:outline-none focus:border-[#3382F9]"
-            >
-              <option value="all">All statuses</option>
-              <option value="running">Sending</option>
-              <option value="paused">Paused</option>
-              <option value="draft">Draft</option>
-              <option value="completed">Completed</option>
-            </select>
-
-            <select
-              value={timeRange}
-              onChange={(e) => setTimeRange(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200/70 rounded-full text-xs text-slate-700 font-medium focus:outline-none focus:border-[#3382F9]"
-            >
-              <option value="all">Created: any time</option>
-              <option value="7">Created: last 7 days</option>
-              <option value="30">Created: last 30 days</option>
-              <option value="90">Created: last 90 days</option>
-            </select>
-
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as 'date' | 'name' | 'audience')}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200/70 rounded-full text-xs text-slate-700 font-medium focus:outline-none focus:border-[#3382F9]"
-            >
-              <option value="date">Sort by: Date Created</option>
-              <option value="name">Sort by: Name</option>
-              <option value="audience">Sort by: Leads</option>
-            </select>
-          </div>
+          <select className="ops-field" aria-label="Creation date" value={timeRange} onChange={e => setTimeRange(e.target.value)}>
+            <option value="all">All dates</option>
+            {[7, 30, 90].map(days => <option key={days} value={days}>Last {days} days</option>)}
+          </select>
+          <select className="ops-field" aria-label="Sort campaigns" value={sortBy}
+            onChange={e => setSortBy(e.target.value as typeof sortBy)}>
+            <option value="date">Newest first</option>
+            <option value="name">Name A–Z</option>
+            <option value="audience">Largest audience</option>
+          </select>
         </div>
-      </div>
-
-      {/* Campaigns Data Table */}
-      <div className="dispatch-card overflow-hidden">
+        {!data ? (!error && <p role="status" className="ops-body text-sm">Loading campaigns…</p>) : filteredCampaigns.length === 0 ? (
+          <div className="ops-body border-t text-sm space-y-3">
+            {campaigns.length === 0 ? (
+              <><h2 className="font-semibold">No campaigns yet</h2>
+              <Link className="ops-link" href="/validator">Verify your first audience</Link></>
+            ) : (
+              <><p>No campaigns match your filters.</p>
+              <button className="ops-link" type="button" onClick={() => { setSearchQuery(''); setActiveTab('all'); setTimeRange('all') }}>Clear filters</button></>
+            )}
+          </div>
+        ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs border-collapse">
+          <table className="ops-table min-w-[760px]">
             <thead>
-              <tr className="bg-slate-50/75 border-b border-slate-100 text-slate-500 font-semibold text-[11px] select-none">
-                <th className="py-3 px-4 font-semibold">Campaign</th>
-                <th className="py-3 px-3 font-semibold">Sending from</th>
-                <th className="py-3 px-3 font-semibold">Status</th>
-                <th className="py-3 px-3 font-semibold text-right">Leads</th>
-                <th className="py-3 px-3 font-semibold text-right" title="Unique opens ÷ sent; only when open tracking is on">Open</th>
-                <th className="py-3 px-3 font-semibold text-right" title="Unique clickers ÷ delivered">Click</th>
-                <th className="py-3 px-4 font-semibold">Progress</th>
-                <th className="py-3 px-3 w-10"></th>
+              <tr>
+                <th>Campaign</th>
+                <th>Sending from</th>
+                <th>Status</th>
+                <th className="text-right">Leads</th>
+                <th className="text-right" title="Unique opens divided by sends when tracked">Open rate</th>
+                <th className="text-right" title="Unique clickers divided by accepted sends">Click rate</th>
+                <th>Progress</th>
+                <th className="w-10"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredCampaigns.length === 0 && (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
-                    {campaigns.length === 0 ? 'No campaigns yet.' : 'No campaigns match these filters.'}
-                  </td>
-                </tr>
-              )}
+            <tbody>
               {filteredCampaigns.map((camp) => {
                 const domains = sendingDomainsOf(camp)
                 const progressPct =
@@ -371,52 +242,26 @@ export function CampaignsTableView() {
                   camp.deliveredCount > 0 ? `${(((camp.clickedCount ?? 0) / camp.deliveredCount) * 100).toFixed(1)}%` : '—'
 
                 return (
+                  <React.Fragment key={camp.id}>
                   <tr
-                    key={camp.id}
                     onClick={() => router.push(`/campaigns/${camp.id}`)}
                     className="hover:bg-[#F8FAFC] transition-colors cursor-pointer group"
                   >
-                    {/* Campaign Name & Toggle */}
-                    <td className="py-3.5 px-4 font-medium text-slate-900">
-                      <div className="flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            runAction(() => toggleCampaignStatus(camp.id))
-                          }}
-                          className={`w-7 h-4 rounded-full p-0.5 transition-colors ${
-                            camp.status === 'running'
-                              ? 'bg-[#3382F9]'
-                              : 'bg-slate-200'
-                          }`}
-                          title="Toggle dispatch state"
-                        >
-                          <div
-                            className={`w-3 h-3 rounded-full bg-white transition-transform ${
-                              camp.status === 'running' ? 'translate-x-3' : ''
-                            }`}
-                          />
-                        </button>
-                        <div>
-                          <span className="font-bold text-slate-900 group-hover:text-[#3382F9] transition-colors">
-                            {camp.name}
-                          </span>
-                          <span className="block text-[10px] text-slate-400 font-normal">
-                            Created {new Date(camp.createdAt).toISOString().slice(0, 10)}
-                          </span>
-                        </div>
-                      </div>
+                    <td className="min-w-44 max-w-64">
+                      <Link href={'/campaigns/' + camp.id} className="ops-link break-words">{camp.name}</Link>
+                      <span className="block text-xs text-muted-foreground mt-0.5">
+                        {new Date(camp.createdAt).toISOString().slice(0, 10)}
+                      </span>
                     </td>
 
                     {/* Domains of the campaign's mailbox pool */}
-                    <td className="py-3.5 px-3 text-[11px] text-slate-600">
+                    <td className="py-3.5 px-3 text-xs text-slate-600">
                       {domains.length > 0 ? domains.join(', ') : <span className="text-slate-400">not set</span>}
                     </td>
 
                     {/* Status Pill */}
                     <td className="py-3.5 px-3">
-                      {getStatusPill(camp.status)}
+                      <span className="ops-status" data-tone={tones[camp.status]}>{labels[camp.status]}</span>
                     </td>
 
                     {/* Audience */}
@@ -434,19 +279,9 @@ export function CampaignsTableView() {
                       {clickPct}
                     </td>
 
-                    {/* Progress Bar */}
-                    <td className="py-3.5 px-4 w-32">
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-[#3382F9] rounded-full transition-all duration-300"
-                            style={{ width: `${progressPct}%` }}
-                          />
-                        </div>
-                        <span className="text-[10px] font-bold text-slate-500 w-7 text-right">
-                          {progressPct}%
-                        </span>
-                      </div>
+                    <td className="min-w-36">
+                      <div className="text-xs text-muted-foreground mb-1.5">{camp.sentCount.toLocaleString()} sent · {progressPct}%</div>
+                      <div className="ops-progress"><span style={{ width: progressPct + '%' }} /></div>
                     </td>
 
                     {/* Row Action Menu */}
@@ -466,28 +301,31 @@ export function CampaignsTableView() {
                             ? 'bg-slate-200 text-slate-900 shadow-xs'
                             : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
                         }`}
-                        title="Campaign Actions"
+                        aria-label={'Actions for ' + camp.name} aria-expanded={activeMenuCampaignId === camp.id}
                       >
                         <MoreVertical className="w-4 h-4" />
                       </button>
 
-                      {/* Dropdown Menu Popover */}
-                      {activeMenuCampaignId === camp.id && (
-                        <div className="absolute right-3 top-10 z-50 w-48 bg-white rounded-2xl shadow-xl border border-slate-200/90 py-1.5 px-1 animate-in fade-in zoom-in-95 duration-150 text-left">
+                    </td>
+                  </tr>
+                  {activeMenuCampaignId === camp.id && (
+                    <tr className="campaign-row-menu bg-muted">
+                      <td colSpan={8}>
+                        <div className="flex flex-wrap justify-end gap-2">
                           {/* Start / Resume */}
-                          {camp.status !== 'running' ? (
+                          {camp.status === 'paused' ? (
                             <button
                               type="button"
                               onClick={() => {
                                 runAction(() => resumeCampaign(camp.id))
                                 setActiveMenuCampaignId(null)
                               }}
-                              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 rounded-xl transition-colors cursor-pointer"
+                              className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 rounded-xl transition-colors cursor-pointer"
                             >
                               <Play className="w-3.5 h-3.5 fill-emerald-600 text-emerald-600" />
-                              <span>{camp.status === 'paused' ? 'Resume Sending' : 'Start Sending'}</span>
+                              <span>Resume sending</span>
                             </button>
-                          ) : (
+                          ) : camp.status === 'running' && (
                             /* Pause */
                             <button
                               type="button"
@@ -495,7 +333,7 @@ export function CampaignsTableView() {
                                 runAction(() => pauseCampaign(camp.id))
                                 setActiveMenuCampaignId(null)
                               }}
-                              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 rounded-xl transition-colors cursor-pointer"
+                              className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 rounded-xl transition-colors cursor-pointer"
                             >
                               <Pause className="w-3.5 h-3.5 fill-amber-600 text-amber-600" />
                               <span>Pause Sending</span>
@@ -517,10 +355,10 @@ export function CampaignsTableView() {
                               })
                               setActiveMenuCampaignId(null)
                             }}
-                            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                            className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
-                            <span>Modify / Edit</span>
+                            <span>Edit</span>
                           </button>
 
                           {/* Cancel */}
@@ -531,14 +369,13 @@ export function CampaignsTableView() {
                                 runAction(() => cancelCampaign(camp.id))
                                 setActiveMenuCampaignId(null)
                               }}
-                              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-orange-700 hover:bg-orange-50 rounded-xl transition-colors cursor-pointer"
+                              className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-orange-700 hover:bg-orange-50 rounded-xl transition-colors cursor-pointer"
                             >
                               <StopCircle className="w-3.5 h-3.5 text-orange-600" />
                               <span>Cancel Campaign</span>
                             </button>
                           )}
 
-                          <div className="h-px bg-slate-100 my-1" />
 
                           {/* Delete */}
                           <button
@@ -547,21 +384,23 @@ export function CampaignsTableView() {
                               setDeleteConfirmCampaignId(camp.id)
                               setActiveMenuCampaignId(null)
                             }}
-                            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-danger-strong hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
+                            className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-danger-strong hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>Delete</span>
                           </button>
                         </div>
-                      )}
-                    </td>
-                  </tr>
+                      </td>
+                    </tr>
+                  )}
+                  </React.Fragment>
                 )
               })}
             </tbody>
           </table>
         </div>
-      </div>
+        )}
+      </section>
 
       {/* Modify Campaign Modal */}
       {editingCampaign && (

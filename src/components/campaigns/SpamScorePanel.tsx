@@ -25,35 +25,45 @@ export function SpamScorePanel({
   const [result, setResult] = useState<SpamScoreResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const activeRequest = React.useRef<AbortController | null>(null)
   const key = request ? JSON.stringify(request) : ''
 
   const run = useCallback(async () => {
     if (!key) return
+    const controller = new AbortController()
+    activeRequest.current?.abort()
+    activeRequest.current = controller
+    setResult(null)
+    onResult?.(null)
     setLoading(true)
     setError(null)
     try {
       const res = await fetch('/api/campaigns/spam-check', {
         method: 'POST',
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
         headers: { 'content-type': 'application/json' },
         body: key,
       })
       const body = await res.json().catch(() => ({}))
+      if (controller.signal.aborted) return
       if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`)
       setResult(body as SpamScoreResult)
       onResult?.(body as SpamScoreResult)
     } catch (err) {
+      if (controller.signal.aborted) return
       setResult(null)
       onResult?.(null)
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) setLoading(false)
     }
     // onResult is a callback prop; re-running on its identity would loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
   useEffect(() => {
-    if (autoRun) run()
+    if (autoRun) void run()
+    return () => { activeRequest.current?.abort() }
   }, [autoRun, run])
 
   const tone =

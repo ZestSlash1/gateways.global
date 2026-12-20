@@ -8,9 +8,9 @@ import { Globe } from 'lucide-react'
 export default function ManagePage() {
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="ops-heading">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Mailbox Fleet</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Mailbox fleet</h1>
           <p className="text-xs text-slate-500 mt-1">
             Every sending mailbox across all sending domains, with its live warmup cap and today&apos;s sends.
           </p>

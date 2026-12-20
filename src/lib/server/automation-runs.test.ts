@@ -4,6 +4,7 @@ import {
   recordAutomationRun,
   getLatestAutomationRuns,
   _resetAutomationRunsForTesting,
+  withAutomationLock,
 } from './automation-runs'
 
 test('automation-runs: records and retrieves latest execution heartbeats', async () => {
@@ -17,11 +18,24 @@ test('automation-runs: records and retrieves latest execution heartbeats', async
   assert.ok(runs['bounce-guard'])
   assert.equal(runs['bounce-guard'].job_name, 'Bounce circuit breaker')
   assert.equal(runs['bounce-guard'].status, 'ok')
-  assert.equal((runs['bounce-guard'].detail as any)?.campaignsChecked, 3)
+  assert.equal(runs['bounce-guard'].detail?.campaignsChecked, 3)
 
   assert.ok(runs['process-bounces'])
   assert.equal(runs['process-bounces'].job_name, 'Bounce scanner')
   assert.equal(runs['process-bounces'].status, 'ok')
+})
+
+test('in-flight handlers reject overlaps until completion and release the lock on failure', async () => {
+  const first = withAutomationLock('task', async () => {
+    const overlap = await withAutomationLock('task', async () => new Response())
+    assert.equal(overlap.status, 409)
+    const independent = await withAutomationLock('other', async () => new Response())
+    assert.equal(independent.status, 200)
+    throw new Error('interrupted')
+  })
+  await assert.rejects(first, /interrupted/)
+  const next = await withAutomationLock('task', async () => new Response())
+  assert.equal(next.status, 200)
 })
 
 test('automation-runs: updates existing job record on next execution', async () => {
@@ -38,5 +52,5 @@ test('automation-runs: updates existing job record on next execution', async () 
   const secondTime = secondRuns['resume-blasts'].last_run_at
 
   assert.notEqual(firstTime, secondTime)
-  assert.equal((secondRuns['resume-blasts'].detail as any)?.campaignsResumed, 2)
+  assert.equal(secondRuns['resume-blasts'].detail?.campaignsResumed, 2)
 })

@@ -373,10 +373,7 @@ export function parseContactsFile(
  * "already-suppressed ... independent of whether it also passes syntax and
  * domain checks" - a suppressed address is suppressed regardless of what
  * else is also wrong with its domain.
- * `verifyMailboxes: false` skips the per-address Reacher check. Reacher
- * manages under 2 addresses a second, so a 20k-row list took hours; the
- * campaign wizard skips it because the blast worker checks each address
- * just before sending it instead.
+ * Campaigns use verifyMailboxes=false followed by a cache-only verdict lookup.
  */
 export async function applyDomainAudit(
   result: ParseResult,
@@ -439,10 +436,7 @@ export async function applyDomainAudit(
     }
 
     if (!res?.ok) {
-      console.warn(
-        `[leads-preflight] Preflight audit chunk failed (${res?.status ?? 'network error'}), continuing with local checks for chunk`
-      )
-      continue
+      throw new Error(`Domain audit request failed: ${res?.status ?? 'network error'}`)
     }
 
     const data: {
@@ -460,8 +454,13 @@ export async function applyDomainAudit(
       reacherActive?: boolean
     } = await res.json()
 
-    if (data.results) allDomainResults.push(...data.results)
-    if (data.suppressed) allSuppressed.push(...data.suppressed)
+    if (!Array.isArray(data.results) || !Array.isArray(data.suppressed)) {
+      throw new Error('Incomplete domain or suppression audit. Retry before using the list.')
+    }
+    const answered = new Set(data.results.filter(row => row.mailServerStatus === 'ok' || row.mailServerStatus === 'no-mail-server').map(row => row.domain))
+    if (distinctDomains.some(domain => !answered.has(domain))) throw new Error('Missing domain checks. Retry before using the list.')
+    allDomainResults.push(...data.results)
+    allSuppressed.push(...data.suppressed)
     if (data.mailboxVerifications) allMailboxVerifications.push(...data.mailboxVerifications)
     if (data.reacherActive) reacherActive = true
 
@@ -685,4 +684,3 @@ export function exportCleanedWorkbook(contacts: ContactRecord[], originalFilenam
     XLSX.writeFile(workbook, filename)
   }
 }
-

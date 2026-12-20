@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { timingSafeEqual } from 'node:crypto'
@@ -343,10 +344,9 @@ export async function buildAgentOverview(client?: SupabaseClient | null) {
       .select('id, name, domain, status, total_leads, sent_count, delivered_count, bounced_count, replied_count, updated_at')
       .order('updated_at', { ascending: false })
       .limit(50),
-    db
+    allRows(db
       .from('mailbox_warmup')
-      .select('mailbox, ramp_day, daily_cap, target_cap, sent_today, bounces_today, complaints_today, consecutive_clean_days')
-      .order('mailbox'),
+      .select('mailbox, ramp_day, daily_cap, target_cap, sent_today, bounces_today, complaints_today, consecutive_clean_days'), 'mailbox'),
     db
       .from('audit_log')
       .select('actor, action, campaign_id, created_at')

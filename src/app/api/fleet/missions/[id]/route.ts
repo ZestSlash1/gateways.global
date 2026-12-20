@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole, getSupabaseAdminClient } from '@/lib/server/auth'
 import { calculateMissionMetrics } from '@/lib/server/fleet-mission-service'
@@ -35,11 +36,12 @@ export async function GET(req: NextRequest, { params }: Params) {
   }
 
   // Count leads breakdown by ESP provider
-  const { data: leads } = await supabase
+  const { data: leads, error: leadError } = await allRows(supabase
     .from('fleet_mission_leads')
     .select('esp_provider, status')
-    .eq('mission_id', id)
+    .eq('mission_id', id))
 
+  if (leadError) return NextResponse.json({ ok: false, error: leadError.message }, { status: 500 })
   const espBreakdown: Record<string, number> = {
     google: 0,
     microsoft: 0,

@@ -1,6 +1,6 @@
 import 'server-only'
-import { isFreshCheck, normalizeEmail, type MailboxCheck } from '@/lib/mailbox-verdict'
-import { BULK_TASK_MAX_EMAILS, type MailboxVerifierProvider } from '@/lib/server/mailbox-verifier'
+import { resultCounts, isFreshCheck, normalizeEmail, type MailboxCheck } from '@/lib/mailbox-verdict'
+import { getMailboxVerifier, BULK_TASK_MAX_EMAILS, type MailboxVerifierProvider } from '@/lib/server/mailbox-verifier'
 import { hashEmailSet, type VerificationJob, type VerificationStore } from '@/lib/server/mailbox-verification-store'
 
 /**
@@ -37,6 +37,7 @@ export interface StartVerificationResult {
   jobs: JobSummary[]
   /** Addresses with no verdict in this response. */
   pending: number
+  excluded: { email: string; source: string }[]
   errors: string[]
 }
 
@@ -59,7 +60,7 @@ export function uniqueEmails(emails: unknown[]): string[] {
   const out = new Set<string>()
   for (const e of emails) {
     const clean = normalizeEmail(e)
-    if (clean.includes('@')) out.add(clean)
+    if (/^[^<>\s@\x00-\x1f]+@[a-z0-9.-]+$/i.test(clean) && clean.length <= 254) out.add(clean)
   }
   return Array.from(out)
 }
@@ -81,15 +82,19 @@ export async function startListVerification(
   rawEmails: unknown[],
   label: string | undefined,
   { store, provider, now = Date.now() }: Deps,
-  { lookupOnly = false }: { lookupOnly?: boolean } = {}
+  { lookupOnly = false, retryUnknown = false }: { lookupOnly?: boolean; retryUnknown?: boolean } = {}
 ): Promise<StartVerificationResult> {
   const emails = uniqueEmails(rawEmails)
-  const cached = await store.lookup(emails)
+  const [cached, history] = await Promise.all([store.lookup(emails), store.history?.(emails)])
+  const excluded: StartVerificationResult['excluded'] = []
   const verdicts: MailboxCheck[] = []
   const remaining: string[] = []
   for (const email of emails) {
     const hit = cached.get(email)
-    if (hit && isFreshCheck(hit, now)) verdicts.push(hit)
+    const source = history?.get(email)
+    if (source && source !== 'lead') excluded.push({ email, source })
+    else if (hit && isFreshCheck(hit, now) && !(retryUnknown && hit.verdict === 'unknown')) verdicts.push(hit)
+    else if (source) excluded.push({ email, source })
     else remaining.push(email)
   }
 
@@ -97,13 +102,14 @@ export async function startListVerification(
     configured: Boolean(provider),
     provider: provider?.name ?? null,
     verdicts,
+    excluded,
     jobs: [],
     pending: remaining.length,
     errors: [],
   }
   if (remaining.length === 0 || !provider || lookupOnly) return result
 
-  if (remaining.length <= SINGLE_CHECK_LIMIT) {
+  if (remaining.length <= SINGLE_CHECK_LIMIT && provider.name !== 'zerobounce') {
     const checks = await mapLimit(remaining, SINGLE_CHECK_CONCURRENCY, async (email) => {
       try {
         return await provider.verifyOne(email)
@@ -129,30 +135,61 @@ export async function startListVerification(
       result.jobs.push(summarizeJob(open))
       continue
     }
-    const task = await provider.createBulkTask(chunk, label)
+    // The partial unique index serializes concurrent uploads before any external work.
     const job = await store.createJob({
       provider: provider.name,
-      providerTaskId: task.taskId,
+      providerTaskId: '',
       label: label?.slice(0, 120) || null,
       emailHash,
       emails: chunk,
       total: chunk.length,
+    }).catch(async err => {
+      const concurrent = await store.findOpenJob(emailHash)
+      if (!concurrent) throw err
+      result.jobs.push(summarizeJob(concurrent))
+      return null
     })
-    result.jobs.push(summarizeJob(job))
+    if (!job) continue
+    try {
+      const task = await provider.createBulkTask(chunk, label)
+      await store.updateJob(job.id, { providerTaskId: task.taskId, status: 'running' }, job.status)
+      result.jobs.push({ ...summarizeJob(job), status: 'running' })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Provider submission failed'
+      const ambiguous = provider.name === 'zerobounce'
+      await store.updateJob(job.id, { status: ambiguous ? 'submitting' : 'failed',
+        error: ambiguous ? 'Confirm submission with ZeroBounce before retrying.' : message }, job.status)
+      throw err
+    }
   }
   return result
 }
 
 /** Checks a job with the provider; on completion, caches every address's verdict. */
-export async function pollVerificationJob(jobId: string, { store, provider }: Deps): Promise<JobSummary | null> {
+const polling = new Map<string, Promise<JobSummary | null>>()
+
+export function pollVerificationJob(jobId: string, deps: Deps) {
+  let poll = polling.get(jobId)
+  if (!poll) {
+    poll = reconcile(jobId, deps).finally(() => polling.delete(jobId))
+    polling.set(jobId, poll)
+  }
+  return poll
+}
+
+async function reconcile(jobId: string, { store, provider }: Deps): Promise<JobSummary | null> {
   const job = await store.getJob(jobId)
   if (!job) return null
-  if (job.status !== 'running') return summarizeJob(job)
+  if (job.status !== 'running' && job.status !== 'paused') return summarizeJob(job)
+  if (provider?.name !== job.provider) provider = getMailboxVerifier(job.provider)
   if (!provider || provider.name !== job.provider) {
     return { ...summarizeJob(job), error: `Verifier "${job.provider}" is not configured` }
   }
 
-  const task = await provider.getBulkTask(job.providerTaskId)
+  const task = await provider.getBulkTask(job.providerTaskId, job.total)
+  if (task.total !== job.total || !Number.isSafeInteger(task.checked) || task.checked < 0 || task.checked > job.total) {
+    throw new Error('Provider reported inconsistent progress')
+  }
   if (task.state === 'completed') {
     const byEmail = new Map((task.results || []).map((c) => [c.email, c]))
     const checkedAt = new Date().toISOString()
@@ -172,16 +209,25 @@ export async function pollVerificationJob(jobId: string, { store, provider }: De
           checkedAt,
         }
     )
+    const telemetry = resultCounts(all.filter(c => c.providerStatus !== 'dns_error' && c.providerStatus !== 'missing'))
     await store.save(all)
-    await store.updateJob(job.id, { status: 'completed', checked: job.total, error: null })
-    return { ...summarizeJob(job), status: 'completed', checked: job.total, error: null }
+    const gap = all.filter(c => c.providerStatus === 'dns_error' || c.providerStatus === 'missing').length
+    const patch = { status: 'completed' as const, checked: job.total - gap, telemetry,
+      error: gap ? gap.toLocaleString() + ' checks returned no usable result. Retry unresolved addresses.' : null }
+    await store.updateJob(job.id, patch, job.status)
+    return { ...summarizeJob(job), ...patch }
   }
-  if (task.state === 'failed') {
-    const error = `Verifier task ended as "${task.providerState}"`
-    await store.updateJob(job.id, { status: 'failed', error })
-    return { ...summarizeJob(job), status: 'failed', error }
+  if (task.state === 'failed' || task.state === 'cancelled') {
+    const requested = new Set(job.emails)
+    const partial = (task.results || []).filter(c => requested.has(c.email))
+    if (partial.length) await store.save(partial)
+    const error = task.state === 'failed' ? 'Verifier task ended as "' + task.providerState + '"' : null
+    const patch = { status: task.state, checked: partial.length, telemetry: resultCounts(partial), error }
+    await store.updateJob(job.id, patch, job.status)
+    return { ...summarizeJob(job), ...patch }
   }
-  const checked = Math.min(task.checked, job.total)
-  if (checked !== job.checked) await store.updateJob(job.id, { checked })
-  return { ...summarizeJob(job), checked }
+  const status = task.state === 'paused' ? 'paused' : 'running'
+  const checked = Math.max(job.checked, task.checked)
+  await store.updateJob(job.id, { status, checked, telemetry: task.telemetry, error: null }, job.status)
+  return { ...summarizeJob(job), status, checked, error: null }
 }

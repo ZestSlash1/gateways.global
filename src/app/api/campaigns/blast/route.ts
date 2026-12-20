@@ -1,3 +1,7 @@
+import { startListVerification } from '@/lib/server/mailbox-verification-service'
+import { supabaseVerificationStore } from '@/lib/server/mailbox-verification-store'
+import { allRows } from '@/lib/postgrest'
+import { rowsIn } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
 import { blastRequestSchema } from '@/lib/schemas'
@@ -18,7 +22,7 @@ import { checkWarmupAllowed } from '@/lib/warmup-guard'
 import { verifyCampaignListPreflight } from '@/lib/server/list-preflight-verifier'
 import { scoreCampaignContent, SpamCheckUnavailableError } from '@/lib/server/spam-score'
 import { scanContentQuality } from '@/lib/server/content-quality-scanner'
-import { evaluatePostmasterReadiness } from '@/lib/server/postmaster-service'
+import { evaluatePostmasterReadiness, postmasterLaunchIssue } from '@/lib/server/postmaster-service'
 import { evaluateDnsStatus, evaluatePtr, getDnsPreflightOverride } from '@/lib/readiness-check'
 
 async function verifyDomainPreflightGates(domains: string[]): Promise<NextResponse | null> {
@@ -27,11 +31,12 @@ async function verifyDomainPreflightGates(domains: string[]): Promise<NextRespon
   for (const d of uniqueDomains) {
     // 1. Google Postmaster reputation & spam complaint ceiling (< 0.3%)
     const pm = await evaluatePostmasterReadiness(d)
-    if (pm.status === 'red' || pm.reputation === 'LOW') {
+    const issue = supabase ? postmasterLaunchIssue(pm) : null
+    if (issue || pm.status === 'red' || pm.reputation === 'LOW') {
       return NextResponse.json(
         {
           ok: false,
-          error: `Postmaster gate blocked sending for ${d}: ${pm.reason || pm.headline}`,
+          error: `Postmaster gate blocked sending for ${d}: ${issue || pm.reason || pm.headline}`,
           postmaster: pm,
         },
         { status: 422 }
@@ -69,6 +74,15 @@ async function verifyDomainPreflightGates(domains: string[]): Promise<NextRespon
     }
   }
   return null
+}
+
+async function audienceGate(emails: string[]) {
+  if (!supabase && process.env.NODE_ENV !== 'production') return null
+  const result = await startListVerification(emails, undefined, { store: supabaseVerificationStore, provider: null }, { lookupOnly: true })
+  const verified = result.verdicts.filter(v => v.verdict === 'deliverable').length
+  if (verified === emails.length && verified > 0) return null
+  return NextResponse.json({ ok: false, verified, total: emails.length,
+    error: 'Only unique, verified recipients without replies or suppression are eligible. Review the audience in Verification.' }, { status: 422 })
 }
 
 export async function POST(req: NextRequest) {
@@ -192,6 +206,11 @@ export async function POST(req: NextRequest) {
           .select('domain, subject, body_template, throttling')
           .eq('id', id)
           .maybeSingle()
+        if (!campRow) return failed('Cannot verify campaign settings', undefined, 422)
+        const pending = await allRows(supabase.from('blast_queue').select('id,recipient_email').eq('campaign_id', id).eq('status', 'pending'))
+        if (pending.error) return failed('Cannot verify queued recipients')
+        const audienceError = await audienceGate(pending.data.map(row => row.recipient_email))
+        if (audienceError) return audienceError
         if (campRow) {
           const quality = scanContentQuality({
             subject: campRow.subject || '',
@@ -242,7 +261,9 @@ export async function POST(req: NextRequest) {
     }
     // Paused mailboxes never send; queueing rows on them would strand those recipients.
     if (supabase) {
-      const { data: pausedRows } = await supabase.from('mailboxes').select('email').in('email', pool).eq('status', 'paused')
+      const { data: pausedRows, error } = await rowsIn(pool, batch => supabase!.from('mailboxes')
+        .select('email').in('email', batch).eq('status', 'paused'))
+      if (error) throw new Error('Could not confirm mailbox status: ' + error.message)
       const paused = new Set((pausedRows || []).map((r: { email: string }) => r.email.toLowerCase()))
       for (let i = pool.length - 1; i >= 0; i--) if (paused.has(pool[i])) pool.splice(i, 1)
       if (pool.length === 0) {
@@ -395,6 +416,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: `Not launched: the pre-send spam check could not run (${reason}).` }, { status: 503 })
     }
 
+    const audienceError = await audienceGate((explicitRecipients.length ? verifiedRecipients.map(r => r.email) : rawCandidateEmails).slice(0, requestedCount))
+    if (audienceError) return audienceError
     const started = await updateCampaignStatus(id, 'running')
     if (!started.ok) return failed('Starting the campaign failed (campaign row not found or not writable)')
 
@@ -445,6 +468,9 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  if (process.env.NODE_ENV === 'production' && (action === 'start' || action === 'resume')) {
+    return NextResponse.json({ ok: false, error: 'This transport cannot enforce verified recipients.' }, { status: 422 })
+  }
   try {
     let campaign: ListmonkCampaign | null = null
     const numericId = typeof campaignId === 'number' ? campaignId : parseInt(String(campaignId), 10)

@@ -1,5 +1,7 @@
 import 'server-only'
+import { NextResponse } from 'next/server'
 import { supabase } from '../supabase'
+import schedules from '../../../tools/runner/jobs.json'
 
 export interface AutomationRunRecord {
   job_id: string
@@ -9,8 +11,27 @@ export interface AutomationRunRecord {
   detail?: Record<string, unknown>
 }
 
-// In-memory fallback for local dev / testing if Supabase is offline
-const fallbackRuns = new Map<string, AutomationRunRecord>()
+// Tests opt in explicitly so a developer's configured DB is never a test target.
+let testRuns: Map<string, AutomationRunRecord> | undefined
+
+// The systemd lock protects the caller. This second guard protects the
+// authenticated handler on this single Next process if its caller disconnects.
+const active = new Set<string>()
+
+export async function withAutomationLock<T extends Response>(
+  jobId: string,
+  run: () => Promise<T>,
+): Promise<T | NextResponse> {
+  if (active.has(jobId)) {
+    return NextResponse.json({ ok: false, error: 'Job already running' }, { status: 409 })
+  }
+  active.add(jobId)
+  try {
+    return await run()
+  } finally {
+    active.delete(jobId)
+  }
+}
 
 /**
  * Records a durable execution heartbeat for a background job / cron task.
@@ -31,138 +52,48 @@ export async function recordAutomationRun(
     detail,
   }
 
-  fallbackRuns.set(jobId, record)
-
-  if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('automation_runs')
-        .upsert(
-          {
-            job_id: jobId,
-            job_name: jobName,
-            last_run_at,
-            status,
-            detail,
-          },
-          { onConflict: 'job_id' }
-        )
-      if (error) {
-        console.warn(`[automation-runs] Failed to upsert run for ${jobId}:`, error.message)
-      }
-    } catch (err) {
-      console.warn(`[automation-runs] Exception recording run for ${jobId}:`, err)
-    }
+  if (testRuns) {
+    testRuns.set(jobId, record)
+    return
   }
+  if (!supabase) {
+    if (process.env.NODE_ENV === 'production') console.error('[automation-runs] Database not configured', jobId)
+    return
+  }
+  const { error } = await supabase.from('automation_runs').upsert(record, { onConflict: 'job_id' })
+  if (error) console.error('[automation-runs] Database heartbeat failed', jobId, error.code)
 }
 
-/**
- * Reads the latest recorded execution for all automation jobs.
- * Falls back to historical audit logs / IP reputation checks / suppression list
- * if a specific job's heartbeat hasn't been recorded in automation_runs yet.
- */
+/** These are handler receipts, not evidence that the timer itself is healthy. */
 export async function getLatestAutomationRuns(): Promise<Record<string, AutomationRunRecord>> {
+  if (testRuns) return Object.fromEntries(testRuns)
+  if (!supabase) throw new Error('Database not configured')
+
+  const timeout = AbortSignal.timeout(6000)
+  const [receipts, events] = await Promise.all([
+    // job_id is the primary key. This read returns at most one row per known job.
+    supabase.from('automation_runs').select('job_id, job_name, last_run_at, status, detail')
+      .in('job_id', [...schedules.map(job => job.id), 'reputation-scan', 'suppression-sync'])
+      .abortSignal(timeout),
+    supabase.from('suppression_list').select('created_at')
+      .order('created_at', { ascending: false }).limit(1).abortSignal(timeout),
+  ])
+  if (receipts.error || events.error) throw new Error('Automation activity lookup failed')
   const result: Record<string, AutomationRunRecord> = {}
-
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('automation_runs')
-        .select('*')
-
-      if (!error && Array.isArray(data)) {
-        for (const row of data) {
-          result[row.job_id] = {
-            job_id: row.job_id,
-            job_name: row.job_name,
-            last_run_at: row.last_run_at,
-            status: row.status,
-            detail: row.detail,
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[automation-runs] Failed to read automation_runs table:', err)
-    }
-
-    // Historical fallback for reputation-scan from ip_reputation_checks if missing
-    if (!result['reputation-scan']) {
-      try {
-        const { data: repData } = await supabase
-          .from('ip_reputation_checks')
-          .select('checked_at, listed')
-          .order('checked_at', { ascending: false })
-          .limit(1)
-        if (repData && repData[0]?.checked_at) {
-          result['reputation-scan'] = {
-            job_id: 'reputation-scan',
-            job_name: 'Blocklist scan',
-            last_run_at: repData[0].checked_at,
-            status: repData[0].listed ? 'listed' : 'ok',
-          }
-        }
-      } catch {
-        // non-fatal
-      }
-    }
-
-    // Historical fallback for suppression-sync from suppression_list if missing
-    if (!result['suppression-sync']) {
-      try {
-        const { data: suppData } = await supabase
-          .from('suppression_list')
-          .select('created_at, reason')
-          .order('created_at', { ascending: false })
-          .limit(1)
-        if (suppData && suppData[0]?.created_at) {
-          result['suppression-sync'] = {
-            job_id: 'suppression-sync',
-            job_name: 'Suppression sync',
-            last_run_at: suppData[0].created_at,
-            status: 'ok',
-          }
-        }
-      } catch {
-        // non-fatal
-      }
-    }
-
-    // Historical fallback for warmup-advance from audit_log if missing
-    if (!result['warmup-advance']) {
-      try {
-        const { data: warmupLogs } = await supabase
-          .from('audit_log')
-          .select('created_at, action')
-          .in('action', ['warmup_advance', 'warmup_rollback', 'warmup_hold'])
-          .order('created_at', { ascending: false })
-          .limit(1)
-        if (warmupLogs && warmupLogs[0]?.created_at) {
-          result['warmup-advance'] = {
-            job_id: 'warmup-advance',
-            job_name: 'Adaptive warmup ramp',
-            last_run_at: warmupLogs[0].created_at,
-            status: 'ok',
-          }
-        }
-      } catch {
-        // non-fatal
-      }
+  for (const row of receipts.data ?? []) result[row.job_id] = row
+  const latestEvent = events.data?.[0]?.created_at
+  if (latestEvent && !result['suppression-sync']) {
+    result['suppression-sync'] = {
+      job_id: 'suppression-sync',
+      job_name: 'Suppression event',
+      last_run_at: latestEvent,
+      status: 'event',
     }
   }
-
-  // Merge in-memory fallback for testing / offline
-  for (const [id, rec] of fallbackRuns.entries()) {
-    if (!result[id]) {
-      result[id] = rec
-    }
-  }
-
   return result
 }
 
-export function _resetAutomationRunsForTesting(initial?: AutomationRunRecord[]) {
-  fallbackRuns.clear()
-  if (initial) {
-    for (const r of initial) fallbackRuns.set(r.job_id, r)
-  }
+export function _resetAutomationRunsForTesting(initial: AutomationRunRecord[] = []) {
+  if (process.env.NODE_ENV === 'production') throw new Error('Test fixtures disabled in production')
+  testRuns = new Map(initial.map(row => [row.job_id, row]))
 }

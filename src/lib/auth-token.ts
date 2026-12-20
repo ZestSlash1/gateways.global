@@ -152,7 +152,6 @@ export function extractRoleFromRequest(req: Request | NextRequest): Role {
     if (payload) {
       const rawRole =
         payload.app_metadata?.role ||
-        payload.user_metadata?.role ||
         (payload.role === 'admin' ? 'admin' : undefined)
       if (rawRole) {
         return parseRole(rawRole)

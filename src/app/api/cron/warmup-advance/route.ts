@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { advanceDailyWarmup, stepBackDailyWarmup } from '@/lib/warmup-guard'
 import { requireRole } from '@/lib/server/auth'
-import { recordAutomationRun } from '@/lib/server/automation-runs'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
 import { advanceSendingDomains } from '@/lib/server/domain-ramp-job'
 
 export const runtime = 'nodejs'
@@ -72,6 +72,10 @@ export async function POST(req: NextRequest) {
     return auth.response
   }
 
+  return withAutomationLock('warmup-advance', () => advancePost(req))
+}
+
+async function advancePost(req: NextRequest) {
   const rawBody = await req.json().catch(() => ({}))
   const mailbox = rawBody?.mailbox ? String(rawBody.mailbox).trim() : undefined
   const overrideDate = rawBody?.overrideDate ? String(rawBody.overrideDate).trim() : undefined
@@ -128,6 +132,10 @@ export async function GET(req: NextRequest) {
     return auth.response
   }
 
+  return withAutomationLock('warmup-advance', () => advanceGet(req))
+}
+
+async function advanceGet(req: NextRequest) {
   const url = new URL(req.url)
   const mailbox = url.searchParams.get('mailbox') || undefined
   const overrideDate = url.searchParams.get('overrideDate') || undefined

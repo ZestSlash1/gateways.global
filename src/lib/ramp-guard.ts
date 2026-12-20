@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { supabase, fetchCampaigns, fetchSendStats, fetchMailboxes } from './supabase'
 
 export interface RampCapResult {
@@ -37,8 +38,8 @@ export const GRADUATED_RAMP_SCHEDULE: Record<number, number> = {
 export async function getSendingMailboxUsage(): Promise<{ cap: number; rampDay: number; sentToday: number } | null> {
   if (!supabase) return null
   const [mbRes, wuRes] = await Promise.all([
-    supabase.from('mailboxes').select('email, status'),
-    supabase.from('mailbox_warmup').select('mailbox, daily_cap, ramp_day, sent_today, last_sent_date'),
+    allRows(supabase.from('mailboxes').select('email, status')),
+    allRows(supabase.from('mailbox_warmup').select('mailbox, daily_cap, ramp_day, sent_today, last_sent_date'), 'mailbox'),
   ])
   if (mbRes.error || wuRes.error) {
     console.error('[ramp-guard] Could not read mailbox warmup state:', mbRes.error || wuRes.error)

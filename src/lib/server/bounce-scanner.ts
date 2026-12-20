@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { ImapFlow } from 'imapflow'
@@ -62,7 +63,7 @@ export async function listMailboxCredentials(): Promise<Array<{ email: string; p
   // (the mailer already sends from them via the same lookup); without this
   // their bounces were never read.
   if (supabase) {
-    const { data, error } = await supabase.from('mailboxes').select('email, smtp_password')
+    const { data, error } = await allRows(supabase.from('mailboxes').select('email, smtp_password'))
     if (error) console.error('[bounce-scanner] Could not load dashboard mailboxes:', error)
     for (const row of data || []) add(row.email, row.smtp_password)
   }

@@ -1,4 +1,6 @@
 import 'server-only'
+import { chunks, allRows } from '@/lib/postgrest'
+import type { VerificationTelemetry } from '@/lib/mailbox-verdict'
 import { createHash } from 'node:crypto'
 import { getSupabaseAdminClient } from '@/lib/server/auth'
 import type { MailboxCheck, MailboxVerdict } from '@/lib/mailbox-verdict'
@@ -17,7 +19,9 @@ export interface VerificationJob {
   label: string | null
   emailHash: string
   emails: string[]
-  status: 'running' | 'completed' | 'failed'
+  status: 'submitting' | 'running' | 'paused' | 'cancelled' | 'completed' | 'failed'
+  telemetry?: VerificationTelemetry
+  updatedAt?: string
   total: number
   checked: number
   error: string | null
@@ -25,18 +29,14 @@ export interface VerificationJob {
 }
 
 export interface VerificationStore {
+  history?(emails: string[]): Promise<Map<string, string>>
   lookup(emails: string[]): Promise<Map<string, MailboxCheck>>
   save(checks: MailboxCheck[]): Promise<void>
   findOpenJob(emailHash: string): Promise<VerificationJob | null>
   createJob(job: Omit<VerificationJob, 'id' | 'status' | 'checked' | 'error' | 'createdAt'>): Promise<VerificationJob>
   getJob(id: string): Promise<VerificationJob | null>
-  updateJob(id: string, patch: Partial<Pick<VerificationJob, 'status' | 'checked' | 'error'>>): Promise<void>
+  updateJob(id: string, patch: Partial<Pick<VerificationJob, 'status' | 'checked' | 'error' | 'providerTaskId' | 'telemetry'>>, expected?: VerificationJob['status']): Promise<void>
 }
-
-const LOOKUP_CHUNK = 1000
-const SAVE_CHUNK = 1000
-/** An open job older than this is assumed lost and gets resubmitted. */
-const OPEN_JOB_MAX_AGE_HOURS = 24
 
 /** Stable id for a set of addresses, so a refresh reuses the running job. */
 export function hashEmailSet(emails: string[]): string {
@@ -66,6 +66,8 @@ interface JobRow {
   total: number
   checked: number
   error: string | null
+  updated_at: string
+  telemetry?: VerificationTelemetry
   created_at: string
 }
 
@@ -105,6 +107,8 @@ const jobFromRow = (r: JobRow): VerificationJob => ({
   checked: r.checked,
   error: r.error,
   createdAt: r.created_at,
+  telemetry: r.telemetry,
+  updatedAt: r.updated_at,
 })
 
 function db() {
@@ -114,11 +118,20 @@ function db() {
 }
 
 export const supabaseVerificationStore: VerificationStore = {
+  async history(emails) {
+    const history = new Map<string, string>()
+    for (const batch of chunks(emails)) {
+      const { data, error } = await db().rpc('verification_history', { p_emails: batch })
+      if (error) throw new Error('History and suppression checks unavailable')
+      for (const row of data || []) history.set(row.email, row.source)
+    }
+    return history
+  },
+
   async lookup(emails) {
     const found = new Map<string, MailboxCheck>()
-    for (let i = 0; i < emails.length; i += LOOKUP_CHUNK) {
-      const chunk = emails.slice(i, i + LOOKUP_CHUNK)
-      // An RPC takes the list in the POST body; .in() would put 5k addresses in the URL.
+    for (const chunk of chunks(emails)) {
+      // POST at most 1,000 unique keys. Each key can return at most one row.
       const { data, error } = await db().rpc('lookup_email_verifications', { p_emails: chunk })
       if (error) throw new Error(`Verification cache lookup failed: ${error.message}`)
       for (const row of (data || []) as CheckRow[]) found.set(row.email, fromRow(row))
@@ -128,21 +141,18 @@ export const supabaseVerificationStore: VerificationStore = {
 
   async save(checks) {
     const cacheable = checks.filter((c) => c.providerStatus !== 'dns_error')
-    for (let i = 0; i < cacheable.length; i += SAVE_CHUNK) {
-      const rows = cacheable.slice(i, i + SAVE_CHUNK).map(toRow)
-      const { error } = await db().from('email_verifications').upsert(rows, { onConflict: 'email' })
+    for (const batch of chunks(cacheable)) {
+      const { error } = await db().rpc('save_verification_results', { p_rows: batch.map(toRow) })
       if (error) throw new Error(`Saving verification results failed: ${error.message}`)
     }
   },
 
   async findOpenJob(emailHash) {
-    const since = new Date(Date.now() - OPEN_JOB_MAX_AGE_HOURS * 3600_000).toISOString()
     const { data, error } = await db()
       .from('email_verification_jobs')
       .select('*')
       .eq('email_hash', emailHash)
-      .eq('status', 'running')
-      .gte('created_at', since)
+      .in('status', ['submitting', 'running', 'paused'])
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -154,6 +164,7 @@ export const supabaseVerificationStore: VerificationStore = {
     const { data, error } = await db()
       .from('email_verification_jobs')
       .insert({
+        status: job.providerTaskId ? 'running' : 'submitting',
         provider: job.provider,
         provider_task_id: job.providerTaskId,
         label: job.label,
@@ -173,13 +184,34 @@ export const supabaseVerificationStore: VerificationStore = {
     return data ? jobFromRow(data as JobRow) : null
   },
 
-  async updateJob(id, patch) {
+  async updateJob(id, patch, expected) {
     const update: Record<string, unknown> = { updated_at: new Date().toISOString() }
+    if (patch.providerTaskId) update.provider_task_id = patch.providerTaskId
+    if (patch.telemetry) update.telemetry = patch.telemetry
     if (patch.status) update.status = patch.status
     if (patch.checked !== undefined) update.checked = patch.checked
     if (patch.error !== undefined) update.error = patch.error
     if (patch.status === 'completed') update.completed_at = new Date().toISOString()
-    const { error } = await db().from('email_verification_jobs').update(update).eq('id', id)
+    let query = db().from('email_verification_jobs').update(update).eq('id', id)
+    if (expected) query = query.eq('status', expected)
+    const { error, data } = await query.select('id').maybeSingle()
+    if (!error && !data) throw new Error('Job changed while syncing. Refresh the queue.')
     if (error) throw new Error(`Updating the verification job failed: ${error.message}`)
   },
+}
+
+const jobFields = 'id,label,status,total,checked,error,provider,created_at,updated_at,telemetry'
+
+export async function listVerificationJobs(activeOnly = false) {
+  const active = await allRows(db().from('email_verification_jobs').select(jobFields)
+    .in('status', ['running', 'paused', 'submitting']).order('created_at', { ascending: false }))
+  if (active.error) throw new Error('Cannot read active verification jobs')
+  const jobs = [...active.data]
+  if (!activeOnly) {
+    const recent = await db().from('email_verification_jobs').select(jobFields)
+      .in('status', ['failed', 'completed', 'cancelled']).order('updated_at', { ascending: false }).limit(12)
+    if (recent.error) throw new Error('Cannot read verification history')
+    jobs.push(...recent.data)
+  }
+  return jobs.map(({ created_at, updated_at, ...job }) => ({ ...job, createdAt: created_at, updatedAt: updated_at }))
 }

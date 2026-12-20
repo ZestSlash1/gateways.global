@@ -183,3 +183,26 @@ test('a task the provider fails is marked failed', async () => {
   assert.equal(res?.status, 'failed')
   assert.match(res?.error || '', /file_loading_error/)
 })
+
+test('prior replies, opt-outs and existing leads are excluded before new checks', async () => {
+  const { store } = memoryStore([check('reply@example.test', 'deliverable'), check('a@example.test', 'unknown')])
+  store.history = async () => new Map([['reply@example.test','reply'],['block@example.test','suppressed'],['lead@example.test','lead']])
+  const { provider, single } = fakeProvider()
+  const result = await startListVerification(['reply@example.test','block@example.test','lead@example.test','a@example.test'], undefined,
+    { store, provider, now: NOW }, { retryUnknown: true })
+  assert.deepEqual(single, ['a@example.test'])
+  assert.equal(result.excluded.length, 3)
+  assert.equal(result.verdicts.length, 1)
+})
+
+test('a paused job stays resumable and a cancellation preserves partial results', async () => {
+  const { store, rows } = memoryStore()
+  const { provider, tasks } = fakeProvider()
+  const { jobs } = await startListVerification(many(12), undefined, { store, provider, now: NOW })
+  const task = tasks.get('t1')!
+  task.status.state = 'paused'
+  assert.equal((await pollVerificationJob(jobs[0].id, { store, provider }))?.status, 'paused')
+  task.status = { ...task.status, state: 'cancelled', checked: 1, results: [check(task.emails[0], 'risky')] }
+  assert.equal((await pollVerificationJob(jobs[0].id, { store, provider }))?.status, 'cancelled')
+  assert.equal(rows.size, 1)
+})

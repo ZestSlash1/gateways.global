@@ -1,0 +1,140 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { RefreshCw, Pause, Play, Square, RotateCcw } from 'lucide-react'
+import type { VerificationTelemetry } from '@/lib/mailbox-verdict'
+
+type Job = {
+  id: string
+  label: string | null
+  status: string
+  provider: string
+  checked: number
+  total: number
+  updatedAt: string
+  telemetry?: VerificationTelemetry
+  error?: string
+}
+
+const n = (value: number) => value.toLocaleString()
+const clock = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+export function VerificationQueue({ provider, running }: { provider: string; running: boolean }) {
+  const [jobs, setJobs] = useState<Job[]>()
+  const [revision, refresh] = useState(0)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState('')
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: number
+    async function load() {
+      try {
+        const response = await fetch('/api/verification/jobs', { cache: 'no-store', signal: controller.signal })
+        const data = await response.json()
+        if (!response.ok || !Array.isArray(data.jobs)) throw new Error(data.error || 'Queue unavailable')
+        if (!controller.signal.aborted) {
+          setJobs(data.jobs)
+          setError('')
+        }
+        // Refresh detached jobs too. The scheduled worker also runs with no browser open.
+        const active = data.jobs.filter((j: Job) => j.status === 'running' || j.status === 'paused')
+        if (!running && active.length && !document.hidden) {
+          for (const job of active) {
+            const result = await fetch('/api/verification/jobs', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: job.id, action: 'sync' }), signal: controller.signal,
+            })
+            if (!result.ok) throw new Error('Could not sync the verifier. Showing the last saved progress.')
+          }
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Queue unavailable')
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(load, 7000)
+      }
+    }
+    void load()
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [revision, running])
+
+  async function act(id: string, action: string) {
+    if (action === 'cancel' && !window.confirm('Cancel this job and keep completed checks?')) return
+    const paid = action === 'retry' && provider === 'zerobounce'
+    if (paid && !window.confirm('Submit unresolved addresses to ZeroBounce using paid credits?')) return
+    setBusy(id)
+    setNotice('')
+    try {
+      const res = await fetch('/api/verification/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, action, provider, confirmPaid: paid }) })
+      const data = await res.json()
+      if (!res.ok || data.errors?.length) throw new Error(data.error || data.errors?.[0] || 'Job action failed')
+      setNotice(action === 'retry' ? n(data.submitted) + ' queued · ' + n(data.reused) + ' current results · ' + n(data.excluded) + ' excluded by history' : 'Job ' + data.job.status)
+    } catch (err) {
+      setNotice('Action failed. ' + (err instanceof Error ? err.message : 'Refresh and try again.'))
+    } finally {
+      setBusy('')
+      refresh(v => v + 1)
+    }
+  }
+  const visible = jobs?.filter((job, index) => expanded || index === 0 || !['completed', 'cancelled'].includes(job.status))
+  return <section className="ops-panel" aria-label="Verification queue">
+    <div className="ops-panel-head">
+      <div><h2>Verification queue</h2><p>Active jobs and the 12 most recent results. Checks continue when you leave.</p></div>
+      <div className="flex gap-2">
+        {jobs && (expanded || jobs.length !== visible?.length) && <button className="ops-button" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'History (' + jobs.length + ')'}</button>}
+        <button className="ops-button" onClick={() => refresh(v => v + 1)}><RefreshCw size={14}/> Refresh</button>
+      </div>
+    </div>
+    {error && <div role="alert" className="ops-notice" data-tone="warning">{error}</div>}
+    {notice && <div role="status" className="ops-notice" data-tone={notice.startsWith('Action failed') ? 'danger' : 'info'}>{notice}</div>}
+    {!error && !jobs?.length && <p className="ops-body text-sm text-muted-foreground">{jobs ? 'No bulk checks yet. Add a list below to get started.' : 'Loading queue…'}</p>}
+    {visible?.map(job => {
+      const t = job.telemetry
+      const active = ['running', 'paused'].includes(job.status)
+      const stale = job.status === 'running' && Date.parse(job.updatedAt) < Date.now() - 600000
+      const pending = Math.max(0, job.total - job.checked)
+      const unresolved = pending + (t?.unknown || 0)
+      const disabled = Boolean(busy)
+      return <article className="ops-body space-y-3 border-b last:border-0" key={job.id}>
+        <div className="flex flex-wrap justify-between items-center gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold wrap-anywhere">{job.label || 'Mailbox check'}</h3>
+            <p className="text-xs mt-1 text-muted-foreground">{job.provider} · Updated {clock(job.updatedAt)}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="ops-status capitalize" data-tone={stale || job.error || t?.pausedUntil ? 'warning' : job.status === 'completed' ? 'success' : 'info'}>{stale ? 'Stale' : t?.pausedUntil ? 'Rate limited' : job.status}</span>
+            {active && job.provider === 'smtp-checker' && <>
+              <button disabled={disabled} className="ops-button" onClick={() => act(job.id, job.status === 'paused' ? 'resume' : 'pause')}>{job.status === 'paused' ? <><Play size={14}/> Resume</> : <><Pause size={14}/> Pause</>}</button>
+              <button disabled={disabled} className="ops-button" data-variant="danger" onClick={() => act(job.id, 'cancel')}><Square size={13}/> Cancel</button>
+            </>}
+            {!active && job.status !== 'submitting' && (unresolved > 0 || job.status === 'failed') &&
+              <button disabled={disabled} className="ops-button" onClick={() => act(job.id, 'retry')}><RotateCcw size={14}/> Retry unresolved</button>}
+          </div>
+        </div>
+        <div className="flex flex-wrap justify-between text-xs gap-2">
+          <strong>{n(job.checked)} / {n(job.total)} checked</strong>
+          <span>{active ? n(pending) + ' pending' : n(pending) + ' unchecked'}
+            {active && !!t?.perMinute && ' · ' + n(t.perMinute) + '/min'}
+            {active && !!t?.etaSeconds && ' · about ' + Math.ceil(t.etaSeconds / 60) + ' min left'}</span>
+        </div>
+        <div className="h-2 rounded-sm overflow-hidden bg-muted flex" role="progressbar" aria-label="Checked" aria-valuemin={0} aria-valuenow={job.checked} aria-valuemax={job.total}>
+          {(t ? [t.deliverable, t.risky, t.undeliverable, t.unknown] : [job.checked]).map((count, i) =>
+            <span key={i} className={['bg-primary','bg-amber-500','bg-rose-600','bg-slate-500'][i]} style={{width: 100 * count / Math.max(1, job.total) + '%'}}/>)}
+        </div>
+        {t ? <dl className="ops-metrics">
+          <div><dt>Deliverable</dt><dd>{n(t.deliverable)}</dd></div>
+          <div><dt>Risky</dt><dd>{n(t.risky)}</dd><small>{n(t.overQuota)} over quota</small></div>
+          <div><dt>Undeliverable</dt><dd>{n(t.undeliverable)}</dd></div>
+          <div><dt>Uncheckable</dt><dd>{n(t.uncheckable)}</dd></div>
+          <div><dt>Inconclusive</dt><dd>{n(Math.max(0, t.unknown - t.uncheckable))}</dd></div>
+        </dl> : <p className="text-xs text-muted-foreground">No breakdown recorded for this job.</p>}
+        {active && t?.mx && <p className="text-sm">{t.mx}{t.pausedUntil && ' · waiting until ' + clock(t.pausedUntil)}</p>}
+        {t?.limits?.filter(l => l.host !== t.mx).map(l => <p className="text-sm" key={l.host}>{l.host} · waiting until {clock(l.until)}</p>)}
+        {job.error && <div className="ops-notice" data-tone="warning">{job.error}</div>}
+      </article>
+    })}
+  </section>
+}

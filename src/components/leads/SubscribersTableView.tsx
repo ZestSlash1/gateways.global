@@ -56,7 +56,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 
-export function SubscribersTableView() {
+export function SubscribersTableView({ history }: { history?: { checks: Map<string, import('@/lib/mailbox-verdict').MailboxCheck>; excluded: Map<string, string> } }) {
   const {
     leads,
     selectedLeadIds,
@@ -202,18 +202,15 @@ export function SubscribersTableView() {
     }
   }
 
-  // What the pre-import check established (saved since 2026-09-24). No
-  // score is computed for leads: the old "Health Score" column showed a
-  // number written at import (85 for the current list) that nothing updates.
   const renderVerification = (lead: Lead) => {
-    const v = typeof lead.customFields?.verification === 'string' ? lead.customFields.verification : null
-    if (!v) return <span className="text-[11px] text-slate-400">Not verified</span>
-    const good = v === 'deliverable'
-    return (
-      <span className={`text-[11px] font-semibold ${good ? 'text-success-strong' : 'text-slate-600'}`}>
-        {good ? 'Mailbox exists' : v}
-      </span>
-    )
+    const key = lead.email.toLowerCase()
+    const hit = history?.checks.get(key)
+    const source = history?.excluded.get(key)
+    const label = source === 'reply' ? 'Prior reply' : source === 'suppressed' ? 'Suppressed' : hit?.verdict || 'Unverified'
+    return <span className="ops-status capitalize" title={hit ? hit.provider + ' · ' + new Date(hit.checkedAt).toLocaleDateString() : undefined}
+      data-tone={label === 'deliverable' ? 'success' : source || label === 'undeliverable' ? 'warning' : undefined}>
+      {history ? label : '—'}
+    </span>
   }
 
   return (

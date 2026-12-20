@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 import { refreshLinkDomains } from '@/lib/server/unsubscribe-link'
 
@@ -137,21 +138,9 @@ export function classifyFolder(folderPath: string): 'inbox' | 'spam' | 'other' {
  */
 export async function fetchActiveSeedAccounts(): Promise<SeedAccount[]> {
   if (!supabase) return []
-  try {
-    const { data, error } = await supabase
-      .from('seed_accounts')
-      .select('*')
-      .eq('active', true)
-
-    if (error) {
-      console.warn('[seed-pool] Could not fetch seed_accounts from Supabase:', error)
-      return []
-    }
-    return (data as SeedAccount[]) || []
-  } catch (err) {
-    console.warn('[seed-pool] Could not fetch seed_accounts from Supabase:', err)
-    return []
-  }
+  const { data, error } = await allRows(supabase.from('seed_accounts').select('*').eq('active', true))
+  if (error) throw new Error('Failed to read seed accounts: ' + error.message)
+  return data as SeedAccount[]
 }
 
 export interface PlacementProbeCampaign {
@@ -190,7 +179,7 @@ export async function sendPlacementProbes(
   await refreshLinkDomains()
 
   const selected = (campaign.throttling?.selectedMailboxes || []).map((m) => m.toLowerCase().trim())
-  const { data: paused, error: pausedError } = await supabase.from('mailboxes').select('email').eq('status', 'paused')
+  const { data: paused, error: pausedError } = await allRows(supabase.from('mailboxes').select('email').eq('status', 'paused'))
   if (pausedError) throw pausedError
   const pausedSet = new Set((paused || []).map((r: { email: string }) => r.email.toLowerCase()))
   const senders = pickProbeMailboxes(selected.filter((m) => !pausedSet.has(m)), seeds.length)
@@ -256,7 +245,7 @@ export async function sendDomainProbes(
   copy: PlacementProbeCampaign
 ): Promise<{ domain: string; sent: number; failed: number; skipped: number; mailboxes: number }> {
   if (!supabase) return { domain, sent: 0, failed: 0, skipped: 0, mailboxes: 0 }
-  const { data, error } = await supabase.from('mailboxes').select('email, status').ilike('email', `%@${domain}`)
+  const { data, error } = await allRows(supabase.from('mailboxes').select('email, status').ilike('email', `%@${domain}`))
   if (error) throw error
   const mailboxes = (data || []).filter((m: { status: string }) => m.status !== 'paused').map((m: { email: string }) => m.email.toLowerCase())
   if (mailboxes.length === 0) return { domain, sent: 0, failed: 0, skipped: 0, mailboxes: 0 }
@@ -348,11 +337,11 @@ export async function checkPendingProbes(
   const out = { checked: 0, resolved: 0, loginFailures: [] as string[] }
   if (!supabase) return out
 
-  const { data: pending, error } = await supabase
+  const { data: pending, error } = await allRows(supabase
     .from('inbox_placement_results')
     .select('id, seed_account_id, message_id, sent_at')
     .eq('landed_in', 'pending')
-    .lt('sent_at', new Date(now.getTime() - PROBE_MIN_AGE_MS).toISOString())
+    .lt('sent_at', new Date(now.getTime() - PROBE_MIN_AGE_MS).toISOString()))
   if (error) throw error
   if (!pending || pending.length === 0) return out
 
@@ -413,19 +402,13 @@ export async function getCampaignPlacementMetrics(campaignId: string): Promise<P
   let results: SeedPlacementResult[] = []
 
   if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('inbox_placement_results')
-        .select('*')
-        .eq('campaign_id', campaignId)
-        .order('checked_at', { ascending: false, nullsFirst: false })
-
-      if (!error && data) {
-        results = data as SeedPlacementResult[]
-      }
-    } catch (err) {
-      console.warn('[inbox-scanner] Error reading inbox_placement_results:', err)
-    }
+    const { data, error } = await allRows(supabase
+      .from('inbox_placement_results')
+      .select('*')
+      .eq('campaign_id', campaignId)
+      .order('checked_at', { ascending: false, nullsFirst: false }))
+    if (error) throw error
+    results = data as SeedPlacementResult[]
   }
 
   return calculatePlacementMetrics(results, hasConfiguredSeeds)

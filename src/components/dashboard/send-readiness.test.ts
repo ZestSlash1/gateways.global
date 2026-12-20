@@ -1,3 +1,4 @@
+import { promises as dns } from 'node:dns'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkBlacklists, clearBlacklistCache, MAJOR_RBL_PROVIDERS, DOMAIN_RBL_PROVIDERS } from '../../lib/blacklist-check'
@@ -12,14 +13,25 @@ const PASSING_NEW_LAYERS = {
   simulatedPostmasterReputation: 'HIGH' as const,
 }
 
-test('blacklist-check: checks IP lists per sending IP plus domain lists for a domain', async () => {
+test('blacklist-check: checks IP lists per sending IP plus domain lists for a domain', async (t) => {
   clearBlacklistCache()
   const prev = process.env.SENDING_IPS
+  const server = process.env.DNSBL_RESOLVER
+  delete process.env.DNSBL_RESOLVER
+  const hosts: string[] = []
+  t.mock.method(dns, 'resolve4', async (host: string) => {
+    hosts.push(host)
+    throw Object.assign(new Error('No record'), { code: 'ENOTFOUND' })
+  })
   process.env.SENDING_IPS = '198.51.100.1'
   try {
     const res = await checkBlacklists('gateways.global')
     assert.equal(typeof res.listed, 'boolean')
-    assert.equal(typeof res.incomplete, 'boolean')
+    assert.equal(res.incomplete, false)
+    assert.deepEqual(hosts.sort(), [
+      ...MAJOR_RBL_PROVIDERS.map(p => '1.100.51.198.' + p.zone),
+      ...DOMAIN_RBL_PROVIDERS.map(p => 'gateways.global.' + p.zone),
+    ].sort())
     assert.equal(res.listed, false)
     for (const provider of [...MAJOR_RBL_PROVIDERS, ...DOMAIN_RBL_PROVIDERS]) {
       assert.ok(res.listings.some((l) => l.list === provider.name), `missing ${provider.name}`)
@@ -29,15 +41,19 @@ test('blacklist-check: checks IP lists per sending IP plus domain lists for a do
     assert.ok(res.listings.filter((l) => l.list === 'Spamhaus ZEN').every((l) => l.target !== 'gateways.global'))
     assert.ok(!res.listings.some((l) => l.list === 'MXToolbox RBL'))
   } finally {
+    if (server !== undefined) process.env.DNSBL_RESOLVER = server
     if (prev === undefined) delete process.env.SENDING_IPS
     else process.env.SENDING_IPS = prev
   }
 })
 
-test('blacklist-check: a failed lookup is reported as error, never clean', async () => {
+test('blacklist-check: a failed lookup is reported as error, never clean', async (t) => {
   clearBlacklistCache()
   const prev = process.env.DNSBL_RESOLVER
-  process.env.DNSBL_RESOLVER = '192.0.2.1' // TEST-NET-1: nothing answers
+  delete process.env.DNSBL_RESOLVER
+  t.mock.method(dns, 'resolve4', async () => {
+    throw Object.assign(new Error('Timed out'), { code: 'ETIMEOUT' })
+  })
   try {
     const res = await checkBlacklists('198.51.100.7', { bypassCache: true })
     assert.equal(res.listed, false)
@@ -276,4 +292,3 @@ test('send-readiness: Google Postmaster Bad reputation blocks sending with red s
   assert.equal(result.status, 'red')
   assert.match(postmasterItem.headline, /Bad reputation/i)
 })
-

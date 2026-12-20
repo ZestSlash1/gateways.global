@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -30,7 +31,7 @@ const LINK_DOMAIN_TTL_MS = 5 * 60_000
 export async function refreshLinkDomains(force = false): Promise<void> {
   if (!supabase || (!force && Date.now() - registryRefreshedAt < LINK_DOMAIN_TTL_MS)) return
   try {
-    const { data, error } = await supabase.from('sending_domains').select('domain').eq('link_host_ready', true).neq('state', 'burned')
+    const { data, error } = await allRows(supabase.from('sending_domains').select('domain').eq('link_host_ready', true).neq('state', 'burned'), 'domain')
     if (error) throw new Error(error.message)
     registryLinkDomains = (data || []).map((r: { domain: string }) => r.domain.toLowerCase())
     registryRefreshedAt = Date.now()

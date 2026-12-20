@@ -12,11 +12,14 @@ try {
   // Ignore
 }
 
+import dns from 'node:dns'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { NextRequest } from 'next/server'
 
 test('POST /api/leads/preflight: returns domain results and reacher mailbox verifications when configured', async (t) => {
+  // example.com publishes Null MX. This test needs a positive DNS fixture.
+  t.mock.method(dns.promises, 'resolveMx', async () => [{ exchange: 'mx.example.test', priority: 10 }])
   const originalEnv = process.env.REACHER_API_URL
   const originalFetch = globalThis.fetch
   t.after(() => {
@@ -104,4 +107,3 @@ test('POST /api/leads/preflight: accepts 20001 emails (exceeding old 20000 limit
     assert.fail(`Request rejected due to email limit: ${json.error}`)
   }
 })
-

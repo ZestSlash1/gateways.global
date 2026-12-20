@@ -20,8 +20,9 @@ interface PreflightAuditCounts {
  * in src/app/api/mailboxes/create/route.ts.
  */
 export async function POST(request: NextRequest) {
-  const auth = await requireRole(request, 'viewer').catch(() => null)
-  const actor = auth && !auth.errorResponse && auth.user?.email ? auth.user.email : 'dashboard_user'
+  const auth = await requireRole(request, 'viewer')
+  if (auth.errorResponse) return auth.errorResponse
+  const actor = auth.user.email
 
   const rawBody = await request.json().catch(() => ({}))
   const filename = typeof rawBody?.filename === 'string' ? rawBody.filename : 'unknown-file'
@@ -36,7 +37,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    await supabase.from('audit_log').insert({
+    const { error } = await supabase.from('audit_log').insert({
       action: 'leads_preflight_audit',
       actor,
       detail: {
@@ -50,6 +51,7 @@ export async function POST(request: NextRequest) {
         already_suppressed: counts.alreadySuppressed ?? 0,
       },
     })
+    if (error) throw error
   } catch (err) {
     console.warn('[leads-preflight-audit-log] Non-fatal: Failed to write audit_log:', err)
     return NextResponse.json({ ok: true, warning: 'audit_log write failed' })

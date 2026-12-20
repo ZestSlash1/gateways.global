@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { supabase, insertAuditLog } from '@/lib/supabase'
@@ -128,8 +129,9 @@ const REPUTATION_DOMAIN = process.env.REPUTATION_DOMAIN?.trim() || 'gateways.glo
  */
 export async function listSendingIps(): Promise<SendingIpRecord[]> {
   if (supabase) {
-    const { data, error } = await supabase.from('sending_ips').select('*')
-    if (!error && data && data.length > 0) return data as SendingIpRecord[]
+    const { data, error } = await allRows(supabase.from('sending_ips').select('*'))
+    if (error) throw error
+    if (data.length > 0) return data as SendingIpRecord[]
   }
 
   const discovered = await resolveSendingIps(REPUTATION_DOMAIN)
@@ -289,8 +291,8 @@ export async function getAdminReputationOverview(): Promise<{
   const ipResults = await Promise.all(ips.map((i) => getLatestIpReputation(i.id)))
 
   const [{ data: mbs, error: mbError }, { data: warmupRows, error: warmupError }] = await Promise.all([
-    supabase.from('mailboxes').select('id, email, status, sending_ip_id'),
-    supabase.from('mailbox_warmup').select('mailbox, sent_today, bounces_today, sent_yesterday, bounces_yesterday, last_sent_date'),
+    allRows(supabase.from('mailboxes').select('id, email, status, sending_ip_id')),
+    allRows(supabase.from('mailbox_warmup').select('mailbox, sent_today, bounces_today, sent_yesterday, bounces_yesterday, last_sent_date'), 'mailbox'),
   ])
   if (mbError) throw new Error(`mailboxes read failed: ${mbError.message}`)
   if (warmupError) throw new Error(`mailbox_warmup read failed: ${warmupError.message}`)
@@ -374,7 +376,8 @@ export async function runReputationScan(domains?: string[]): Promise<ReputationS
   // which is resting, and never the getgatewaysglobal.* sending domains).
   let scanDomains = domains
   if (!scanDomains) {
-    const { data } = supabase ? await supabase.from('mailboxes').select('email') : { data: null }
+    const { data, error } = supabase ? await allRows(supabase.from('mailboxes').select('email')) : { data: null, error: null }
+    if (error) throw error
     const fromMailboxes = (data || []).map((m) => String(m.email).split('@')[1]).filter(Boolean)
     scanDomains = Array.from(new Set([...fromMailboxes, REPUTATION_DOMAIN])).sort()
   }

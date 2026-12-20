@@ -125,14 +125,21 @@ test('a cache outage stops the drain', async () => {
   assert.deepEqual(calls, [])
 })
 
-test('uncheckable (Yahoo-hosted) addresses are skipped unless sending them is switched on', async () => {
+test('uncheckable (Yahoo-hosted) addresses are skipped even with the former environment override', async () => {
   const yahoo = { ...check('jo@att.net', 'unknown'), providerStatus: 'yahoo_hosted' }
   const deferred = { ...check('busy@gmail.com', 'unknown'), providerStatus: 'smtp_421' }
   const { store } = memoryStore([yahoo, deferred])
-  const strict = await sendTimeVerdict('jo@att.net', { store, provider: null, now: NOW, sendUncheckable: false })
+  const strict = await sendTimeVerdict('jo@att.net', { store, provider: null, now: NOW })
   assert.equal(strict?.suppress, false)
-  assert.equal(await sendTimeVerdict('jo@att.net', { store, provider: null, now: NOW, sendUncheckable: true }), null)
+  const old = process.env.MAILBOX_SEND_UNCHECKABLE
+  try {
+    process.env.MAILBOX_SEND_UNCHECKABLE = '1'
+    assert.ok(await sendTimeVerdict('jo@att.net', { store, provider: null, now: NOW }))
+  } finally {
+    if (old === undefined) delete process.env.MAILBOX_SEND_UNCHECKABLE
+    else process.env.MAILBOX_SEND_UNCHECKABLE = old
+  }
   // A check that was tried and deferred is still skipped: it can be checked later.
-  const busy = await sendTimeVerdict('busy@gmail.com', { store, provider: null, now: NOW, sendUncheckable: true })
+  const busy = await sendTimeVerdict('busy@gmail.com', { store, provider: null, now: NOW })
   assert.equal(busy?.suppress, false)
 })

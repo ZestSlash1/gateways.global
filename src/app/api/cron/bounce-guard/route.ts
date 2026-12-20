@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { stripMockOptions } from '@/lib/mock-guard'
 import type {
@@ -9,7 +10,7 @@ import { supabase, updateCampaignStatus } from '@/lib/supabase'
 import { requireRole } from '@/lib/server/auth'
 import { notifyMobileOperatorsBounceGuard } from '@/app/api/mobile/notifications'
 import { getDomainPostmasterData } from '@/lib/server/postmaster-service'
-import { recordAutomationRun } from '@/lib/server/automation-runs'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -113,6 +114,10 @@ async function runBounceGuard(
     return auth.response
   }
 
+  return withAutomationLock('bounce-guard', () => evaluate(options))
+}
+
+async function evaluate(options: BounceGuardRequestBody) {
   const thresholds: BounceGuardThresholds = {
     maxBounceRatePercent:
       typeof options.maxBounceRatePercent === 'number'
@@ -248,7 +253,7 @@ async function runBounceGuard(
       campaignsQuery = campaignsQuery.eq('domain', options.domain)
     }
 
-    const { data: activeCampaigns, error: readError } = await campaignsQuery
+    const { data: activeCampaigns, error: readError } = await allRows(campaignsQuery)
     if (readError) throw new Error(`campaigns read failed: ${readError.message}`)
 
     // Query domain-level Google Postmaster Tools telemetry cached per domain

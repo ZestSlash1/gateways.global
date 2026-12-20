@@ -1,3 +1,4 @@
+import { rowsIn } from '@/lib/postgrest'
 import 'server-only'
 
 import { ImapFlow } from 'imapflow'
@@ -99,11 +100,11 @@ async function scanMailbox(
     }
     if (candidates.length === 0) return hits
 
-    const { data: known, error } = await supabase
+    const { data: known, error } = await rowsIn(candidates.map(c => c.messageId), batch => supabase!
       .from('email_replies')
       .select('message_id')
       .eq('mailbox', mailbox)
-      .in('message_id', candidates.map((c) => c.messageId))
+      .in('message_id', batch))
     if (error) throw error
     const knownIds = new Set((known || []).map((r: { message_id: string }) => r.message_id))
 

@@ -36,89 +36,35 @@ export interface PostmasterReadinessEvaluation {
   details: Record<string, any>
 }
 
-// In-memory fallback for local dev, offline tests, or unseeded DB
-const inMemoryPostmasterStore = new Map<string, PostmasterDomainRecord>([
-  [
-    'gateways.global',
-    {
-      domain: 'gateways.global',
-      reputation: 'UNKNOWN',
-      userReportedSpamRate: null,
-      spamRate: null,
-      spfSuccessRate: 1.0,
-      dkimSuccessRate: 1.0,
-      dmarcSuccessRate: 1.0,
-      verificationTxt: 'google-site-verification=gateways-global-postmaster-verify',
-      updatedAt: '2026-09-24T00:00:00.000Z',
-    },
-  ],
-  [
-    'getgatewaysglobal.com',
-    {
-      domain: 'getgatewaysglobal.com',
-      reputation: 'UNKNOWN', // New domain provisioned 2026-09-23
-      userReportedSpamRate: null,
-      spamRate: null,
-      spfSuccessRate: 1.0,
-      dkimSuccessRate: 1.0,
-      dmarcSuccessRate: 1.0,
-      verificationTxt: 'google-site-verification=getgatewaysglobal-com-postmaster-verify',
-      updatedAt: '2026-09-24T00:00:00.000Z',
-    },
-  ],
-  [
-    'getgatewaysglobal.net',
-    {
-      domain: 'getgatewaysglobal.net',
-      reputation: 'UNKNOWN', // New domain provisioned 2026-09-23
-      userReportedSpamRate: null,
-      spamRate: null,
-      spfSuccessRate: 1.0,
-      dkimSuccessRate: 1.0,
-      dmarcSuccessRate: 1.0,
-      verificationTxt: 'google-site-verification=getgatewaysglobal-net-postmaster-verify',
-      updatedAt: '2026-09-24T00:00:00.000Z',
-    },
-  ],
-])
+// Only offline fixtures use memory. Missing telemetry carries no alignment claims.
+const inMemoryPostmasterStore = new Map<string, PostmasterDomainRecord>()
 
 export async function getDomainPostmasterData(domain: string): Promise<PostmasterDomainRecord | null> {
   const norm = (domain || '').toLowerCase().trim()
   if (!norm) return null
 
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('domain_postmaster_metrics')
-        .select('*')
-        .eq('domain', norm)
-        .order('recorded_at', { ascending: false })
-        .limit(1)
-        .maybeSingle()
-
-      if (error) {
-        // e.g. PGRST205 relation "domain_postmaster_metrics" does not exist
-        console.warn(`[postmaster-service] DB read fallback for ${norm}:`, error.message || error)
-      } else if (data) {
-        return {
-          domain: data.domain,
-          reputation: (data.reputation as PostmasterReputation) || 'UNKNOWN',
-          userReportedSpamRate: data.spam_rate ?? null,
-          spamRate: data.spam_rate ?? null,
-          spfSuccessRate: data.spf_rate ?? null,
-          dkimSuccessRate: data.dkim_rate ?? null,
-          dmarcSuccessRate: data.dmarc_rate ?? null,
-          verificationTxt: data.verification_txt ?? null,
-          updatedAt: data.recorded_at || data.created_at || new Date().toISOString(),
-        }
-      }
-    } catch (err) {
-      // Fall through to memory store on DB network/table issue
-      console.warn(`[postmaster-service] DB exception fallback for ${norm}:`, err)
-    }
+  if (!supabase) return inMemoryPostmasterStore.get(norm) ?? null
+  const { data, error } = await supabase
+    .from('domain_postmaster_metrics')
+    .select('*')
+    .eq('domain', norm)
+    .order('recorded_at', { ascending: false, nullsFirst: false })
+    .order('id')
+    .limit(1)
+    .maybeSingle()
+  if (error) throw new Error('Could not load Postmaster metrics: ' + error.message)
+  if (!data) return null
+  return {
+    domain: data.domain,
+    reputation: (data.reputation as PostmasterReputation) || 'UNKNOWN',
+    userReportedSpamRate: data.spam_rate ?? null,
+    spamRate: data.spam_rate ?? null,
+    spfSuccessRate: data.spf_rate ?? null,
+    dkimSuccessRate: data.dkim_rate ?? null,
+    dmarcSuccessRate: data.dmarc_rate ?? null,
+    verificationTxt: data.verification_txt ?? null,
+    updatedAt: data.recorded_at || data.created_at,
   }
-
-  return inMemoryPostmasterStore.get(norm) || null
 }
 
 export async function recordPostmasterMetrics(
@@ -138,25 +84,21 @@ export async function recordPostmasterMetrics(
     updatedAt: new Date().toISOString(),
   }
 
-  inMemoryPostmasterStore.set(norm, record)
-
   if (supabase) {
-    try {
-      await supabase.from('domain_postmaster_metrics').insert({
-        domain: norm,
-        reputation: record.reputation,
-        spam_rate: record.userReportedSpamRate,
-        spf_rate: record.spfSuccessRate,
-        dkim_rate: record.dkimSuccessRate,
-        dmarc_rate: record.dmarcSuccessRate,
-        verification_txt: record.verificationTxt,
-        recorded_at: record.updatedAt,
-      })
-    } catch {
-      // Non-fatal if table not migrated yet
-    }
+    const { error } = await supabase.from('domain_postmaster_metrics').insert({
+      domain: norm,
+      reputation: record.reputation,
+      spam_rate: record.userReportedSpamRate,
+      spf_rate: record.spfSuccessRate,
+      dkim_rate: record.dkimSuccessRate,
+      dmarc_rate: record.dmarcSuccessRate,
+      verification_txt: record.verificationTxt,
+      recorded_at: record.updatedAt,
+    })
+    if (error) throw new Error('Could not save Postmaster metrics: ' + error.message)
+  } else {
+    inMemoryPostmasterStore.set(norm, record)
   }
-
   return record
 }
 
@@ -173,7 +115,7 @@ export async function evaluatePostmasterReadiness(
   const norm = (domain || '').toLowerCase().trim()
   const record = await getDomainPostmasterData(norm)
   const reputation = simulatedReputation ?? record?.reputation ?? 'UNKNOWN'
-  
+
   // If simulation is provided without explicit spam rate, clean reputations have 0 spam rate
   let spamRate = record?.userReportedSpamRate ?? null
   if (simulatedSpamRate !== undefined) {
@@ -195,7 +137,7 @@ export async function evaluatePostmasterReadiness(
   if (reputation === 'BAD') {
     return {
       status: 'red',
-      headline: 'Google Postmaster: Bad reputation (0% inboxing)',
+      headline: 'Google Postmaster: Bad reputation',
       reason: `Gmail classifies ${norm} with Bad reputation. High volume of cold rejections or spam flags. Sends to Gmail will fail or route to spam.`,
       reputation,
       spamRate,
@@ -265,4 +207,16 @@ export async function evaluatePostmasterReadiness(
     spamRate: null,
     details,
   }
+}
+
+// Match the existing 14-day DMARC window and 5% failure action level.
+// This gate needs evidence. A missing measurement cannot count as a pass.
+export function postmasterLaunchIssue(pm: PostmasterReadinessEvaluation, now = Date.now()): string | null {
+  if (pm.status === 'red' || pm.reputation === 'LOW') return pm.reason || pm.headline
+  const at = Date.parse(pm.details.lastUpdated)
+  if (!Number.isFinite(at) || at < now - 14 * 86400000 || pm.reputation === 'UNKNOWN' ||
+    pm.spamRate == null || pm.details.dmarcSuccessRate == null) {
+    return 'Record current reputation, spam rate and DMARC alignment in Settings → Postmaster. Measurements expire after 14 days.'
+  }
+  return pm.details.dmarcSuccessRate <= 0.95 ? 'DMARC alignment must exceed 95%.' : null
 }

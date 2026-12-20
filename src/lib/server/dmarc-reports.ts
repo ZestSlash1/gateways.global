@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { gunzipSync, inflateRawSync } from 'node:zlib'
@@ -102,15 +103,14 @@ export async function storeDmarcReportXml(xml: string): Promise<boolean> {
       org_name: report.orgName,
       report_id: report.reportId,
       domain,
-      begin_at: report.dateRange.begin,
-      end_at: report.dateRange.end,
-      policy: report.policyPublished.policy,
-      total_messages: report.totalMessages,
+      date_begin: report.dateRange.begin,
+      date_end: report.dateRange.end,
+      total_count: report.totalMessages,
       pass_count: report.passCount,
       fail_count: report.failCount,
-      records: report.records,
+      raw_summary: { policy: report.policyPublished.policy, records: report.records },
     },
-    { onConflict: 'org_name,report_id', ignoreDuplicates: true }
+    { onConflict: 'domain,org_name,report_id', ignoreDuplicates: true }
   )
   if (error) throw new Error(`Could not store DMARC report ${report.reportId}: ${error.message}`)
   return true
@@ -230,11 +230,17 @@ export function summarizeDmarcReports(
 export async function loadDmarcSummary(domain: string, ownIps: string[]): Promise<DmarcDomainSummary> {
   if (!supabase) return summarizeDmarcReports([], ownIps)
   const since = new Date(Date.now() - DMARC_WINDOW_DAYS * 24 * 3600 * 1000).toISOString()
-  const { data, error } = await supabase
+  const { data, error } = await allRows(supabase
     .from('dmarc_reports')
-    .select('org_name, end_at, records')
+    .select('org_name, date_end, raw_summary')
     .eq('domain', domain)
-    .gte('end_at', since)
+    .gte('date_end', since))
   if (error) throw new Error(`Could not load DMARC reports: ${error.message}`)
-  return summarizeDmarcReports((data || []) as StoredDmarcReport[], ownIps)
+  const reports = data.map(row => ({
+    org_name: row.org_name ?? 'Unknown reporter',
+    end_at: row.date_end,
+    records: row.raw_summary?.records ?? row.raw_summary,
+  }))
+  // Legacy aggregate-only summaries cannot prove per-source alignment.
+  return summarizeDmarcReports(reports.filter(row => Array.isArray(row.records) && row.records.length), ownIps)
 }

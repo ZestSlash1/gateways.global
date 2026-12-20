@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { getSupabaseAdminClient } from '@/lib/server/auth'
 
 export interface FleetAgentRow {
@@ -223,20 +224,20 @@ export async function listFleetAgents(): Promise<FleetAgentWithMailbox[]> {
   if (!supabase) return []
 
   try {
-    const { data: fleetRows, error: fleetErr } = await supabase
+    const { data: fleetRows, error: fleetErr } = await allRows(supabase
       .from('fleet_agents')
       .select('*')
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: true }))
 
     if (fleetErr) {
-      console.warn('[fleet-service] Error fetching fleet_agents:', fleetErr)
-      return []
+      throw new Error('Could not load agents: ' + fleetErr.message)
     }
 
-    const { data: mailboxRows } = await supabase
+    const { data: mailboxRows, error: mailboxError } = await allRows(supabase
       .from('mailboxes')
-      .select('id, email, domain, sent_today, daily_limit, warmup_stage')
+      .select('id, email, domain, sent_today, daily_limit, warmup_stage'))
 
+    if (mailboxError) throw mailboxError
     const mailboxMap = new Map((mailboxRows || []).map((m: any) => [m.id, m]))
 
     return (fleetRows || []).map((row: any) => {
@@ -258,7 +259,7 @@ export async function listFleetAgents(): Promise<FleetAgentWithMailbox[]> {
     })
   } catch (err) {
     console.error('[fleet-service] Unexpected error in listFleetAgents:', err)
-    return []
+    throw err
   }
 }
 
@@ -277,19 +278,18 @@ export async function syncFleetWithMailboxes(options: { defaultTitle?: string } 
   const defaultTitle = options.defaultTitle || 'Business Development Representative'
 
   // Fetch existing mailboxes
-  const { data: mailboxes, error: mbErr } = await supabase
+  const { data: mailboxes, error: mbErr } = await allRows(supabase
     .from('mailboxes')
-    .select('id, email, domain')
+    .select('id, email, domain'))
 
-  if (mbErr || !mailboxes) {
-    return { created: 0, existing: 0, total: 0 }
-  }
+  if (mbErr) throw mbErr
 
   // Fetch existing fleet mappings
-  const { data: fleetRows } = await supabase
+  const { data: fleetRows, error: mappingError } = await allRows(supabase
     .from('fleet_agents')
-    .select('mailbox_id')
+    .select('mailbox_id'))
 
+  if (mappingError) throw mappingError
   const mappedMailboxIds = new Set((fleetRows || []).map((f: any) => f.mailbox_id))
   const unmapped = mailboxes.filter((m: any) => !mappedMailboxIds.has(m.id))
 
@@ -496,7 +496,7 @@ export async function throttleFleetAgentReputation(
     if (kind === 'complaint' && autoRest) {
       await supabase
         .from('mailboxes')
-        .update({ status: 'resting', updated_at: new Date().toISOString() })
+        .update({ status: 'paused', updated_at: new Date().toISOString() })
         .eq('id', mailbox.id)
 
       await supabase
@@ -528,7 +528,7 @@ export async function throttleFleetAgentReputation(
       .from('mailboxes')
       .update({
         daily_limit: newLimit,
-        status: shouldRest ? 'resting' : mailbox.status,
+        status: shouldRest ? 'paused' : mailbox.status,
         updated_at: new Date().toISOString(),
       })
       .eq('id', mailbox.id)

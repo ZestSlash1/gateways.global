@@ -1,3 +1,4 @@
+import { allRows, inChunks, PAGE_SIZE } from '@/lib/postgrest'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getSupabaseAdminClient } from '@/lib/server/auth'
@@ -6,7 +7,7 @@ import { findAllocatedEmails, normalizeEmail } from './lead-allocation'
 
 // `leads.domain` is the workspace, not the address's domain (see leads-store.ts).
 const LEADS_DOMAIN = 'gateways.global'
-const LEADS_PAGE = 1000
+const LEADS_PAGE = PAGE_SIZE
 
 export type MissionStatus = 'draft' | 'running' | 'auditing' | 'completed' | 'paused'
 
@@ -32,7 +33,7 @@ export interface FleetMissionRow {
 export interface FleetMissionLeadRow {
   id: string
   mission_id: string
-  lead_id: string
+  lead_email: string
   esp_provider: EspProvider
   queue_order: number
   status: 'pending' | 'sent' | 'bounced' | 'failed'
@@ -271,11 +272,11 @@ async function findLeadIdsByEmail(
   emails: string[]
 ): Promise<Map<string, string>> {
   const ids = new Map<string, string>()
-  for (let i = 0; i < emails.length; i += 100) {
-    const { data, error } = await supabase
+  for (const batch of inChunks(emails)) {
+    const { data, error } = await allRows(supabase
       .from('leads')
       .select('id, email, domain')
-      .in('email', emails.slice(i, i + 100))
+      .in('email', batch))
     if (error) throw new Error(`Failed to look up existing leads: ${error.message}`)
     for (const row of (data ?? []) as { id: string; email: string; domain: string }[]) {
       const email = normalizeEmail(row.email)
@@ -288,11 +289,11 @@ async function findLeadIdsByEmail(
 async function insertMissionLeads(
   supabase: SupabaseClient,
   missionId: string,
-  balanced: { lead: { id: string }; espProvider: EspProvider; queueOrder: number }[]
+  balanced: { lead: { email: string }; espProvider: EspProvider; queueOrder: number }[]
 ): Promise<void> {
   const rows = balanced.map((b) => ({
     mission_id: missionId,
-    lead_id: b.lead.id,
+    lead_email: normalizeEmail(b.lead.email),
     esp_provider: b.espProvider,
     queue_order: b.queueOrder,
     status: 'pending',

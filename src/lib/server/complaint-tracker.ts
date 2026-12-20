@@ -148,7 +148,7 @@ export async function processComplaintHit(hit: ComplaintHit, sendingDomain?: str
   // 4. Correlate with blast_queue and update campaign
   if (supabase) {
     try {
-      const { data: queueRow } = await supabase
+      const { data: queueRow, error: readError } = await supabase
         .from('blast_queue')
         .select('id, campaign_id')
         .eq('recipient_email', recipient)
@@ -157,26 +157,21 @@ export async function processComplaintHit(hit: ComplaintHit, sendingDomain?: str
         .limit(1)
         .maybeSingle()
 
-      if (queueRow) {
+      if (readError) throw readError
+      if (queueRow?.campaign_id) {
+        const { error: markError } = await supabase.from('blast_queue')
+          .update({ complained_at: new Date().toISOString() })
+          .eq('id', queueRow.id).is('complained_at', null)
+        if (markError) throw markError
+        const { count, error } = await supabase.from('blast_queue')
+          .select('id', { count: 'exact', head: true })
+          .eq('campaign_id', queueRow.campaign_id).not('complained_at', 'is', null)
+        if (error) throw error
+        if (count === null) throw new Error('Missing complaint count')
+        const { error: updateError } = await supabase.from('campaigns')
+          .update({ complaint_count: count }).eq('id', queueRow.campaign_id)
+        if (updateError) throw updateError
         campaignCorrelated = true
-        await supabase
-          .from('blast_queue')
-          .update({ status: 'complained' })
-          .eq('id', queueRow.id)
-
-        const { data: campaign } = await supabase
-          .from('campaigns')
-          .select('id, complaint_count')
-          .eq('id', queueRow.campaign_id)
-          .maybeSingle()
-
-        if (campaign) {
-          const currentCount = (campaign as any).complaint_count || 0
-          await supabase
-            .from('campaigns')
-            .update({ complaint_count: currentCount + 1 })
-            .eq('id', queueRow.campaign_id)
-        }
       }
     } catch (err) {
       console.error('[complaint-tracker] Campaign correlation error:', err)

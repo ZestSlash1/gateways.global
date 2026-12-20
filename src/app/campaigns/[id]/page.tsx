@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { ChevronLeft, Download, RotateCw, Search } from 'lucide-react'
+import { useCampaignRefresh } from '@/lib/hooks/useOperationalData'
 import { useCampaignStore } from '@/lib/campaign-store'
 import { fetchCampaignReplies, type EmailReply } from '@/lib/supabase'
 import { SpamScorePanel } from '@/components/campaigns/SpamScorePanel'
@@ -35,10 +36,10 @@ const pct = (n: number, d: number) => (d > 0 ? `${((n / d) * 100).toFixed(1)}%` 
 
 function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
-    <div className="dispatch-card p-4">
-      <div className="text-[10px] uppercase tracking-wider font-bold text-slate-400">{label}</div>
-      <div className="text-2xl font-bold tracking-tight text-slate-900 mt-1">{value}</div>
-      {note && <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">{note}</div>}
+    <div>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+      {note && <small>{note}</small>}
     </div>
   )
 }
@@ -46,16 +47,10 @@ function Stat({ label, value, note }: { label: string; value: string; note?: str
 export default function CampaignDetailPage() {
   const params = useParams()
   const campaignId = params.id as string
-  const { campaigns, mailboxes, loadRealData, loaded } = useCampaignStore()
+  const { campaigns, mailboxes, loaded } = useCampaignStore()
   const [activeTab, setActiveTab] = useState<'overview' | 'content' | 'recipients' | 'replies' | 'mailboxes'>('overview')
 
-  useEffect(() => {
-    loadRealData()
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') loadRealData()
-    }, 15000)
-    return () => clearInterval(interval)
-  }, [loadRealData])
+  const { error, refresh } = useCampaignRefresh()
 
   const campaign = campaigns.find((c) => c.id === campaignId)
 
@@ -126,7 +121,8 @@ export default function CampaignDetailPage() {
       for (let from = 0; ; from += 500) {
         const body = await fetchPage(from, 500)
         all.push(...body.recipients)
-        if (body.recipients.length < 500) break
+        if (all.length >= body.total) break
+        if (body.recipients.length < 500) throw new Error('Incomplete recipient page. Please retry.')
       }
       const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
       const header = ['Email', 'Status', 'Mailbox', 'Sent at (UTC)', 'Opened at', 'Clicked at', 'Error']
@@ -164,6 +160,9 @@ export default function CampaignDetailPage() {
     })
   }, [campaign, mailboxes])
 
+  const stale = error && <p role="alert" className="ops-notice" data-tone="danger">
+    Campaign data unavailable. {error} <button className="underline" type="button" onClick={refresh}>Retry</button>
+  </p>
   if (!campaign) {
     return (
       <div className="space-y-4 max-w-3xl mx-auto">
@@ -171,7 +170,7 @@ export default function CampaignDetailPage() {
           <ChevronLeft className="w-4 h-4" /> Campaigns
         </Link>
         <div className="dispatch-card p-8 text-center text-sm text-slate-600">
-          {loaded ? 'This campaign does not exist (it may have been deleted).' : 'Loading campaign…'}
+          {stale || (loaded ? 'This campaign does not exist (it may have been deleted).' : 'Loading campaign…')}
         </div>
       </div>
     )
@@ -194,17 +193,18 @@ export default function CampaignDetailPage() {
   const statusLabel: Record<string, string> = { running: 'Sending', paused: 'Paused', completed: 'Completed', draft: 'Draft' }
 
   return (
-    <div className="space-y-6 pb-12 max-w-7xl mx-auto">
+    <div className="ops-page">
+      {stale}
       {/* Header */}
-      <div className="dispatch-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="ops-heading">
         <div className="flex items-center gap-3 min-w-0">
-          <Link href="/campaigns" className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-500">
+          <Link href="/campaigns" aria-label="Back to campaigns" className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-500">
             <ChevronLeft className="w-4 h-4" />
           </Link>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-lg font-bold text-slate-900 truncate">{campaign.name}</h1>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700 border border-slate-200">
+              <span className="ops-status" data-tone={campaign.status === 'running' ? 'info' : campaign.status === 'completed' ? 'success' : campaign.status === 'paused' ? 'warning' : undefined}>
                 {statusLabel[campaign.status] || campaign.status}
               </span>
             </div>
@@ -217,18 +217,18 @@ export default function CampaignDetailPage() {
         <button
           type="button"
           onClick={() => {
-            loadRealData()
+            refresh()
             if (activeTab === 'recipients') loadRecipients()
             if (activeTab === 'replies') loadReplies()
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 self-start sm:self-auto"
+          className="ops-button"
         >
           <RotateCw className="w-3.5 h-3.5" /> Refresh
         </button>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1.5 flex-wrap">
+      <div className="ops-tabs border-b">
         {(
           [
             ['overview', 'Overview'],
@@ -242,9 +242,7 @@ export default function CampaignDetailPage() {
             key={id}
             type="button"
             onClick={() => setActiveTab(id)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold ${
-              activeTab === id ? 'bg-[#0A041A] text-white' : 'text-slate-600 hover:bg-slate-100'
-            }`}
+            aria-pressed={activeTab === id}
           >
             {label}
           </button>
@@ -253,7 +251,7 @@ export default function CampaignDetailPage() {
 
       {activeTab === 'overview' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+          <dl className="ops-metrics">
             <Stat
               label="Sent"
               value={sent.toLocaleString()}
@@ -268,7 +266,7 @@ export default function CampaignDetailPage() {
               value={trackOpens ? opened.toLocaleString() : 'Off'}
               note={trackOpens ? `unique recipients, ${pct(opened, delivered)} of accepted` : 'open tracking was not enabled for this campaign'}
             />
-          </div>
+          </dl>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="dispatch-card p-4 text-xs text-slate-600 space-y-1.5">

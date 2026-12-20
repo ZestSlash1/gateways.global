@@ -199,13 +199,13 @@ export default function AuditLogPage() {
   }
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="ops-page">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="ops-heading">
         <div>
           <div className="flex items-center gap-2.5">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Audit Trail
+              Audit trail
             </h1>
           </div>
           {/* Not "immutable": the table is writable, and deleting a campaign leaves no entry. */}
@@ -230,7 +230,7 @@ export default function AuditLogPage() {
             type="button"
             onClick={handleExportCsv}
             disabled={displayedEntries.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary hover:opacity-90 text-primary-foreground text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>

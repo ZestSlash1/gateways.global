@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/server/auth'
 import {
@@ -21,10 +22,10 @@ async function runAuditSweep() {
   }
 
   // Fetch missions currently in the auditing state
-  const { data: auditingMissions, error: fetchErr } = await supabase
+  const { data: auditingMissions, error: fetchErr } = await allRows(supabase
     .from('fleet_missions')
     .select('*, fleet_agents!inner(display_name, mailboxes!inner(email))')
-    .eq('status', 'auditing')
+    .eq('status', 'auditing'))
 
   if (fetchErr) {
     return { ok: false, error: fetchErr.message }
@@ -44,11 +45,12 @@ async function runAuditSweep() {
     )
 
     // Gather ESP distribution
-    const { data: leads } = await supabase
+    const { data: leads, error: leadError } = await allRows(supabase
       .from('fleet_mission_leads')
       .select('esp_provider')
-      .eq('mission_id', m.id)
+      .eq('mission_id', m.id))
 
+    if (leadError) throw leadError
     const espBreakdown: Record<string, number> = {
       google: 0,
       microsoft: 0,

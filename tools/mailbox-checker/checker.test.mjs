@@ -2,7 +2,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { classifyRcptReply, createChecker, createServer, loadConfig, mxIsProbeable, parseReply } from './checker.mjs'
@@ -194,4 +194,43 @@ test('the HTTP API needs the token; a deferred single check is a 503', async () 
     checker.stop()
     mx.server.close()
   }
+})
+
+test('pause, restart with a torn tail, resume and cancel persist without rewriting input', async () => {
+  const { checker, mx, config } = await setup()
+  try {
+    const job = checker.createJob(['one@example.invalid'], 'replay')
+    const file = path.join(config.dataDir, job.id + '.jsonl')
+    const input = readFileSync(file, 'utf8')
+    checker.control(job.id, 'pause')
+    checker.stop()
+    appendFileSync(file, '{"incomplete":')
+    const next = createChecker(config, { resolveMx })
+    assert.equal(next.getJob(job.id).status, 'paused')
+    assert.equal(next.control(job.id, 'resume').status, 'waiting')
+    assert.equal(next.control(job.id, 'cancel').status, 'cancelled')
+    assert.throws(() => next.control(job.id, 'resume'), /state/)
+    const journal = readFileSync(file, 'utf8')
+    assert.ok(journal.startsWith(input))
+    assert.equal(journal.match(/one@example.invalid/g).length, 1)
+    assert.equal(createChecker(config).getJob(job.id).status, 'cancelled')
+    next.stop()
+  } finally { checker.stop(); mx.server.close() }
+})
+
+test('421 backoff survives a restart and the job can be paused while waiting', async () => {
+  const { checker, mx, config } = await setup({ backoffMs: 2000 })
+  try {
+    mx.defer(1)
+    const { id } = checker.createJob(['alive@gmail.com'], 'backoff')
+    checker.start()
+    for (let i = 0; i < 80 && !checker.getJob(id).telemetry.pausedUntil; i++) await new Promise(r => setTimeout(r, 10))
+    assert.ok(checker.getJob(id).telemetry.pausedUntil)
+    checker.control(id, 'pause')
+    checker.stop()
+    const next = createChecker(config, { resolveMx })
+    assert.equal(next.getJob(id).telemetry.limits.length, 1)
+    assert.equal(next.getJob(id).status, 'paused')
+    next.stop()
+  } finally { checker.stop(); mx.server.close() }
 })

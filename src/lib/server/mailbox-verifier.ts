@@ -1,4 +1,6 @@
 import 'server-only'
+import { createZeroBounceProvider } from './zerobounce'
+import type { VerificationTelemetry } from '../mailbox-verdict'
 import { normalizeEmail, type MailboxCheck, type MailboxVerdict } from '@/lib/mailbox-verdict'
 
 /**
@@ -31,7 +33,8 @@ export class VerifierError extends Error {
 
 export interface BulkTaskStatus {
   taskId: string
-  state: 'waiting' | 'running' | 'completed' | 'failed'
+  state: 'waiting' | 'running' | 'completed' | 'failed' | 'paused' | 'cancelled'
+  telemetry?: VerificationTelemetry
   providerState: string
   total: number
   checked: number
@@ -49,7 +52,8 @@ export interface MailboxVerifierProvider {
   readonly name: string
   verifyOne(email: string): Promise<MailboxCheck>
   createBulkTask(emails: string[], label?: string): Promise<{ taskId: string; submitted: number }>
-  getBulkTask(taskId: string): Promise<BulkTaskStatus>
+  getBulkTask(taskId: string, total?: number): Promise<BulkTaskStatus>
+  control?(taskId: string, action: 'pause' | 'resume' | 'cancel'): Promise<void>
   getStatus(): Promise<VerifierStatus>
 }
 
@@ -112,19 +116,28 @@ export function createSmtpCheckerProvider(baseUrl: string, token: string, fetchF
       return { taskId: body.id, submitted: Number(body.total ?? emails.length) }
     },
 
+    async control(taskId, action) {
+      await call('/jobs/' + encodeURIComponent(taskId) + '/' + action, { method: 'POST', timeoutMs: 15000 })
+    },
+
     async getBulkTask(taskId) {
-      const body = await call(`/jobs/${encodeURIComponent(taskId)}`)
+      const path = '/jobs/' + encodeURIComponent(taskId)
+      let body = await call(path + '?summary=1', { timeoutMs: 12000 })
+      if (['completed', 'failed', 'cancelled'].includes(String(body.status)) && !Array.isArray(body.results)) {
+        body = await call(path, { timeoutMs: 180000 })
+      }
       const providerState = String(body.status || '')
       const state: BulkTaskStatus['state'] =
-        providerState === 'completed' || providerState === 'running' || providerState === 'waiting' ? providerState : 'failed'
+        providerState === 'paused' || providerState === 'cancelled' || providerState === 'completed' || providerState === 'running' || providerState === 'waiting' ? providerState : 'failed'
       const status: BulkTaskStatus = {
         taskId,
         state,
         providerState,
+        telemetry: body.telemetry as VerificationTelemetry | undefined,
         total: Number(body.total ?? 0),
         checked: Number(body.checked ?? 0),
       }
-      if (state === 'completed') {
+      if (state === 'completed' || state === 'cancelled' || state === 'failed') {
         const raw = Array.isArray(body.results) ? (body.results as Record<string, unknown>[]) : []
         status.results = raw.map((r) => toMailboxCheck(r)).filter((c) => c.email.includes('@'))
       }
@@ -150,8 +163,13 @@ export function setMailboxVerifierForTests(provider: MailboxVerifierProvider | n
 }
 
 /** The configured provider, or null when no checker is set up. */
-export function getMailboxVerifier(): MailboxVerifierProvider | null {
+export function getMailboxVerifier(name = 'smtp-checker'): MailboxVerifierProvider | null {
   if (providerOverride !== undefined) return providerOverride
+  if (name === 'zerobounce') {
+    const key = process.env.ZEROBOUNCE_API_KEY?.trim()
+    return key ? createZeroBounceProvider(key) : null
+  }
+  if (name !== 'smtp-checker') return null
   const url = process.env.MAILBOX_CHECKER_URL?.trim()
   const token = process.env.MAILBOX_CHECKER_TOKEN?.trim()
   return url && token ? createSmtpCheckerProvider(url, token) : null

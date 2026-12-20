@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 /**
  * Send Readiness Evaluation Engine
  *
@@ -264,7 +265,7 @@ async function getAlreadySentToday(domain: string): Promise<number> {
  */
 async function getActiveSendingDomains(fallback: string): Promise<string[]> {
   if (!supabase) return [fallback]
-  const { data, error } = await supabase.from('mailboxes').select('email, status')
+  const { data, error } = await allRows(supabase.from('mailboxes').select('email, status'))
   if (error || !data) return [fallback]
   const domains = Array.from(
     new Set(
@@ -363,18 +364,19 @@ export async function evaluateSendReadiness(
   // ----------------------------------------------------
   // Google Postmaster Tools Domain Reputation
   // ----------------------------------------------------
-  const { evaluatePostmasterReadiness } = await import('./server/postmaster-service')
+  const { evaluatePostmasterReadiness, postmasterLaunchIssue } = await import('./server/postmaster-service')
   const postmasterEval = await evaluatePostmasterReadiness(
     normalizedDomain,
     overrides?.simulatedPostmasterReputation
   )
+  const postmasterIssue = supabase && !overrides?.simulatedPostmasterReputation ? postmasterLaunchIssue(postmasterEval) : null
   const postmasterItem: ReadinessCheckItem = {
     id: 'postmaster',
     layer: 'domain',
     title: 'Google Postmaster Reputation',
-    status: postmasterEval.status,
+    status: postmasterIssue ? 'red' : postmasterEval.status,
     headline: postmasterEval.headline,
-    reason: postmasterEval.reason,
+    reason: postmasterIssue || postmasterEval.reason,
     details: postmasterEval.details,
   }
 

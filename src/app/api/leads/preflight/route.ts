@@ -25,9 +25,8 @@ export interface DomainPreflightResult {
  * since this is a read-only check with no side effects.
  */
 export async function POST(request: NextRequest) {
-  // Preflight is a read-only domain syntax/MX check. Check role gracefully
-  // so temporary token renewals never block list hygiene with a 401 error.
-  await requireRole(request, 'viewer').catch(() => null)
+  const auth = await requireRole(request, 'viewer')
+  if (auth.errorResponse) return auth.errorResponse
 
   const rawBody = await request.json().catch(() => ({}))
 

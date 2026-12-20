@@ -1,0 +1,39 @@
+[
+  {
+    "id": "reconcile-verifications",
+    "name": "Verification results",
+    "description": "Collects completed checks and refreshes the shared verdict cache.",
+    "minutes": 5
+  },
+  {
+    "id": "resume-blasts",
+    "name": "Campaign recovery",
+    "description": "Resumes stalled campaigns with recipients still in the queue.",
+    "minutes": 5
+  },
+  {
+    "id": "bounce-guard",
+    "name": "Bounce guard",
+    "description": "Pauses campaigns that exceed bounce or complaint limits.",
+    "minutes": 15
+  },
+  {
+    "id": "process-bounces",
+    "name": "Bounces and replies",
+    "description": "Reads returned mail and replies, then updates suppression records.",
+    "minutes": 15
+  },
+  {
+    "id": "inbox-placement-scan",
+    "name": "Inbox placement",
+    "description": "Checks seed inboxes and schedules eligible placement tests.",
+    "minutes": 15
+  },
+  {
+    "id": "warmup-advance",
+    "name": "Daily warmup",
+    "description": "Adjusts mailbox and domain limits using the previous day’s results.",
+    "minutes": 1440,
+    "offsetMinutes": 5
+  }
+]

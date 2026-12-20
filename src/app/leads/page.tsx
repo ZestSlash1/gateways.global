@@ -31,6 +31,8 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog'
+import { lookupHistory } from '@/lib/verification-history'
+import type { MailboxCheck } from '@/lib/mailbox-verdict'
 import { fetchAllSuppressions } from '@/lib/supabase'
 
 export default function LeadsPage() {
@@ -47,6 +49,20 @@ export default function LeadsPage() {
       .then((rows) => setSuppressions(new Map(rows.map((r) => [r.email.toLowerCase(), r.reason]))))
       .catch((err) => setSuppressionError(err instanceof Error ? err.message : String(err)))
   }, [loadRealData])
+
+  const [history, setHistory] = useState<{ checks: Map<string, MailboxCheck>; excluded: Map<string, string> }>()
+  const [historyError, setHistoryError] = useState(false)
+  useEffect(() => {
+    if (!loaded) return
+    const controller = new AbortController()
+    const excluded = new Map<string, string>()
+    setHistory(undefined)
+    setHistoryError(false)
+    lookupHistory(leads.map(lead => lead.email), controller.signal, excluded)
+      .then(checks => { if (!controller.signal.aborted) setHistory({ checks, excluded }) })
+      .catch(() => { if (!controller.signal.aborted) setHistoryError(true) })
+    return () => controller.abort()
+  }, [leads, loaded])
 
   // Modal controls
   const [csvModalOpen, setCsvModalOpen] = useState(false)
@@ -74,10 +90,10 @@ export default function LeadsPage() {
   }, {})
   // Mailable = would be queued by "send to all active leads": status active
   // and not suppressed.
-  const mailableCount = suppressions
-    ? leads.filter((l) => l.status === 'active' && !suppressions.has(l.email.toLowerCase())).length
+  const mailableCount = suppressions && history
+    ? leads.filter((l) => l.status === 'active' && history.checks.get(l.email.toLowerCase())?.verdict === 'deliverable' && !suppressions.has(l.email.toLowerCase())).length
     : null
-  const verifiedCount = leads.filter((l) => l.customFields?.verification === 'deliverable').length
+  const priorReplies = history && [...history.excluded.values()].filter(source => source === 'reply').length
   const notActiveCount = leads.filter((l) => l.status !== 'active').length
   const reasonLabel: Record<string, string> = {
     hard_bounce: 'hard bounce',
@@ -153,22 +169,8 @@ export default function LeadsPage() {
         </div>
       )}
 
-      {/* Header & Main Top Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 mb-1">
-            <div className="w-7 h-7 rounded-xl bg-[#0A041A] text-white flex items-center justify-center shadow-sm">
-              <Users className="w-4 h-4 text-[#3382F9]" />
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-              Audience &amp; Leads
-            </h1>
-          </div>
-          <p className="text-xs sm:text-sm text-slate-500">
-            Orchestrate verified contacts, inbound direct-dial callbacks, deliverability scores, and audience segments.
-          </p>
-        </div>
-
+      <div className="ops-heading">
+        <div><h1>Leads and suppression</h1><p>Review current mailbox evidence, prior replies and exclusions before selecting an audience.</p></div>
         {/* Top Action Buttons */}
         <div className="flex flex-wrap items-center gap-2.5">
           <button
@@ -206,7 +208,7 @@ export default function LeadsPage() {
         </div>
       )}
 
-      {/* Summary row */}
+      {historyError && <div className="ops-notice" data-tone="danger">Verification history is unavailable. Refresh to retry.</div>}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <SummaryCard title="Leads" icon={<Users className="w-3.5 h-3.5" />} value={loaded ? totalLeadsCount.toLocaleString() : '—'}>
           Contacts in the lead list.
@@ -214,11 +216,11 @@ export default function LeadsPage() {
         </SummaryCard>
 
         <SummaryCard
-          title="Mailable"
+          title="Eligible"
           icon={<CheckCircle2 className="w-3.5 h-3.5" />}
           value={!loaded || mailableCount === null ? '—' : mailableCount.toLocaleString()}
         >
-          Status active and not on the suppression list: who &quot;send to all active leads&quot; would queue.
+          Active, verified and clear of replies and suppression.
         </SummaryCard>
 
         <SummaryCard
@@ -238,12 +240,11 @@ export default function LeadsPage() {
         </SummaryCard>
 
         <SummaryCard
-          title="Mailbox-verified"
+          title="Prior replies"
           icon={<BadgeCheck className="w-3.5 h-3.5" />}
-          value={loaded ? verifiedCount.toLocaleString() : '—'}
+          value={priorReplies !== undefined ? priorReplies.toLocaleString() : '—'}
         >
-          Confirmed by a mailbox check at import. Leads imported before verification results were saved
-          (including the current list) show as not verified.
+          Previous respondents excluded from new outreach. Suppression takes precedence.
         </SummaryCard>
       </div>
 
@@ -251,7 +252,7 @@ export default function LeadsPage() {
       <SegmentsManager />
 
       {/* Subscribers Table View Component */}
-      <SubscribersTableView />
+      <SubscribersTableView history={history} />
 
       {/* CSV Upload Modal */}
       <CsvUploadModal

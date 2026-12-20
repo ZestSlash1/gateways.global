@@ -1,3 +1,4 @@
+import { allRows, chunks, inChunks, rowsIn } from './postgrest'
 import { createClient } from '@supabase/supabase-js'
 import type { Campaign } from './campaign-store'
 
@@ -7,7 +8,20 @@ const supabaseAnonKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEX
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey)
 
 export const supabase = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabaseAnonKey, typeof window === 'undefined' ? undefined : {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: {
+        fetch(input, init) {
+          const url = new URL(input instanceof Request ? input.url : String(input))
+          const table = url.pathname.match(/^\/rest\/v1\/([a-z_]+)$/)?.[1]
+          if (!table) throw new Error('Unsupported browser data request')
+          const headers = new Headers(init?.headers)
+          headers.delete('authorization')
+          headers.delete('apikey')
+          return fetch('/api/data/' + table + url.search, { ...init, headers, credentials: 'same-origin' })
+        },
+      },
+    })
   : null
 
 export type { Campaign }
@@ -30,11 +44,10 @@ export async function fetchSendStats(domain: string, sinceIso?: string): Promise
 
   let query = supabase.from('send_stats').select('*').eq('domain', domain)
   if (sinceIso) query = query.gte('created_at', sinceIso)
-  const { data, error } = await query.order('created_at', { ascending: true }).range(0, 999)
+  const { data, error } = await allRows(query.order('created_at', { ascending: true }))
 
   if (error) {
-    console.error('Error fetching Supabase send_stats:', error)
-    return []
+    throw new Error('Failed to load send_stats: ' + error.message)
   }
 
   return data as SendStat[]
@@ -71,7 +84,7 @@ export async function fetchMailboxes(_workspaceDomain?: string): Promise<Mailbox
   // Explicit column list — this runs from the browser (anon key), so never select
   // smtp_password here. That column is only ever read server-side in mailer.ts.
   const columns = 'id, domain, email, provider, warmup_stage, daily_limit, sent_today, health_score, status, created_at'
-  const read = (cols: string) => supabase!.from('mailboxes').select(cols).order('created_at', { ascending: true })
+  const read = (cols: string) => allRows(supabase!.from('mailboxes').select(cols).order('created_at', { ascending: true }))
   let { data, error } = await read(`${columns}, archived_at`)
 
   // If archived_at is missing or not granted to the browser role, selecting it
@@ -82,8 +95,7 @@ export async function fetchMailboxes(_workspaceDomain?: string): Promise<Mailbox
   }
 
   if (error) {
-    console.error('Error fetching Supabase mailboxes:', error)
-    return []
+    throw new Error('Failed to load mailboxes: ' + error.message)
   }
 
   return (data || []) as unknown as MailboxRow[]
@@ -109,14 +121,10 @@ export interface MailboxWarmupRow {
 export async function fetchMailboxWarmup(): Promise<MailboxWarmupRow[]> {
   if (!supabase) return []
 
-  const { data, error } = await supabase
-    .from('mailbox_warmup')
-    .select('*')
-    .order('mailbox', { ascending: true })
+  const { data, error } = await allRows(supabase.from('mailbox_warmup').select('*'), 'mailbox')
 
   if (error) {
-    console.error('Error fetching Supabase mailbox_warmup:', error)
-    return []
+    throw new Error('Failed to load mailbox_warmup: ' + error.message)
   }
 
   return (data || []) as MailboxWarmupRow[]
@@ -156,7 +164,7 @@ export async function insertMailboxRow(
     const { data, error } = await supabase
       .from('mailboxes')
       .insert(mailbox)
-      .select()
+      .select('id, domain, email, provider, warmup_stage, daily_limit, sent_today, health_score, status, created_at')
       .single()
 
     if (error) {
@@ -181,28 +189,15 @@ export async function deleteMailboxRows(
   }
 
   try {
-    // 1. Delete associated warmup records
-    const { error: warmupErr } = await supabase
-      .from('mailbox_warmup')
-      .delete()
-      .in('mailbox', cleanEmails)
-
-    if (warmupErr) {
-      console.warn('[supabase] Warning deleting from mailbox_warmup:', warmupErr)
+    let deleted = 0
+    for (const batch of inChunks(cleanEmails)) {
+      const { error: warmupErr } = await supabase.from('mailbox_warmup').delete().in('mailbox', batch)
+      if (warmupErr) return { count: deleted, error: warmupErr }
+      const { count, error } = await supabase.from('mailboxes').delete({ count: 'exact' }).in('email', batch)
+      if (error) return { count: deleted, error }
+      deleted += count ?? 0
     }
-
-    // 2. Delete mailboxes
-    const { count, error } = await supabase
-      .from('mailboxes')
-      .delete({ count: 'exact' })
-      .in('email', cleanEmails)
-
-    if (error) {
-      console.error('[supabase] Error deleting from mailboxes:', error)
-      return { count: 0, error }
-    }
-
-    return { count: count ?? cleanEmails.length, error: null }
+    return { count: deleted, error: null }
   } catch (err) {
     console.error('[supabase] Exception deleting mailboxes:', err)
     return { count: 0, error: err }
@@ -215,15 +210,14 @@ export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('campaigns')
       .select('*')
       .eq('domain', domain)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
 
     if (error) {
-      console.error('Error fetching Supabase campaigns:', error)
-      return []
+      throw new Error('Failed to load campaigns: ' + error.message)
     }
 
     return (data || []).map((row: any) => ({
@@ -250,7 +244,7 @@ export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
     }))
   } catch (err) {
     console.error('Exception fetching Supabase campaigns:', err)
-    return []
+    throw err
   }
 }
 
@@ -351,17 +345,16 @@ export async function insertBlastQueue(
   }
 
   try {
-    const { data, error } = await supabase
+    const { count, error } = await supabase
       .from('blast_queue')
-      .insert(cleanedLeads)
-      .select('id')
+      .insert(cleanedLeads, { count: 'exact' })
 
     if (error) {
       console.error('Error inserting Supabase blast_queue:', error)
       return { count: 0, error }
     }
 
-    return { count: data ? data.length : leads.length, error: null }
+    return { count: count ?? leads.length, error: null }
   } catch (err) {
     console.error('Exception inserting Supabase blast_queue:', err)
     return { count: 0, error: err }
@@ -575,43 +568,10 @@ export interface LeadRow {
 export async function fetchLeads(domain: string): Promise<LeadRow[]> {
   if (!supabase) return []
 
-  const pageSize = 1000
-  const client = supabase
-  try {
-    const { count, error: countError } = await client
-      .from('leads')
-      .select('id', { count: 'exact', head: true })
-      .eq('domain', domain)
-    if (countError) {
-      console.error('Error counting leads in Supabase:', countError)
-      return []
-    }
-    const total = count ?? 0
-    const pages: LeadRow[][] = new Array(Math.ceil(total / pageSize))
-    const fetchPage = async (page: number) => {
-      const from = page * pageSize
-      const { data, error } = await client
-        .from('leads')
-        .select('*')
-        .eq('domain', domain)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: true })
-        .range(from, from + pageSize - 1)
-      // A partial list would look complete, so a failed page fails the whole load.
-      if (error) throw new Error(`Failed to load leads ${from}-${from + pageSize - 1}: ${error.message}`)
-      pages[page] = (data || []) as LeadRow[]
-    }
-    // A few pages at a time rather than one long sequential walk.
-    for (let start = 0; start < pages.length; start += 4) {
-      await Promise.all(
-        Array.from({ length: Math.min(4, pages.length - start) }, (_, i) => fetchPage(start + i))
-      )
-    }
-    return pages.flat()
-  } catch (err) {
-    console.error('Exception fetching leads from Supabase:', err)
-    throw err
-  }
+  const { data, error } = await allRows(supabase.from('leads').select('*')
+    .eq('domain', domain).order('created_at', { ascending: false }))
+  if (error) throw new Error('Failed to load leads: ' + error.message)
+  return data as LeadRow[]
 }
 
 /**
@@ -629,10 +589,10 @@ export async function insertLeadRows(
 
   let inserted = 0
   try {
-    for (let i = 0; i < rows.length; i += 500) {
+    for (const batch of chunks(rows, 500)) {
       const { data, error } = await supabase
         .from('leads')
-        .upsert(rows.slice(i, i + 500), { onConflict: 'domain,email', ignoreDuplicates: true })
+        .upsert(batch, { onConflict: 'domain,email', ignoreDuplicates: true })
         .select('id')
       if (error) {
         console.error('Error inserting leads into Supabase:', error)
@@ -676,8 +636,8 @@ export async function deleteLeadRows(ids: string[]): Promise<{ ok: boolean }> {
 
   try {
     // Chunked: thousands of ids in one .in() filter overflow the URL.
-    for (let i = 0; i < ids.length; i += 200) {
-      const { error } = await supabase.from('leads').delete().in('id', ids.slice(i, i + 200))
+    for (const batch of inChunks(ids)) {
+      const { error } = await supabase.from('leads').delete().in('id', batch)
       if (error) {
         console.error('Error deleting leads from Supabase:', error)
         return { ok: false }
@@ -709,17 +669,9 @@ export interface SuppressionItem {
  */
 export async function fetchAllSuppressions(): Promise<Array<{ email: string; reason: SuppressionItem['reason'] }>> {
   if (!supabase) throw new Error('Supabase is not configured')
-  const out: Array<{ email: string; reason: SuppressionItem['reason'] }> = []
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase
-      .from('suppression_list')
-      .select('email, reason')
-      .order('email', { ascending: true })
-      .range(from, from + 999)
-    if (error) throw new Error(`suppression_list read failed: ${error.message}`)
-    out.push(...((data || []) as typeof out))
-    if (!data || data.length < 1000) return out
-  }
+  const { data, error } = await allRows(supabase.from('suppression_list').select('email, reason'))
+  if (error) throw new Error('Suppression list read failed: ' + error.message)
+  return data
 }
 
 export interface DomainSettings {
@@ -761,23 +713,22 @@ export async function fetchSuppressionList(domain: string): Promise<SuppressionI
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('suppression_list')
       .select('*')
       .eq('domain', domain)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
 
     // Never fall back to the mock list here: that reported fake suppression
     // entries whenever the real query failed.
     if (error) {
-      console.error('Error fetching suppression list from Supabase:', error)
-      return []
+      throw new Error('Failed to read suppression list: ' + error.message)
     }
 
     return (data || []) as SuppressionItem[]
   } catch (err) {
     console.error('Exception fetching suppression list from Supabase:', err)
-    return []
+    throw err
   }
 }
 
@@ -799,14 +750,10 @@ export async function fetchSuppressedEmails(emails: string[]): Promise<Map<strin
     return found
   }
 
-  for (let i = 0; i < wanted.length; i += 500) {
-    const { data, error } = await supabase
-      .from('suppression_list')
-      .select('email, reason')
-      .in('email', wanted.slice(i, i + 500))
-    if (error) throw new Error(`Suppression lookup failed: ${error.message}`)
-    for (const row of data || []) found.set(String(row.email).toLowerCase(), row.reason)
-  }
+  const { data, error } = await rowsIn(wanted, batch => supabase.from('suppression_list')
+    .select('email, reason').in('email', batch))
+  if (error) throw new Error('Suppression lookup failed: ' + error.message)
+  for (const row of data) found.set(String(row.email).toLowerCase(), row.reason)
   return found
 }
 
@@ -947,12 +894,11 @@ export interface EmailReply {
 /** Replies the reply scanner found for a campaign, newest first. Throws on DB errors. */
 export async function fetchCampaignReplies(campaignId: string, limit = 200): Promise<EmailReply[]> {
   if (!supabase) return []
-  const { data, error } = await supabase
+  const { data, error } = await allRows(supabase
     .from('email_replies')
     .select('id, mailbox, campaign_id, from_email, subject, snippet, kind, received_at')
     .eq('campaign_id', campaignId)
-    .order('received_at', { ascending: false })
-    .limit(limit)
+    .order('received_at', { ascending: false }), 'id', limit)
   if (error) throw error
   return (data as EmailReply[]) || []
 }
@@ -976,15 +922,20 @@ export async function fetchAuditLog(domainOrCampaignId?: {
   }
 
   try {
-    let query = supabase.from('audit_log').select('*').order('created_at', { ascending: false }).limit(limit)
+    let query = supabase.from('audit_log').select('*').order('created_at', { ascending: false })
 
     if (domainOrCampaignId?.campaignId) {
       query = query.eq('campaign_id', domainOrCampaignId.campaignId)
     }
-    if (domainOrCampaignId?.actions?.length) query = query.in('action', domainOrCampaignId.actions)
+    if (domainOrCampaignId?.actions?.length) {
+      // A single global newest-first window cannot be sliced independently across action groups.
+      const batches = Array.from(inChunks(domainOrCampaignId.actions))
+      if (batches.length !== 1) throw new RangeError('Narrow the audit action filter')
+      query = query.in('action', batches[0])
+    }
     if (domainOrCampaignId?.since) query = query.gte('created_at', domainOrCampaignId.since)
 
-    const { data, error } = await query
+    const { data, error } = await allRows(query, 'id', limit)
 
     // A failed read is an error; callers used to show "No audit records".
     if (error) throw new Error(`audit_log read failed: ${error.message}`)
@@ -1037,11 +988,11 @@ export async function fetchMessageTemplates(domain: string): Promise<MessageTemp
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('message_templates')
       .select('*')
       .eq('domain', domain)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
 
     if (error) {
       console.error('Error fetching message_templates from Supabase:', error)
@@ -1119,31 +1070,3 @@ export async function deleteMessageTemplate(
     return { ok: false, error: err }
   }
 }
-
-export interface AutomationRunRow {
-  job_id: string
-  job_name: string
-  last_run_at: string
-  status: string
-  detail?: any
-}
-
-export async function fetchAutomationRuns(): Promise<Record<string, AutomationRunRow>> {
-  const result: Record<string, AutomationRunRow> = {}
-  if (!supabase) return result
-  try {
-    const { data, error } = await supabase
-      .from('automation_runs')
-      .select('*')
-    if (!error && Array.isArray(data)) {
-      for (const row of data) {
-        result[row.job_id] = row
-      }
-    }
-  } catch (err) {
-    console.error('Exception fetching automation_runs from Supabase:', err)
-  }
-  return result
-}
-
-

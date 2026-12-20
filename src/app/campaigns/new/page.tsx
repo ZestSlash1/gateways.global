@@ -43,20 +43,19 @@ import {
   PhoneCall,
   Users,
   Mail,
-  Rocket,
+  ShieldCheck,
   ChevronRight,
   ChevronLeft,
   ArrowLeft,
   RotateCcw,
   CheckCircle2,
-  Sparkles,
 } from 'lucide-react'
 
 const STEP_DEFINITIONS = [
   { step: 1, title: 'Campaign', icon: PhoneCall, desc: 'Name and goal' },
   { step: 2, title: 'Audience', icon: Users, desc: 'Upload and check the list' },
   { step: 3, title: 'Content', icon: Mail, desc: 'Subject and email' },
-  { step: 4, title: 'Review & Launch', icon: Rocket, desc: 'Mailboxes, pacing, test send' },
+  { step: 4, title: 'Review', icon: ShieldCheck, desc: 'Mailboxes, pacing, test send' },
 ] as const
 
 // The wizard previously lived only in React state, with no persistence at
@@ -106,7 +105,7 @@ function clearWizardDraft() {
 
 export default function NewCampaignPage() {
   const router = useRouter()
-  const { domain, createCampaign, saveCampaign, deleteCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
+  const { domain, createCampaign, saveCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
     useCampaignStore()
   const activeDomain = domain || 'gateways.global'
   const draftStore = useBlastDraftStore()
@@ -119,13 +118,15 @@ export default function NewCampaignPage() {
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1)
   const [stepError, setStepError] = useState<string | null>(null)
   const [isLaunching, setIsLaunching] = useState(false)
+  const [mailboxError, setMailboxError] = useState<string | null>(null)
+  const [launchUnknown, setLaunchUnknown] = useState(false)
   const [launchNotice, setLaunchNotice] = useState<string | null>(null)
 
   // Replace the store's mock mailbox/stats defaults with real data from
   // Supabase, since this wizard is reachable directly without visiting the
   // dashboard home page first (the only other place that calls this).
   useEffect(() => {
-    loadRealData()
+    loadRealData().catch(() => setMailboxError("Could not load sending mailboxes. Reload before you launch."))
   }, [loadRealData])
 
   // Step 1 State: Campaign Type & Objective
@@ -144,6 +145,7 @@ export default function NewCampaignPage() {
   const [leadRange, setLeadRange] = useState<LeadRange>(draft.leadRange ?? ALL_LEADS)
   // A different list makes the old row numbers meaningless.
   const changeRawCsv = useCallback((csv: string) => {
+    setSendableEmails([])
     setRawCsv(csv)
     setLeadRange(ALL_LEADS)
   }, [])
@@ -288,6 +290,9 @@ export default function NewCampaignPage() {
       if (!parsedData?.leads || parsedData.leads.length === 0) {
         return { isValid: false, error: 'Please upload or paste at least one valid lead.' }
       }
+      if (sendableEmails.length === 0) {
+        return { isValid: false, error: 'Wait for checks to finish. At least one verified, unsuppressed mailbox is required.' }
+      }
       return { isValid: true }
     }
 
@@ -307,6 +312,7 @@ export default function NewCampaignPage() {
     }
 
     if (step === 4) {
+      if (mailboxError) return { isValid: false, error: mailboxError }
       if (!throttling?.selectedMailboxes || throttling.selectedMailboxes.length === 0) {
         return { isValid: false, error: 'Please select at least one sender mailbox.' }
       }
@@ -365,6 +371,7 @@ export default function NewCampaignPage() {
 
   // Final Launch Action
   const handleLaunchCampaign = async () => {
+    if (launchUnknown || launchNotice || isLaunching) return
     const val = validateCurrentStep(4)
     if (!val.isValid) {
       setStepError(val.error || 'Please check review parameters.')
@@ -454,11 +461,11 @@ export default function NewCampaignPage() {
         custom_fields: l.metadata,
       }))
       const { error: leadsError } = await insertLeadRows(leadRows)
-      if (leadsError) console.warn('[wizard] Adding new leads to the lead list failed:', leadsError)
+      if (leadsError) throw new Error('Could not save all contacts. Check the Leads page before retrying.')
 
       const result = await fireBlast(newCampaign.id, { leads: uniqueLeads })
 
-      await insertAuditLog({
+      const { error: auditError } = await insertAuditLog({
         actor: 'user',
         action: 'campaign_launched',
         campaign_id: newCampaign.id,
@@ -474,7 +481,9 @@ export default function NewCampaignPage() {
 
       draftStore.resetDraft()
       clearWizardDraft()
-      if (result.warning) {
+      if (auditError) {
+        setLaunchNotice('Could not record the launch in Audit. Check campaign status before retrying.')
+      } else if (result.warning) {
         // Shown on this page before leaving, so the multi-day drip isn't a surprise.
         setLaunchNotice(result.warning)
         setTimeout(() => router.push('/campaigns'), 6000)
@@ -482,20 +491,23 @@ export default function NewCampaignPage() {
         router.push('/campaigns')
       }
     } catch (err: unknown) {
-      // Nothing was queued: remove the draft so a retry doesn't leave duplicates.
-      if (campaignId) await deleteCampaign(campaignId).catch(() => {})
-      setStepError(
-        `${err instanceof Error ? err.message : 'Launch failed.'} Nothing was sent.`
-      )
+      // A lost response can follow a committed enqueue. Retain the campaign
+      // and its queue until the operator has reconciled the launch outcome.
+      if (campaignId) setLaunchUnknown(true)
+      setStepError(err instanceof Error ? err.message : 'Unable to confirm launch.')
     } finally {
       setIsLaunching(false)
     }
   }
 
   return (
-    <div className="space-y-6 pb-20">
+    <div className="ops-page">
+      {mailboxError && <p className="ops-notice" data-tone="danger" role="alert">{mailboxError}</p>}
+      {launchUnknown && <p className="ops-notice" data-tone="warning" role="alert">
+        Check <Link href="/campaigns" className="underline">campaign status</Link> before retrying. The draft and any queued recipients have been kept.
+      </p>}
       {/* Top Header Strip with Back Link, Domain Badge & Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="ops-heading">
         <div className="flex items-center gap-3">
           <Link
             href="/campaigns"
@@ -507,11 +519,11 @@ export default function NewCampaignPage() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
-                Create Outreach Campaign
+                New campaign
               </h1>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Name it, upload the list, write the email, pick sending mailboxes. Sends are held to each mailbox&apos;s daily warmup cap.
+              Only verified recipients who pass suppression checks can be queued.
             </p>
           </div>
         </div>
@@ -542,63 +554,21 @@ export default function NewCampaignPage() {
         </div>
       </div>
 
-      {/* 4-Step Behance Glass Pill Stepper Navigation */}
-      <div className="p-3 rounded-3xl bg-white border border-slate-200/80 shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
-          {STEP_DEFINITIONS.map((s) => {
-            const Icon = s.icon
-            const isCurrent = currentStep === s.step
-            const isCompleted = currentStep > s.step
+      <nav aria-label="Campaign steps" className="ops-panel grid grid-cols-2 md:grid-cols-4 p-1 gap-1">
+        {STEP_DEFINITIONS.map(({ step, title, icon: Icon, desc }) => (
+          <button key={step} type="button" onClick={() => handleStepClick(step)}
+            disabled={isLaunching || launchUnknown || !!launchNotice}
+            aria-current={currentStep === step ? 'step' : undefined}
+            className="flex items-center gap-3 p-3 rounded-md text-left text-muted-foreground hover:bg-muted aria-[current=step]:bg-accent aria-[current=step]:text-primary">
+            {currentStep > step ? <CheckCircle2 size={18} /> : <Icon size={18} />}
+            <span className="text-sm font-semibold">{step}. {title}
+              <span className="hidden lg:block text-xs font-normal">{desc}</span>
+            </span>
+          </button>
+        ))}
+      </nav>
 
-            return (
-              <button
-                key={s.step}
-                type="button"
-                onClick={() => handleStepClick(s.step)}
-                className={`p-3 rounded-2xl text-left transition-all cursor-pointer flex items-center gap-3 ${
-                  isCurrent
-                    ? 'bg-[#0A041A] text-white shadow-lg shadow-indigo-950/20'
-                    : isCompleted
-                    ? 'bg-success/10 text-success-strong hover:bg-success/20 border border-success/30'
-                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200/60'
-                }`}
-              >
-                <div
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                    isCurrent
-                      ? 'bg-[#3382F9] text-white shadow-sm'
-                      : isCompleted
-                      ? 'bg-[#6DC786] text-white'
-                      : 'bg-slate-200 text-slate-600'
-                  }`}
-                >
-                  {isCompleted ? (
-                    <CheckCircle2 className="w-4 h-4" />
-                  ) : (
-                    <Icon className="w-4 h-4" />
-                  )}
-                </div>
-
-                <div className="min-w-0">
-                  <div className="text-xs font-extrabold truncate">
-                    Step {s.step}: {s.title}
-                  </div>
-                  <div
-                    className={`text-[10px] truncate ${
-                      isCurrent ? 'text-slate-300' : 'text-slate-400'
-                    }`}
-                  >
-                    {s.desc}
-                  </div>
-                </div>
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Main Wizard Content Card */}
-      <div className="p-6 sm:p-8 rounded-3xl bg-[#F6F8FC] border border-slate-200/80 shadow-sm">
+      <div>
         {currentStep === 1 && (
           <Step1CampaignType
             campaignType={campaignType}
@@ -677,6 +647,7 @@ export default function NewCampaignPage() {
             }
             onLaunch={handleLaunchCampaign}
             isLaunching={isLaunching}
+            launchLocked={launchUnknown || !!launchNotice || !!mailboxError}
             domain={activeDomain}
             validationError={stepError || undefined}
             spamCheckRequest={
@@ -694,7 +665,7 @@ export default function NewCampaignPage() {
 
         {launchNotice && (
           <div className="mt-6 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
-            Campaign started. {launchNotice} Opening Campaigns…
+            Campaign started. {launchNotice} <Link className="underline" href="/campaigns">View campaigns</Link>
           </div>
         )}
 
@@ -703,8 +674,8 @@ export default function NewCampaignPage() {
           <button
             type="button"
             onClick={handleBack}
-            disabled={currentStep === 1}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-white hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-xs font-bold text-slate-700 transition-all cursor-pointer shadow-xs border border-slate-200"
+            disabled={currentStep === 1 || isLaunching || launchUnknown || !!launchNotice}
+            className="ops-button"
           >
             <ChevronLeft className="w-4 h-4" />
             <span>Back</span>
@@ -714,14 +685,14 @@ export default function NewCampaignPage() {
             <button
               type="button"
               onClick={handleNext}
-              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-2xl bg-[#3382F9] hover:bg-[#2563EB] text-white text-xs font-bold shadow-md shadow-[#3382F9]/25 transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
+              className="ops-button" data-variant="primary"
             >
               <span>Continue to Step {currentStep + 1}</span>
               <ChevronRight className="w-4 h-4" />
             </button>
           ) : (
             <span className="text-xs text-slate-400 font-medium">
-              Review final parameters above before dispatch
+              Review the checks above before launch
             </span>
           )}
         </div>

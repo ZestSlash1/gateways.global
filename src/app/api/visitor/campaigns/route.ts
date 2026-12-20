@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
 import { supabase } from '@/lib/supabase'
@@ -45,11 +46,11 @@ export async function GET(req: NextRequest) {
 
     if (!supabase) throw new Error('Supabase is not configured')
     // A failed read is an error, not "No Blast Currently Running".
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('campaigns')
       .select('id, name, status, total_leads, sent_count, delivered_count, opened_count, clicked_count, bounced_count, throttling, created_at')
       .in('status', ['running', 'paused'])
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
     if (error) throw new Error(`campaigns read failed: ${error.message}`)
     campaignsRaw = data || []
 

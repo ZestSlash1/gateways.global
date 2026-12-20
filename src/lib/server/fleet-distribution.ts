@@ -1,3 +1,4 @@
+import { allRows, rowsIn } from '@/lib/postgrest'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -70,11 +71,11 @@ async function loadEligibleDots(
   const today = new Date().toISOString().slice(0, 10)
 
   const [mailboxesRes, warmupRes, domainsRes] = await Promise.all([
-    supabase.from('mailboxes').select('email, status').in('email', emails),
-    supabase
+    rowsIn(emails, batch => supabase.from('mailboxes').select('email, status').in('email', batch)),
+    allRows(supabase
       .from('mailbox_warmup')
-      .select('mailbox, daily_cap, target_cap, ramp_day, sent_today, last_sent_date, consecutive_clean_days, sent_yesterday, bounces_yesterday, complaints_yesterday'),
-    supabase.from('sending_domains').select('*'),
+      .select('mailbox, daily_cap, target_cap, ramp_day, sent_today, last_sent_date, consecutive_clean_days, sent_yesterday, bounces_yesterday, complaints_yesterday'), 'mailbox'),
+    allRows(supabase.from('sending_domains').select('*'), 'domain'),
   ])
   for (const res of [mailboxesRes, warmupRes, domainsRes]) {
     if (res.error) throw new Error(`Failed to read sending capacity: ${res.error.message}`)
@@ -315,11 +316,11 @@ async function latestMissionContent(
   supabase: SupabaseClient,
   dotIds: string[]
 ): Promise<Map<string, { subject: string; bodyHtml: string; aiFallbackText?: string }>> {
-  const { data, error } = await supabase
+  const { data, error } = await rowsIn(dotIds, batch => supabase
     .from('fleet_missions')
     .select('dot_id, subject, body_html, ai_fallback_text, created_at')
-    .in('dot_id', dotIds)
-    .order('created_at', { ascending: false })
+    .in('dot_id', batch)
+    .order('created_at', { ascending: false }))
   if (error) throw new Error(`Failed to read Dot messages: ${error.message}`)
   const latest = new Map<string, { subject: string; bodyHtml: string; aiFallbackText?: string }>()
   for (const row of data ?? []) {

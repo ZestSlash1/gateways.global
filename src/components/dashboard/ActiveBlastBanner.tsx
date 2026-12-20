@@ -6,18 +6,18 @@ import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
 import { useAnimatedNumber } from '@/lib/hooks/useAnimatedNumber'
 import { Card } from '@/components/ui/card'
 import {
+  ArrowUpRight,
+  Sparkles,
   Rocket,
   Pause,
   Play,
   AlertTriangle,
   AlertOctagon,
-  ArrowUpRight,
   Zap,
   Clock,
   Radio,
   CheckCircle2,
   Inbox,
-  Sparkles,
   Gauge,
   Loader2,
   Check,
@@ -210,18 +210,6 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     const animatedSentCount = useAnimatedNumber(activeCampaign?.sentCount ?? 0)
     const animatedDeliveredCount = useAnimatedNumber(activeCampaign?.deliveredCount ?? 0)
 
-    // Poll faster than the page-level 15s refresh while a blast is actively running,
-    // so "Dispatched" visibly ticks up in near-real-time instead of updating in big jumps.
-    useEffect(() => {
-      if (activeCampaign?.status !== 'running') return
-      const interval = setInterval(() => {
-        if (document.visibilityState === 'visible') {
-          loadRealData()
-        }
-      }, 4000)
-      return () => clearInterval(interval)
-    }, [activeCampaign?.status, loadRealData])
-
     // Seed-inbox placement results for this campaign (none while no seed
     // inboxes are configured). A failed request shows "Unavailable", not "Pending".
     const [placementError, setPlacementError] = useState(false)
@@ -237,56 +225,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
         .catch(() => setPlacementError(true))
     }, [activeCampaign?.id])
 
-    // --- Standby State (No active or paused blast) ---
-    if (!activeCampaign) {
-      const readyMailboxesCount = mailboxes.filter((m) => m.status === 'active').length
-      const connectedMailboxesCount = mailboxes.filter((m) => m.status !== 'paused').length
-      return (
-        <Card
-          ref={ref}
-          className={`card-opaque relative overflow-hidden rounded-2xl p-5 border border-[#3382F9]/15 shadow-sm transition-all duration-300 ${className}`}
-        >
-          <div className="absolute top-0 right-0 w-80 h-full bg-gradient-to-l from-[#3382F9]/[0.04] to-transparent pointer-events-none" />
-          <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#0A041A] to-[#3382F9] border border-[#3382F9]/20 flex items-center justify-center shrink-0 text-white shadow-xs">
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                    No campaign is sending
-                  </h2>
-                </div>
-                <p className="text-xs text-slate-500">
-                  {connectedMailboxesCount} sending mailbox{connectedMailboxesCount === 1 ? '' : 'es'}
-                  {readyMailboxesCount < connectedMailboxesCount &&
-                    ` (${readyMailboxesCount} at full volume)`}{' '}
-                  • {warmupRemainingToday.toLocaleString()} of {totalWarmupCap.toLocaleString()} sends left today (UTC)
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto">
-              <Link
-                href="/campaigns"
-                className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#3382F9] px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors"
-              >
-                <span>View Campaigns</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </Link>
-              <Link
-                href="/campaigns/new"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#0A041A] to-[#3382F9] hover:from-[#1A1230] hover:to-[#2570e0] text-white text-xs font-bold shadow-md shadow-[#3382F9]/25 transition-all duration-200 border border-[#3382F9]/30"
-              >
-                <Rocket className="w-4 h-4" />
-                <span>New Campaign</span>
-              </Link>
-            </div>
-          </div>
-        </Card>
-      )
-    }
+    if (!activeCampaign) return null
 
     // --- Active / Paused / Halted Blast Banner ---
     const isRunning = activeCampaign.status === 'running'
@@ -341,26 +280,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     return (
       <Card
         ref={ref}
-        className={`relative overflow-hidden rounded-2xl border transition-all duration-300 shadow-md ${
-          isHalted
-            ? 'card-opaque border-rose-400/80 shadow-rose-500/10 ring-1 ring-rose-500/30'
-            : isRunning
-            ? 'card-opaque border-emerald-300/80 shadow-emerald-500/5 ring-1 ring-emerald-500/20'
-            : 'card-opaque border-amber-300/80 shadow-amber-500/5 ring-1 ring-amber-500/20'
-        } ${className}`}
+        className={`ops-panel ${className}`}
       >
-        {/* Animated glowing progress accent beam on top border */}
-        <div
-          className={`h-1 w-full ${
-            isHalted
-              ? 'bg-gradient-to-r from-rose-500 via-red-500 to-rose-600 animate-pulse'
-              : isRunning
-              ? 'bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500'
-              : 'bg-gradient-to-r from-amber-400 via-amber-500 to-orange-400'
-          }`}
-        />
-
-        <div className="p-5 sm:p-6 space-y-4">
+        <div className="ops-body space-y-4">
           {/* Top Row: Identity, Status Beacon & Controls */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5 min-w-0">
@@ -374,9 +296,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                 }`}
               >
                 {isHalted ? (
-                  <AlertOctagon className="w-5 h-5 text-rose-600 animate-pulse" />
+                  <AlertOctagon className="w-5 h-5 text-rose-600" />
                 ) : isRunning ? (
-                  <Rocket className="w-5 h-5 animate-pulse" />
+                  <Rocket className="w-5 h-5" />
                 ) : (
                   <Pause className="w-5 h-5" />
                 )}
@@ -388,27 +310,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                     {activeCampaign.name}
                   </h2>
 
-                  {/* Status Badge */}
-                  {isHalted ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-rose-50 text-rose-700 border border-rose-300 shadow-xs">
-                      <AlertOctagon className="w-3 h-3 text-rose-600 animate-pulse" />
-                      EMERGENCY HALTED
-                    </span>
-                  ) : isRunning ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-emerald-50 text-emerald-700 border border-emerald-300 shadow-xs">
-                      <span className="relative flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                      </span>
-                      BLASTING LIVE
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-amber-50 text-amber-700 border border-amber-300 shadow-xs">
-                      <Pause className="w-3 h-3 text-amber-600" />
-                      PAUSED
-                    </span>
-                  )}
-
+                  <span className="ops-status" data-tone={isHalted ? 'danger' : isRunning ? 'info' : 'warning'}>
+                    {isHalted ? 'Halted' : isRunning ? 'Sending' : 'Paused'}
+                  </span>
                 </div>
 
                 <p className="text-xs text-slate-500 truncate flex items-center gap-1.5">
@@ -439,7 +343,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                       <button
                         type="button"
                         onClick={handleEmergencyHalt}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-600 text-white hover:bg-rose-700 shadow-md shadow-rose-600/30 border border-rose-600 animate-pulse cursor-pointer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-600 text-white hover:bg-rose-700 shadow-md shadow-rose-600/30 border border-rose-600 cursor-pointer"
                         title="Confirm immediate halt of all mailboxes"
                       >
                         <AlertOctagon className="w-3.5 h-3.5" />
@@ -491,7 +395,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
           {isHalted && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                 <span className="font-semibold">
                   Campaign paused. Its queue stops before the next send; other campaigns are not affected.
                 </span>

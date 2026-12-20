@@ -35,12 +35,13 @@ MAILBOX_CHECKER_URL=http://100.97.72.115:8790
 MAILBOX_CHECKER_TOKEN=<same as CHECKER_TOKEN>
 ```
 
-## Pace
+## Recovery and control
 
-One probe a second across all mail servers, 20 per connection, which is about
-3,600 Google addresses an hour. When a server answers "slow down" (4xx), the
-checker pauses that server for 5 minutes, doubling up to an hour, and tries the
-address again (3 attempts). Jobs are saved in `data/` and resume after a restart.
+New jobs write an immutable header and flushed JSONL events under the private data directory. Keep existing JSON snapshots beside the journals. The worker replays both at startup, discards an incomplete trailing write and stops on corruption in an earlier event. Back up this directory before changing versions. Never commit results or the local .env.
+
+The pool retains at most five idle sessions, keyed by the preferred DNS-selected MX. A serialized lease and a shared minimum interval cover interactive and bulk work. Google hosts share a cooldown. A refusal never rotates to another host. Rate-limit backoff survives restarts. The checker does not send DATA.
+
+Use authenticated POST /jobs/{id}/pause, /resume or /cancel. GET /jobs/{id}?summary=1 reports counts and timing without the result payload. Cancel preserves completed checks. Pause stops additional work and resume continues with missing records.
 
 ## Test
 

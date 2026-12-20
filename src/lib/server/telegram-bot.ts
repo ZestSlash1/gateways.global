@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { getSupabaseAdminClient } from '@/lib/server/auth'
 
 /**
@@ -88,9 +89,9 @@ export async function getDefaultTelegramContext(): Promise<TelegramContext> {
         .eq('status', 'active')
 
       // 2. Count running campaigns
-      const { data: runningCamps } = await supabase
+      const { count: runningCamps } = await supabase
         .from('campaigns')
-        .select('id, name')
+        .select('id', { count: 'exact', head: true })
         .eq('status', 'running')
 
       // 3. Count sends today from audit_log
@@ -107,37 +108,39 @@ export async function getDefaultTelegramContext(): Promise<TelegramContext> {
         dailyTarget: 1000,
         activeMailboxes: mailboxCount ?? 16,
         activeDots: mailboxCount ?? 16,
-        runningCampaigns: runningCamps?.length ?? 0,
+        runningCampaigns: runningCamps ?? 0,
         bounceRate: '0.0%',
       }
     },
     pauseFleet: async () => {
-      const { data } = await supabase
+      const { count, error } = await supabase
         .from('campaigns')
-        .update({ status: 'paused' })
+        .update({ status: 'paused' }, { count: 'exact' })
         .eq('status', 'running')
-        .select('id')
+      if (error) throw error
 
       await supabase.from('audit_log').insert({
+        actor: 'telegram_bot',
         action: 'telegram_c2_pause',
-        detail: { count: data?.length ?? 0, source: 'telegram_bot' },
+        detail: { count: count ?? 0, source: 'telegram_bot' },
       })
 
-      return { pausedCampaigns: data?.length ?? 0, success: true }
+      return { pausedCampaigns: count ?? 0, success: true }
     },
     resumeFleet: async () => {
-      const { data } = await supabase
+      const { count, error } = await supabase
         .from('campaigns')
-        .update({ status: 'running' })
+        .update({ status: 'running' }, { count: 'exact' })
         .eq('status', 'paused')
-        .select('id')
+      if (error) throw error
 
       await supabase.from('audit_log').insert({
+        actor: 'telegram_bot',
         action: 'telegram_c2_resume',
-        detail: { count: data?.length ?? 0, source: 'telegram_bot' },
+        detail: { count: count ?? 0, source: 'telegram_bot' },
       })
 
-      return { resumedCampaigns: data?.length ?? 0, success: true }
+      return { resumedCampaigns: count ?? 0, success: true }
     },
     getDotsList: async () => {
       try {
@@ -155,13 +158,13 @@ export async function getDefaultTelegramContext(): Promise<TelegramContext> {
         console.warn('[telegram-bot] Could not load fleet agents, falling back to mailboxes:', err)
       }
 
-      const { data } = await supabase
+      const { data } = await allRows(supabase
         .from('mailboxes')
-        .select('email, label, status, sent_today')
-        .order('email', { ascending: true })
+        .select('email, status, sent_today')
+        .order('email', { ascending: true }))
 
       return ((data ?? []) as any[]).map((m) => ({
-        name: m.label || m.email.split('@')[0],
+        name: m.email.split('@')[0],
         email: m.email,
         status: m.status,
         sentToday: m.sent_today || 0,
@@ -421,5 +424,3 @@ export async function sendMissionScorecardTelegram(
   const { message, replyMarkup } = formatMissionScorecard(input)
   return sendTelegramAlert(message, replyMarkup, token, chatId)
 }
-
-

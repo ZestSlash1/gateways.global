@@ -42,7 +42,6 @@ const ALLOWED_EXACT_PATHS = new Set([
   '/manifest.webmanifest',
   '/icon.png',
   '/apple-icon.png',
-  '/api/automations',
   // Caddy's on-demand TLS check; answers only "is this a registered sending domain's link host".
   '/api/link-hosts/allowed',
 ])
@@ -56,7 +55,6 @@ const ALLOWED_PREFIXES = [
   '/api/track/',
   '/api/webhooks/',
   '/api/cron/',
-  '/api/leads/preflight',
   '/_next/',
   '/public/',
 ]

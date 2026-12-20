@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole, getSupabaseAdminClient } from '@/lib/server/auth'
 import { decideProposal } from '@/lib/server/agent-bridge'
@@ -48,14 +49,16 @@ export async function GET(req: NextRequest) {
     }
 
     // 2. Fetch fleet agents for mailbox -> persona mapping
-    const { data: fleetRows } = await supabase
+    const { data: fleetRows, error: fleetError } = await allRows(supabase
       .from('fleet_agents')
-      .select('mailbox_id, display_name')
+      .select('mailbox_id, display_name'))
 
-    const { data: mailboxes } = await supabase
+    if (fleetError) throw fleetError
+    const { data: mailboxes, error: mailboxError } = await allRows(supabase
       .from('mailboxes')
-      .select('id, email')
+      .select('id, email'))
 
+    if (mailboxError) throw mailboxError
     const mailboxToDotName = new Map<string, string>()
     const mailboxIdToName = new Map((fleetRows || []).map((f: any) => [f.mailbox_id, f.display_name]))
     for (const mb of mailboxes || []) {
@@ -66,12 +69,13 @@ export async function GET(req: NextRequest) {
     }
 
     // 3. Fetch recent proposals for reply_dispatch status matching
-    const { data: proposals } = await supabase
+    const { data: proposals, error: proposalError } = await supabase
       .from('agent_action_proposals')
       .select('id, status, payload, created_at')
       .order('created_at', { ascending: false })
       .limit(100)
 
+    if (proposalError) throw proposalError
     const proposalByFromEmail = new Map<string, { id: string; status: string; draftBody?: string }>()
     for (const p of proposals || []) {
       const payload = p.payload as any

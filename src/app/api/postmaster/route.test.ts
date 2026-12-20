@@ -38,6 +38,24 @@ test('Postmaster API: GET returns evaluation and record for gateways.global', as
   const json = await res.json()
   assert.equal(json.ok, true)
   assert.equal(json.domain, 'gateways.global')
+  assert.equal(json.evaluation.reputation, 'UNKNOWN')
+  assert.equal(json.evaluation.status, 'yellow')
+})
+
+test('Postmaster API: an observed bad reputation is red on subsequent GET', async () => {
+  const { GET, POST } = await getHandlers()
+  const seeded = await POST(new NextRequest('http://localhost:3000/api/postmaster', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-role': 'operator' },
+    body: JSON.stringify({ domain: 'bad.example.test', reputation: 'BAD' }),
+  }))
+  assert.equal(seeded.status, 200)
+  const res = await GET(new NextRequest('http://localhost:3000/api/postmaster?domain=bad.example.test', {
+    headers: { 'x-test-role': 'viewer' },
+  }))
+  assert.equal(res.status, 200)
+  const json = await res.json()
+  assert.equal(json.data.reputation, 'BAD')
   assert.equal(json.evaluation.reputation, 'BAD')
   assert.equal(json.evaluation.status, 'red')
 })

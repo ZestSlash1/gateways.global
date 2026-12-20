@@ -21,7 +21,8 @@ export async function GET(request: NextRequest) {
   const auth = await requireRole(request, 'operator')
   if (auth.errorResponse) return auth.errorResponse
 
-  const provider = getMailboxVerifier()
+  const name = request.nextUrl.searchParams.get('provider') || 'smtp-checker'
+  const provider = getMailboxVerifier(name)
   const jobId = request.nextUrl.searchParams.get('job')
 
   try {
@@ -42,6 +43,7 @@ export async function GET(request: NextRequest) {
     }
     return NextResponse.json({
       configured: Boolean(provider),
+      paidConfigured: Boolean(getMailboxVerifier('zerobounce')),
       provider: provider?.name ?? null,
       status,
       statusError,
@@ -60,6 +62,11 @@ export async function POST(request: NextRequest) {
   if (auth.errorResponse) return auth.errorResponse
 
   const body = await request.json().catch(() => ({}))
+  const name = body?.provider ?? 'smtp-checker'
+  if (!['smtp-checker', 'zerobounce'].includes(name)) return NextResponse.json({ error: 'Unknown provider' }, { status: 400 })
+  if (name === 'zerobounce' && body?.lookupOnly !== true && (body?.confirmPaid !== true || !getMailboxVerifier(name))) {
+    return NextResponse.json({ error: 'Paid verification requires a configured key and explicit confirmation.' }, { status: 400 })
+  }
   const emails: unknown[] = Array.isArray(body?.emails) ? body.emails : []
   const label = typeof body?.label === 'string' ? body.label : undefined
 
@@ -77,8 +84,8 @@ export async function POST(request: NextRequest) {
     const result = await startListVerification(
       emails,
       label,
-      { store: supabaseVerificationStore, provider: getMailboxVerifier() },
-      { lookupOnly: body?.lookupOnly === true }
+      { store: supabaseVerificationStore, provider: getMailboxVerifier(name) },
+      { lookupOnly: body?.lookupOnly === true, retryUnknown: body?.retryUnknown === true }
     )
     return NextResponse.json(result)
   } catch (err) {

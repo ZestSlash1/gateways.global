@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
 import { scanForBounces } from '@/lib/server/bounce-scanner'
-import { recordAutomationRun } from '@/lib/server/automation-runs'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
 import { scanForReplies, type ReplyScanResult } from '@/lib/server/reply-scanner'
 
 export const runtime = 'nodejs'
@@ -55,7 +55,10 @@ async function handle(req: NextRequest): Promise<NextResponse> {
 
   const url = new URL(req.url)
   const domain = url.searchParams.get('domain') || 'gateways.global'
+  return withAutomationLock('process-bounces', () => scan(domain))
+}
 
+async function scan(domain: string) {
   try {
     // Bounces first: that pass marks the bounce notices read, and the reply
     // pass then only looks at mail from people we actually emailed.

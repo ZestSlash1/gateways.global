@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react'
 import {
-  Rocket,
+  RefreshCw,
   Clock,
   Send,
   ShieldCheck,
@@ -27,6 +27,7 @@ import { useCampaignStore, type MailboxStatus } from '@/lib/campaign-store'
 import type { CampaignThrottlingSettings, CallbackPhoneSettings } from '@/lib/types/campaign-types'
 import { SpamScorePanel, type SpamCheckRequest } from '@/components/campaigns/SpamScorePanel'
 import type { SpamScoreResult } from '@/lib/spam-verdict'
+import type { SendReadinessResult } from '@/lib/readiness-check'
 
 export interface Step4ReviewScheduleProps {
   campaignName: string
@@ -48,6 +49,7 @@ export interface Step4ReviewScheduleProps {
   ) => Promise<{ success: boolean; messageId: string; error?: string; status?: number }>
   onLaunch: () => void
   isLaunching: boolean
+  launchLocked?: boolean
   domain?: string
   validationError?: string
   /** What the pre-send spam check scores (null until a mailbox is selected). */
@@ -72,12 +74,48 @@ export function Step4ReviewSchedule({
   onSendTestEmail,
   onLaunch,
   isLaunching,
+  launchLocked,
   domain = 'gateways.global',
   validationError,
   spamCheckRequest,
 }: Step4ReviewScheduleProps) {
-  const [spamResult, setSpamResult] = useState<SpamScoreResult | null>(null)
-  const spamBlocked = spamResult?.verdict === 'block'
+  const scoreKey = JSON.stringify(spamCheckRequest)
+  const [score, setScore] = useState<{ key: string; result: SpamScoreResult | null }>()
+  const spamBlocked = !spamCheckRequest || score?.key !== scoreKey || !score.result || score.result.verdict === 'block'
+  const domains = [...new Set(throttling.selectedMailboxes.map(email => email.split('@')[1]).filter(Boolean))].sort().join(',')
+  const [revision, setRevision] = useState(0)
+  const reviewKey = revision + ':' + domains
+  const [review, setReview] = useState<{ key: string; checks?: { domain: string; report: SendReadinessResult }[]; error?: string }>()
+  const current = review?.key === reviewKey ? review : undefined
+  const blocked = !current?.checks?.length || current.checks.some(check => check.report.status === 'red')
+
+  React.useEffect(() => {
+    if (!domains) return
+    const controller = new AbortController()
+    const run = async () => {
+      const checks = await Promise.all(domains.split(',').map(async domain => {
+        const res = await fetch('/api/readiness?domain=' + encodeURIComponent(domain), {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]),
+          cache: 'no-store',
+        })
+        if (!res.ok) throw new Error('Readiness unavailable for ' + domain + ' (HTTP ' + res.status + ')')
+        const body = await res.json()
+        const report = body.readiness as SendReadinessResult
+        if (!body.ok || !['green', 'yellow', 'red'].includes(report?.status) ||
+          !['dns', 'ptr', 'postmaster', 'suppression_sync'].every(id => report.items?.some(item => item.id === id))) {
+          throw new Error('Incomplete readiness report for ' + domain)
+        }
+        return { domain, report }
+      }))
+      if (!controller.signal.aborted) setReview({ key: reviewKey, checks })
+    }
+    const timer = window.setTimeout(() => {
+      void run().catch(err => {
+        if (!controller.signal.aborted) setReview({ key: reviewKey, error: err instanceof Error ? err.message : 'Readiness check failed' })
+      })
+    }, 300)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [domains, reviewKey])
   const [testEmail, setTestEmail] = useState('')
   const [isSendingTest, setIsSendingTest] = useState(false)
   const [testResult, setTestResult] = useState<string | null>(null)
@@ -137,20 +175,10 @@ export function Step4ReviewSchedule({
 
   return (
     <div className="space-y-8">
-      {/* Step Header */}
       <div>
-        <div className="flex items-center gap-2">
-          <span className="px-2.5 py-1 rounded-full text-xs font-extrabold bg-[#3382F9]/10 text-[#3382F9] border border-[#3382F9]/20">
-            Step 4 of 4
-          </span>
-          <span className="text-xs text-slate-400 font-medium">Final Review & Launch</span>
-        </div>
-        <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 mt-2">
-          Throttling, Verification & Dispatch Schedule
-        </h2>
-        <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl">
-          Review your deliverability confidence score, calibrate randomized send delays across your mailbox fleet,
-          and fire a live test preview before initiating production dispatch.
+        <h2 className="text-xl font-semibold tracking-tight">Review before launch</h2>
+        <p className="text-sm text-muted-foreground mt-1">
+          Confirm the verified audience, sending capacity and domain checks. A blocked or incomplete check prevents launch.
         </p>
       </div>
 
@@ -163,29 +191,30 @@ export function Step4ReviewSchedule({
       )}
 
       {/* 1. What will happen */}
-      <div className="p-6 rounded-3xl bg-gradient-to-r from-[#0A041A] to-[#1E1238] text-white border border-indigo-950/60 shadow-xl space-y-2">
-        <div className="text-xs font-bold text-slate-300 uppercase tracking-wider">What launching does</div>
+      <div className="ops-panel ops-body space-y-2">
+        <div className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Verified audience</div>
         <div className="text-sm">
           Queues <strong>{validLeadsCount.toLocaleString()}</strong> recipients across{' '}
           <strong>{selectedPool.length}</strong> sending mailbox{selectedPool.length === 1 ? '' : 'es'}.
           Today they can send <strong>{poolLeftToday.toLocaleString()}</strong> more (caps total{' '}
           {poolCapToday.toLocaleString()}/day, UTC).
         </div>
-        <div className="text-xs text-slate-300">
+        <div className="text-xs text-muted-foreground">
           {selectedPool.length === 0
             ? 'Select at least one mailbox that is not paused.'
+            : !poolCapToday ? 'No sending capacity available.'
             : daysAtTodaysCaps <= 1
               ? 'Everything fits in today\'s caps.'
               : `At today's caps that takes about ${daysAtTodaysCaps} days; the rest stays queued and sends as caps refresh (and grow after clean days).`}
         </div>
         {callbackPhoneSettings.phoneNumber && (
-          <div className="text-xs text-slate-300">Callback number in the email: {callbackPhoneSettings.displayFormattedNumber}</div>
+          <div className="text-xs text-muted-foreground">Callback number in the email: {callbackPhoneSettings.displayFormattedNumber}</div>
         )}
       </div>
 
       {/* 2. Throttling & Jitter Controls */}      {/* 2. Throttling & Jitter Controls */}
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs space-y-6">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="flex flex-wrap gap-2 items-center justify-between pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#3382F9]" />
@@ -293,7 +322,7 @@ export function Step4ReviewSchedule({
 
       {/* 3. Mailbox Selection Checklist */}
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="flex flex-wrap gap-2 items-center justify-between pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Server className="w-4 h-4 text-success" />
@@ -385,7 +414,7 @@ export function Step4ReviewSchedule({
 
       {/* 4. Test Email Preview Dispatcher */}
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs">
-        <SpamScorePanel request={spamCheckRequest} autoRun onResult={setSpamResult} />
+        <SpamScorePanel key={scoreKey} request={spamCheckRequest} autoRun onResult={result => setScore({ key: scoreKey, result })} />
       </div>
 
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs space-y-3">
@@ -442,9 +471,45 @@ export function Step4ReviewSchedule({
         )}
       </div>
 
+      <section className="ops-panel">
+        <div className="ops-panel-head">
+          <h2>Domain and fleet checks</h2>
+          <button type="button" className="ops-button" onClick={() => setRevision(n => n + 1)} disabled={!domains || !current}>
+            <RefreshCw size={14} />Recheck
+          </button>
+        </div>
+        <div className="ops-body space-y-3 text-sm">
+          {!domains ? <p>Select a mailbox to check its domain.</p> : !current ? <p role="status">Checking the selected domains…</p> : null}
+          {current?.error && <p className="ops-notice" role="alert" data-tone="danger">{current.error}</p>}
+          {current?.checks?.map(({domain, report}) => (
+            <details key={domain} open={report.status !== 'green'}>
+              <summary className="cursor-pointer font-semibold">
+                {domain}{' '}
+                <span className="ops-status" data-tone={report.status === 'red' ? 'danger' : report.status === 'green' ? 'success' : 'warning'}>
+                  {report.status === 'red' ? 'Blocked' : report.status === 'green' ? 'Passed' : 'Review warnings'}
+                </span>
+              </summary>
+              <ul className="divide-y mt-2">
+                {report.items.map(item => (
+                  <li key={item.id} className="flex items-start gap-3 py-2">
+                    <span className="ops-status" data-tone={item.status === 'red' ? 'danger' : item.status === 'green' ? 'success' : 'warning'}>
+                      {item.status === 'red' ? 'Blocked' : item.status === 'green' ? 'Pass' : 'Review'}
+                    </span>
+                    <div className="min-w-0 break-words">
+                      <strong>{item.title}</strong>
+                      <p className="text-xs text-muted-foreground">{item.reason || item.headline}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </div>
+      </section>
+
       {/* 5. Schedule & Final Launch Action */}
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-md space-y-6">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="flex flex-wrap gap-2 items-center justify-between pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Calendar className="w-4 h-4 text-[#3382F9]" />
@@ -473,17 +538,17 @@ export function Step4ReviewSchedule({
           <button
             type="button"
             onClick={onLaunch}
-            disabled={isLaunching || throttling.selectedMailboxes.length === 0 || spamBlocked}
-            title={spamBlocked ? 'The spam check blocked this copy. Fix the flagged items and re-check.' : undefined}
-            className="inline-flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#0A041A] via-[#1E1238] to-[#3382F9] hover:brightness-110 text-white font-extrabold text-sm shadow-xl shadow-indigo-950/25 transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+            disabled={isLaunching || launchLocked || !validLeadsCount || !selectedPool.length || !poolCapToday || spamBlocked || blocked}
+            title={spamBlocked || blocked ? 'Complete all domain and content checks first.' : undefined}
+            className="ops-button" data-variant="primary"
           >
             {isLaunching ? (
               <span>Launching…</span>
             ) : (
               <>
-                <Rocket className="w-4 h-4 text-emerald-400" />
+                <Send size={15} />
                 <span>
-                  {scheduleType === 'now' ? 'Launch Campaign Now' : 'Schedule Campaign Blast'}
+                  Launch campaign now
                 </span>
               </>
             )}

@@ -28,6 +28,7 @@ export interface RawValidationRow {
 }
 
 export interface ValidatedEmailRecord extends RawValidationRow {
+  mailboxVerified?: boolean
   id: string
   domain: string
   status: ValidationStatus
@@ -72,8 +73,8 @@ export interface BulkValidationSummary {
   counts: ValidationCounts
   uniqueDomainsChecked: number
   durationMs: number
-  hygieneScore: number // 0-100
-  hygieneGrade: 'A' | 'B' | 'C' | 'D' | 'F'
+  hygieneScore: number | null // 0-100
+  hygieneGrade: null | 'A' | 'B' | 'C' | 'D' | 'F'
   warnings: string[]
   /** False when no mailbox verifier is configured on the server. */
   mailboxVerification: { configured: boolean; provider: string | null; checked: number }
@@ -86,6 +87,8 @@ export interface BulkValidationOptions {
   domainConcurrency?: number
   /** Run the mailbox-existence pass (default true). */
   verifyMailboxes?: boolean
+  provider?: string
+  retryUnknown?: boolean
   /** Name shown on the provider's task list. */
   label?: string
   /** How often to ask the server about a running bulk job. */
@@ -394,7 +397,7 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
 
 interface VerifyJobSummary {
   id: string
-  status: 'running' | 'completed' | 'failed'
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'submitting' | 'paused'
   total: number
   checked: number
   error: string | null
@@ -413,16 +416,25 @@ export async function verifyMailboxesViaServer(
     fetchFn?: typeof fetch
     signal?: AbortSignal
     label?: string
+    provider?: string
+    retryUnknown?: boolean
     pollIntervalMs?: number
     onProgress?: (checked: number, total: number) => void
   } = {}
-): Promise<{ configured: boolean; provider: string | null; checks: Map<string, MailboxCheck>; warnings: string[] }> {
+): Promise<{ configured: boolean; provider: string | null; checks: Map<string, MailboxCheck>; excluded: Map<string, string>; warnings: string[] }> {
   const { fetchFn = fetch, signal, label, pollIntervalMs = 5000, onProgress } = opts
   const warnings: string[] = []
   const checks = new Map<string, MailboxCheck>()
+  const excluded = new Map<string, string>()
 
   const start = async (lookupOnly = false) => {
-    const data = await fetchJsonWithRetry(fetchFn, '/api/leads/verify', { emails, label, lookupOnly }, signal, 1)
+    const data = await fetchJsonWithRetry(fetchFn, '/api/leads/verify', {
+      emails, label, lookupOnly, provider: opts.provider, confirmPaid: opts.provider === 'zerobounce', retryUnknown: opts.retryUnknown && !lookupOnly,
+    }, signal, lookupOnly ? 1 : 0)
+    for (const row of data.excluded || []) {
+      excluded.set(row.email, row.source)
+      checks.delete(row.email)
+    }
     for (const c of (data.verdicts || []) as MailboxCheck[]) checks.set(c.email, c)
     for (const e of (data.errors || []) as string[]) warnings.push(`Mailbox check failed for ${e}`)
     return data as { configured: boolean; provider: string | null; jobs: VerifyJobSummary[]; pending: number }
@@ -430,7 +442,7 @@ export async function verifyMailboxesViaServer(
 
   const first = await start()
   if (!first.configured) {
-    return { configured: false, provider: null, checks, warnings }
+    return { configured: false, provider: null, checks, excluded, warnings }
   }
 
   let jobs = first.jobs || []
@@ -451,13 +463,14 @@ export async function verifyMailboxesViaServer(
             return data.job || j
           } catch (err) {
             if ((err as Error)?.name === 'AbortError') throw err
-            return j // transient; ask again next round
+            throw new Error('Progress unavailable. Check the queue for the latest saved state.')
           }
         })
       )
       onProgress?.(jobs.reduce((n, j) => n + j.checked, 0), totalInJobs)
     }
     for (const j of jobs) {
+      if (['paused', 'cancelled', 'submitting'].includes(j.status)) warnings.push('Verification ' + j.status + '. See the queue for available actions.')
       if (j.status === 'failed') warnings.push(`A verification batch failed: ${j.error || 'unknown error'}`)
     }
     // Everything finished is now cached; this returns the full set of
@@ -465,11 +478,12 @@ export async function verifyMailboxesViaServer(
     await start(true)
   }
 
-  return { configured: true, provider: first.provider, checks, warnings }
+  return { configured: true, provider: first.provider, checks, excluded, warnings }
 }
 
 /** Folds a mailbox verdict into a record checked so far by syntax/MX/suppression. */
 export function applyMailboxCheck(rec: ValidatedEmailRecord, check: MailboxCheck): void {
+  rec.mailboxVerified = check.verdict === 'deliverable'
   rec.isDisposable = rec.isDisposable || check.isDisposable
   rec.isRoleAccount = rec.isRoleAccount || check.isRoleAccount
   switch (check.verdict) {
@@ -710,6 +724,11 @@ export async function runBulkEmailValidation(
   for (const idx of dnsCandidateIndices) {
     const rec = records[idx]
     const domResult = domainStatusMap.get(rec.domain)
+    if (!domResult) {
+      rec.status = 'unverified'
+      rec.reason = 'DNS check incomplete. Retry this address.'
+      continue
+    }
     if (domResult?.mailServerStatus === 'no-mail-server') {
       rec.status = 'no-mail-server'
       rec.score = 0
@@ -787,6 +806,8 @@ export async function runBulkEmailValidation(
           fetchFn,
           signal,
           label,
+          provider: options.provider,
+          retryUnknown: options.retryUnknown,
           pollIntervalMs,
           onProgress: (done, inJobs) =>
             emit(
@@ -801,18 +822,27 @@ export async function runBulkEmailValidation(
       mailboxVerification.provider = outcome.provider
       warnings.push(...outcome.warnings)
       for (const idx of mailboxIndices) {
-        const check = outcome.checks.get(records[idx].email)
+        const record = records[idx]
+        const source = outcome.excluded.get(record.email)
+        if (source) {
+          record.status = source === 'lead' ? 'unverified' : 'suppressed'
+          record.reason = source === 'lead' ? 'Existing lead without a fresh verdict. Skipped.' : 'Excluded by ' + source + ' history.'
+          continue
+        }
+        const check = outcome.checks.get(record.email)
         if (!check) continue
         applyMailboxCheck(records[idx], check)
         mailboxVerification.checked++
       }
       if (!outcome.configured) {
         warnings.push(
-          'No mailbox verifier is configured on the server, so no mailbox was confirmed. "Unverified" addresses are well-formed with a live mail server, but about half of a consumer list can still be dead.'
+          'No mailbox verifier is configured. Only fresh cached results are available.'
         )
-      } else if (mailboxVerification.checked < total) {
+      }
+      if (outcome.excluded.size) warnings.push(outcome.excluded.size.toLocaleString() + ' existing leads, prior replies or suppressions were excluded before checking.')
+      if (mailboxVerification.checked + outcome.excluded.size < total) {
         warnings.push(
-          `${(total - mailboxVerification.checked).toLocaleString()} addresses have no mailbox verdict yet and stay "unverified".`
+          `${(total - mailboxVerification.checked - outcome.excluded.size).toLocaleString()} addresses have no mailbox verdict yet and stay "unverified".`
         )
       }
     } catch (err) {
@@ -876,8 +906,8 @@ export async function runBulkEmailValidation(
     counts,
     uniqueDomainsChecked: uniqueDomains.length,
     durationMs: Date.now() - startedAt,
-    hygieneScore,
-    hygieneGrade,
+    hygieneScore: counts.unverified || !mailboxVerification.checked ? null : hygieneScore,
+    hygieneGrade: counts.unverified || !mailboxVerification.checked ? null : hygieneGrade,
     warnings,
     mailboxVerification,
   }
@@ -894,7 +924,7 @@ export function buildCleanCsv(records: ValidatedEmailRecord[], includeRoleAccoun
   }
   const lines = ['email,first_name,last_name,company,phone,status,score']
   for (const r of records) {
-    if (!allowed.has(r.status)) continue
+    if (!allowed.has(r.status) || (r.status === 'role-account' && !r.mailboxVerified)) continue
     lines.push(
       [
         escapeCsv(r.email),
@@ -931,7 +961,7 @@ export function downloadAuditedWorkbook(summary: BulkValidationSummary, filename
     { Metric: 'Invalid Syntax', Count: summary.counts.invalidSyntax },
     { Metric: 'Exact Duplicates Removed', Count: summary.counts.duplicate },
     { Metric: 'Unique Domains Verified', Count: summary.uniqueDomainsChecked },
-    { Metric: 'List Hygiene Score', Count: `${summary.hygieneScore}% (Grade ${summary.hygieneGrade})` },
+    { Metric: 'List Hygiene Score', Count: summary.hygieneScore === null ? 'Incomplete' : `${summary.hygieneScore}% (Grade ${summary.hygieneGrade})` },
   ]
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Summary')
 

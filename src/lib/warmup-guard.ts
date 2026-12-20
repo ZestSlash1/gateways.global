@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { supabase } from './supabase'
 import { domainSendGate, type SendingDomainRecord } from './domain-ramp'
 
@@ -285,7 +286,7 @@ export async function loadSendingDomain(domain: string): Promise<SendingDomainRe
 /** Every registered sending domain except retired ones. Throws when the registry can't be read. */
 export async function listSendingDomains(): Promise<SendingDomainRecord[]> {
   if (supabase) {
-    const { data, error } = await supabase.from('sending_domains').select('*').neq('state', 'burned').order('domain')
+    const { data, error } = await allRows(supabase.from('sending_domains').select('*').neq('state', 'burned'), 'domain')
     if (error) throw new Error(`sending_domains read failed: ${error.message}`)
     return (data || []) as SendingDomainRecord[]
   }
@@ -475,10 +476,10 @@ export async function getDomainDailySent(domain: string, overrideDate?: string):
   if (supabase) {
     // Throws on a read error: a domain total that silently reads as 0 would
     // hand out the domain's whole cap again.
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('mailbox_warmup')
       .select('mailbox, sent_today, last_sent_date')
-      .ilike('mailbox', `%@${normDomain}`)
+      .ilike('mailbox', `%@${normDomain}`), 'mailbox')
     if (error) throw new Error(`mailbox_warmup read failed for ${normDomain}: ${error.message}`)
     for (const row of data || []) {
       if (!row.last_sent_date || row.last_sent_date === todayIso) {
@@ -771,13 +772,13 @@ async function mailboxesAdvancedOn(dayIso: string): Promise<Set<string>> {
   if (!supabase) return new Set()
   const next = new Date(`${dayIso}T00:00:00.000Z`)
   next.setUTCDate(next.getUTCDate() + 1)
-  const { data, error } = await supabase
+  const { data, error } = await allRows(supabase
     .from('audit_log')
     .select('detail')
     .eq('actor', 'warmup_system')
     .in('action', ['warmup_advance', 'warmup_rollback', 'warmup_hold'])
     .gte('created_at', `${dayIso}T00:00:00.000Z`)
-    .lt('created_at', next.toISOString())
+    .lt('created_at', next.toISOString()))
   if (error) throw new Error(`audit_log read failed: ${error.message}`)
   return new Set(
     (data || [])
@@ -809,7 +810,7 @@ export async function advanceDailyWarmup(
 
     // Errors throw: this used to fall through to the in-memory test store and
     // report an advance that never reached the database.
-    const { data, error } = await query
+    const { data, error } = await allRows(query, 'mailbox')
     if (error) throw new Error(`mailbox_warmup read failed: ${error.message}`)
     const advancedToday = await mailboxesAdvancedOn(todayIso)
 
@@ -1006,7 +1007,7 @@ export async function stepBackDailyWarmup(
         query = query.eq('mailbox', specificMailbox.toLowerCase().trim())
       }
 
-      const { data, error } = await query
+      const { data, error } = await allRows(query, 'mailbox')
       if (!error && data && data.length > 0) {
         for (const rawRow of data) {
           const row = rawRow as MailboxWarmupRecord
@@ -1135,4 +1136,3 @@ export async function stepBackDailyWarmup(
 
   return results
 }
-

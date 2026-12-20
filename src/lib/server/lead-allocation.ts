@@ -1,3 +1,4 @@
+import { allRows, inChunks } from '@/lib/postgrest'
 import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { FleetMissionLeadRow, MissionStatus } from './fleet-mission-service'
@@ -19,9 +20,6 @@ export interface LeadAllocation {
   dotName: string
 }
 
-// PostgREST carries `in` filters in the URL; 100 addresses stays well under proxy header limits.
-const EMAIL_CHUNK = 100
-
 export function normalizeEmail(email: string | null | undefined): string {
   return (email || '').toLowerCase().trim()
 }
@@ -40,7 +38,7 @@ const one = <T>(v: One<T>): T | null => (Array.isArray(v) ? v[0] ?? null : v)
 
 interface AllocationRow {
   status: FleetMissionLeadRow['status']
-  leads: One<{ email: string }>
+  lead_email: string
   fleet_missions: One<{
     id: string
     title: string
@@ -62,20 +60,18 @@ export async function findAllocatedEmails(
   const unique = Array.from(new Set(emails.map(normalizeEmail).filter(Boolean)))
   const allocated = new Map<string, LeadAllocation>()
 
-  for (let i = 0; i < unique.length; i += EMAIL_CHUNK) {
-    const chunk = unique.slice(i, i + EMAIL_CHUNK)
-    const { data, error } = await supabase
+  for (const chunk of inChunks(unique)) {
+    const { data, error } = await allRows(supabase
       .from('fleet_mission_leads')
-      .select('status, leads!inner(email), fleet_missions!inner(id, title, status, dot_id, fleet_agents(display_name))')
-      .in('leads.email', chunk)
+      .select('status, lead_email, fleet_missions!inner(id, title, status, dot_id, fleet_agents(display_name))')
+      .in('lead_email', chunk))
     if (error) throw new Error(`Failed to check lead allocations: ${error.message}`)
 
     for (const row of (data ?? []) as unknown as AllocationRow[]) {
-      const lead = one(row.leads)
       const mission = one(row.fleet_missions)
-      if (!lead || !mission) continue
+      if (!row.lead_email || !mission) continue
       const allocation: LeadAllocation = {
-        email: normalizeEmail(lead.email),
+        email: normalizeEmail(row.lead_email),
         leadStatus: row.status,
         missionId: mission.id,
         missionTitle: mission.title,

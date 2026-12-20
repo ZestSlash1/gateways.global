@@ -24,13 +24,13 @@ import http from 'node:http'
 import net from 'node:net'
 import dnsPromises from 'node:dns/promises'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync, truncateSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-export const VERSION = '1.0.0'
+export const VERSION = '2.0.0'
 
 // ---------------------------------------------------------------- config
 
@@ -270,21 +270,40 @@ export function createChecker(config, deps = {}) {
 
   // ---- persistence
   mkdirSync(config.dataDir, { recursive: true })
-  const jobFile = (id) => path.join(config.dataDir, `${id}.json`)
-  const saveJob = (job) => {
-    const tmp = `${jobFile(job.id)}.tmp`
-    writeFileSync(tmp, JSON.stringify(job))
-    renameSync(tmp, jobFile(job.id))
+  const journal = id => path.join(config.dataDir, id + '.jsonl')
+  const append = (id, event) => appendFileSync(journal(id), JSON.stringify(event) + '\n', { flush: true, mode: 0o600 })
+  function replay(id, apply) {
+    const bytes = readFileSync(journal(id))
+    const end = bytes.lastIndexOf(10) + 1
+    if (end < bytes.length) truncateSync(journal(id), end)
+    for (const line of bytes.subarray(0, end).toString('utf8').split('\n')) if (line) apply(JSON.parse(line))
   }
-  for (const f of readdirSync(config.dataDir)) {
-    if (!f.endsWith('.json')) continue
-    try {
-      const job = JSON.parse(readFileSync(path.join(config.dataDir, f), 'utf8'))
-      jobs.set(job.id, job)
-    } catch (err) {
-      log('Skipping unreadable job file', f, err.message)
-    }
+  const files = readdirSync(config.dataDir)
+  for (const f of files.filter(f => /^[0-9a-f-]{36}\.json$/.test(f))) {
+    const job = JSON.parse(readFileSync(path.join(config.dataDir, f), 'utf8'))
+    if (f !== job.id + '.json') throw new Error('Job filename mismatch')
+    jobs.set(job.id, job)
   }
+  for (const f of files.filter(f => /^[0-9a-f-]{36}\.jsonl$/.test(f))) {
+    const id = f.slice(0, -6)
+    replay(id, event => {
+      if (event.job) jobs.set(id, event.job)
+      const job = jobs.get(id)
+      if (!job || job.id !== id) throw new Error('Missing job header')
+      if (event.result) job.results[event.result.email] = event.result
+      if (event.state) Object.assign(job, event.state)
+    })
+  }
+  const saveJob = job => append(job.id, { state: { status: job.status, error: job.error } })
+  const group = host => /(^|\.)(google|googlemail)\.com$/i.test(host) ? 'google' : host
+  const cooldown = new Map()
+  const restoreLimit = ({ host, delay, until }) => {
+    hostBackoff.set(host, delay)
+    hostPausedUntil.set(host, until)
+    cooldown.set(group(host), Math.max(until, cooldown.get(group(host)) || 0))
+  }
+  if (files.includes('limits.jsonl')) replay('limits', restoreLimit)
+  const pausedUntil = host => Math.max(hostPausedUntil.get(host) || 0, cooldown.get(group(host)) || 0)
 
   // ---- pacing: one RCPT at a time, at least minProbeIntervalMs apart
   function pace() {
@@ -297,19 +316,17 @@ export function createChecker(config, deps = {}) {
     return turn
   }
 
-  async function waitForHost(mxHost) {
-    const until = hostPausedUntil.get(mxHost) || 0
-    const wait = until - now()
-    if (wait > 0) {
-      log(`Pausing ${Math.round(wait / 1000)}s for ${mxHost} (it asked us to slow down)`)
-      await sleep(wait)
+  async function waitForHost(mxHost, active) {
+    while (!stopped && active() && pausedUntil(mxHost) > now()) {
+      await sleep(Math.min(1000, pausedUntil(mxHost) - now()))
     }
   }
 
   function pauseHost(mxHost) {
-    const next = Math.min((hostBackoff.get(mxHost) || config.backoffMs / 2) * 2, 3600_000)
-    hostBackoff.set(mxHost, next)
-    hostPausedUntil.set(mxHost, now() + next)
+    const delay = Math.min((hostBackoff.get(mxHost) || config.backoffMs / 2) * 2, 3600_000)
+    const limit = { host: mxHost, delay, until: now() + delay }
+    restoreLimit(limit)
+    append('limits', limit)
   }
 
   // ---- DNS
@@ -351,7 +368,7 @@ export function createChecker(config, deps = {}) {
     let result
     try {
       const records = await resolveMxWithRetry(domain)
-      const sorted = (records || []).filter((r) => r.exchange).sort((a, b) => a.priority - b.priority)
+      const sorted = (records || []).filter((r) => r.exchange && r.exchange !== '.').sort((a, b) => a.priority - b.priority)
       result = sorted.length
         ? { mxHost: sorted[0].exchange.toLowerCase().replace(/\.$/, '') }
         : { verdict: 'undeliverable', providerStatus: 'no_mx', reason: 'Domain has no mail server (MX)' }
@@ -382,7 +399,7 @@ export function createChecker(config, deps = {}) {
     try {
       await expect(await conn.readReply(), 220, 'the connection')
       let r = await conn.command(`EHLO ${config.helo}`)
-      if (r.code !== 250) r = await conn.command(`HELO ${config.helo}`)
+      if (r.code >= 500) r = await conn.command(`HELO ${config.helo}`)
       await expect(r, 250, 'EHLO')
       await expect(await conn.command('MAIL FROM:<>'), 250, 'MAIL FROM')
     } catch (err) {
@@ -394,8 +411,9 @@ export function createChecker(config, deps = {}) {
   }
 
   /** One RCPT on an open session; returns the classification and reply. */
-  async function rcpt(session, email) {
+  async function rcpt(session, email, active) {
     await pace()
+    if (stopped || !active() || pausedUntil(session.mxHost) > now()) throw new Error('Suspended')
     const reply = await session.conn.command(`RCPT TO:<${email}>`)
     session.rcpts++
     return { outcome: classify(reply), reply }
@@ -426,7 +444,32 @@ export function createChecker(config, deps = {}) {
    * `onResult(email, result)` is called per address. Addresses the server
    * keeps deferring end as 'unknown' after maxAttempts.
    */
-  async function probeGroup(mxHost, emails, onResult, { catchAllDomains, interactive = false } = {}) {
+  // Use DNS-selected hosts only. A shared lease enforces the global pace
+  // and rate limits even when an interactive check overlaps a bulk job.
+  const idle = new Map()
+  function borrow(host) {
+    const slot = idle.get(host)
+    if (!slot) return null
+    clearTimeout(slot.timer)
+    idle.delete(host)
+    return slot.session.conn.closedError ? null : slot.session
+  }
+  function release(session) {
+    if (!session) return
+    if (stopped || idle.size >= 5 || idle.has(session.mxHost) ||
+        session.rcpts >= config.rcptPerConnection || pausedUntil(session.mxHost) > now()) {
+      session.conn.close()
+      return
+    }
+    const timer = setTimeout(() => {
+      idle.delete(session.mxHost)
+      session.conn.close()
+    }, 12000)
+    timer.unref()
+    idle.set(session.mxHost, { session, timer })
+  }
+  let lease = Promise.resolve()
+  async function probeGroup(mxHost, emails, onResult, { catchAllDomains, interactive = false, active = () => true } = {}) {
     const queue = emails.map((email) => ({ email, attempts: 0 }))
     let session = null
     const closeSession = () => {
@@ -434,16 +477,23 @@ export function createChecker(config, deps = {}) {
       session = null
     }
     const maxAttempts = interactive ? 1 : config.maxAttempts
-    while (queue.length > 0 && !stopped) {
+    while (queue.length > 0 && !stopped && active()) {
       const item = queue[0]
       // A single (send-time) check doesn't sit out a pause; the caller retries later.
-      if (interactive && (hostPausedUntil.get(mxHost) || 0) > now()) {
+      if (interactive && pausedUntil(mxHost) > now()) {
         onResult(item.email, result(item.email, 'unknown', 'smtp_error', `${mxHost} asked us to slow down; try again later`, { mx: mxHost }))
         queue.shift()
         continue
       }
-      await waitForHost(mxHost)
+      await waitForHost(mxHost, active)
+      if (!active() || stopped) break
+      const previous = lease
+      let unlock
+      lease = new Promise(resolve => { unlock = resolve })
+      await previous
       try {
+        if (stopped || !active() || pausedUntil(mxHost) > now()) continue
+        session = borrow(mxHost)
         if (!session || session.rcpts >= config.rcptPerConnection) {
           closeSession()
           session = await openSession(mxHost)
@@ -452,7 +502,7 @@ export function createChecker(config, deps = {}) {
         const domain = item.email.split('@')[1]
         if (catchAllDomains && !catchAllDomains.has(domain) && !NOT_CATCH_ALL.has(domain)) {
           const probe = `zz${randomBytes(6).toString('hex')}-nonexistent@${domain}`
-          const { outcome } = await rcpt(session, probe)
+          const { outcome } = await rcpt(session, probe, active)
           if (outcome === 'retry') throw new SessionError('deferred', null, true)
           catchAllDomains.set(domain, outcome === 'deliverable')
         }
@@ -461,13 +511,15 @@ export function createChecker(config, deps = {}) {
           queue.shift()
           continue
         }
-        const { outcome, reply } = await rcpt(session, item.email)
+        const { outcome, reply } = await rcpt(session, item.email, active)
         if (outcome === 'retry') throw new SessionError(`${mxHost} deferred: ${reply.code} ${reply.text}`, reply, true)
         hostBackoff.delete(mxHost)
         onResult(item.email, fromReply(item.email, outcome, reply, mxHost))
         queue.shift()
       } catch (err) {
         closeSession()
+        if (err.message === 'Suspended') continue
+        if (err.persist) throw err
         const retry = err instanceof SessionError ? err.retry : true
         item.attempts++
         log(`${mxHost}: ${err.message}`)
@@ -486,15 +538,18 @@ export function createChecker(config, deps = {}) {
             }
           }
         }
+      } finally {
+        release(session)
+        session = null
+        unlock()
       }
     }
-    closeSession()
   }
 
   /** Plans one address: either an immediate answer, or the MX host to ask. */
   async function plan(email, mxCache) {
     const domain = email.split('@')[1] || ''
-    if (!domain) return { done: result(email, 'undeliverable', 'invalid_syntax', 'Not an email address') }
+    if (!/^[^<>\s@\x00-\x1f]+@[a-z0-9.-]+$/i.test(email)) return { done: result(email, 'undeliverable', 'invalid_syntax', 'Not an email address') }
     const mx = await lookupMx(domain, mxCache)
     if (mx.verdict) return { done: result(email, mx.verdict, mx.providerStatus, mx.reason) }
     if (!mxIsProbeable(mx.mxHost, config.probeMxSuffixes)) {
@@ -517,6 +572,7 @@ export function createChecker(config, deps = {}) {
 
   function createJob(rawEmails, name) {
     const emails = Array.from(new Set((rawEmails || []).map((e) => String(e).trim().toLowerCase()).filter((e) => e.includes('@'))))
+    if (!emails.length || emails.length > 50000) throw Object.assign(new Error('Expected 1 to 50000 addresses'), { status: 400 })
     const job = {
       id: randomUUID(),
       name: String(name || '').slice(0, 120),
@@ -526,42 +582,57 @@ export function createChecker(config, deps = {}) {
       results: {},
       error: null,
     }
+    append(job.id, { job })
     jobs.set(job.id, job)
-    saveJob(job)
     wake?.()
     return job
   }
 
   function jobView(job, withResults) {
+    const results = Object.values(job.results)
+    const totals = { deliverable: 0, risky: 0, undeliverable: 0, unknown: 0, uncheckable: 0, overQuota: 0 }
+    for (const r of results) {
+      totals[r.verdict]++
+      if (['yahoo_hosted', 'not_checkable'].includes(r.providerStatus)) totals.uncheckable++
+      if (/_(4|5)\.2\.2$/.test(r.providerStatus)) totals.overQuota++
+    }
+    const current = job.status === 'running' ? job.mx : null
+    const until = current && pausedUntil(current) > now() ? pausedUntil(current) : null
+    const rate = current && !until && job.started ? (results.length - job.baseline) * 1000 / Math.max(1000, now() - job.started) : 0
     const view = {
       id: job.id,
       name: job.name,
       status: job.status,
       total: job.emails.length,
-      checked: Object.keys(job.results).length,
+      checked: results.length,
+      telemetry: { ...totals, mx: current, pausedUntil: until ? new Date(until).toISOString() : null,
+        perMinute: Math.round(rate * 60), etaSeconds: rate ? Math.ceil((job.emails.length - results.length) / rate) : null,
+        limits: [...hostPausedUntil].filter(([,deadline]) => deadline > now()).map(([host,deadline]) => ({ host, until: new Date(deadline).toISOString() })) },
       error: job.error,
       createdAt: job.createdAt,
     }
-    if (withResults && job.status === 'completed') view.results = Object.values(job.results)
+    if (withResults && ['completed', 'failed', 'cancelled'].includes(job.status)) view.results = results
     return view
   }
 
   async function runJob(job) {
     job.status = 'running'
+    const active = () => !stopped && job.status === 'running'
+    job.started = now()
+    job.baseline = Object.keys(job.results).length
+    job.mx = null
     saveJob(job)
     log(`Job ${job.id} (${job.name || 'unnamed'}): ${job.emails.length} addresses`)
     const mxCache = new Map()
     const groups = new Map()
-    let sinceSave = 0
     const record = (email, r) => {
+      if (!active()) return
+      try { append(job.id, { result: r }) }
+      catch (err) { throw Object.assign(err, { persist: true }) }
       job.results[email] = r
-      if (++sinceSave >= 50) {
-        sinceSave = 0
-        saveJob(job)
-      }
     }
     for (const email of job.emails) {
-      if (stopped) return
+      if (!active()) return
       if (job.results[email]) continue
       const p = await plan(email, mxCache)
       if (p.done) record(email, p.done)
@@ -571,12 +642,13 @@ export function createChecker(config, deps = {}) {
         groups.set(p.mxHost, list)
       }
     }
-    saveJob(job)
+    if (!active()) return
     const catchAllDomains = new Map()
     for (const [mxHost, emails] of groups) {
+      job.mx = mxHost
       emails.sort()
-      await probeGroup(mxHost, emails, record, { catchAllDomains })
-      if (stopped) return
+      await probeGroup(mxHost, emails, record, { catchAllDomains, active })
+      if (!active()) return
     }
     job.status = 'completed'
     saveJob(job)
@@ -594,6 +666,7 @@ export function createChecker(config, deps = {}) {
       try {
         await runJob(next)
       } catch (err) {
+        if (next.status !== 'running') continue
         next.status = 'failed'
         next.error = err.message
         saveJob(next)
@@ -605,9 +678,24 @@ export function createChecker(config, deps = {}) {
   return {
     verifyOne,
     createJob: (emails, name) => jobView(createJob(emails, name), false),
-    getJob: (id) => {
+    control(id, action) {
       const job = jobs.get(id)
-      return job ? jobView(job, true) : null
+      if (!job) return null
+      const states = { pause: 'paused', resume: 'waiting', cancel: 'cancelled' }
+      if (!Object.hasOwn(states, action)) throw Object.assign(new Error('Invalid action'), { status: 400 })
+      if (job.status === states[action]) return jobView(job, false)
+      if (!['waiting', 'running', 'paused'].includes(job.status) || (action === 'resume' && job.status !== 'paused')) {
+        throw Object.assign(new Error('Job state has changed'), { status: 409 })
+      }
+      const status = states[action]
+      saveJob({ id, status, error: null })
+      job.status = status
+      wake?.()
+      return jobView(job, false)
+    },
+    getJob: (id, withResults = true) => {
+      const job = jobs.get(id)
+      return job ? jobView(job, withResults) : null
     },
     health: () => ({
       ok: true,
@@ -622,6 +710,7 @@ export function createChecker(config, deps = {}) {
     start: () => workLoop(),
     stop: () => {
       stopped = true
+      for (const host of idle.keys()) borrow(host)?.conn.close()
       wake?.()
     },
   }
@@ -654,6 +743,7 @@ function readBody(req) {
 }
 
 function tokenMatches(header, token) {
+  if (!token || !/^Bearer\s+/i.test(header || '')) return false
   const given = Buffer.from(String(header || '').replace(/^Bearer\s+/i, ''))
   const want = Buffer.from(token)
   return given.length === want.length && timingSafeEqual(given, want)
@@ -666,8 +756,8 @@ export function createServer(checker, config) {
       res.end(JSON.stringify(body))
     }
     if (!tokenMatches(req.headers.authorization, config.token)) return send(401, { error: 'Unauthorized' })
-    const url = new URL(req.url, 'http://checker')
     try {
+      const url = new URL(req.url, 'http://checker')
       if (req.method === 'GET' && url.pathname === '/health') return send(200, checker.health())
       if (req.method === 'POST' && url.pathname === '/verify') {
         const body = await readBody(req)
@@ -681,9 +771,14 @@ export function createServer(checker, config) {
         if (!Array.isArray(body.emails) || body.emails.length === 0) return send(400, { error: 'emails[] required' })
         return send(201, checker.createJob(body.emails, body.name))
       }
+      const action = url.pathname.match(/^\/jobs\/([0-9a-f-]{36})\/(pause|resume|cancel)$/)
+      if (req.method === 'POST' && action) {
+        const view = checker.control(action[1], action[2])
+        return view ? send(200, view) : send(404, { error: 'Job not found' })
+      }
       const m = url.pathname.match(/^\/jobs\/([0-9a-f-]{36})$/)
       if (req.method === 'GET' && m) {
-        const job = checker.getJob(m[1])
+        const job = checker.getJob(m[1], !url.searchParams.has('summary'))
         return job ? send(200, job) : send(404, { error: 'Job not found' })
       }
       return send(404, { error: 'Not found' })
@@ -704,10 +799,10 @@ if (isMain) {
     process.exit(1)
   }
   const checker = createChecker(config)
-  checker.start()
   const server = createServer(checker, config)
   const listen = () => server.listen(config.port, config.host)
-  server.on('listening', () => {
+  server.once('listening', () => {
+    checker.start()
     console.log(`Mailbox checker ${VERSION} on http://${config.host}:${config.port} (probing MX: ${config.probeMxSuffixes.join(', ')})`)
   })
   server.on('error', (err) => {
