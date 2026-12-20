@@ -101,6 +101,7 @@ export function classifyRcptReply(reply) {
   const code = reply?.code || 0
   const enhanced = reply?.enhanced || null
   if (code >= 200 && code < 300) return 'deliverable' // 250 OK, 251 will forward
+  if (code === 452 && enhanced === '4.2.2') return 'risky' // recipient inbox out of storage, not a rate limit
   if (code >= 400 && code < 500) return 'retry' // rate limits, greylisting, busy
   if (code < 500 || code >= 600) return 'unknown' // no reply, or nonsense
 
@@ -312,11 +313,44 @@ export function createChecker(config, deps = {}) {
   }
 
   // ---- DNS
+  const TRANSIENT_DNS = new Set(['ECONNREFUSED', 'ETIMEOUT', 'ESERVFAIL', 'EAI_AGAIN', 'ECONNRESET'])
+  const fallbackResolver = deps.resolveMx
+    ? null
+    : (() => {
+        const r = new dnsPromises.Resolver({ timeout: 5000, tries: 2 })
+        r.setServers(['1.1.1.1', '8.8.8.8'])
+        return r
+      })()
+
+  async function resolveMxWithRetry(domain) {
+    let lastErr = null
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await resolveMx(domain)
+      } catch (err) {
+        if (!err || !TRANSIENT_DNS.has(err.code)) throw err
+        lastErr = err
+        log(`DNS MX transient error for ${domain} (attempt ${attempt + 1}/3): ${err.code}`)
+        if (fallbackResolver) {
+          try {
+            return await fallbackResolver.resolveMx(domain)
+          } catch (fbErr) {
+            if (!fbErr || !TRANSIENT_DNS.has(fbErr.code)) throw fbErr
+            lastErr = fbErr
+            log(`DNS MX fallback error for ${domain} (attempt ${attempt + 1}/3): ${fbErr.code}`)
+          }
+        }
+        if (attempt < 2) await sleep(250 * (attempt + 1) * (attempt + 1))
+      }
+    }
+    throw lastErr
+  }
+
   async function lookupMx(domain, cache) {
     if (cache?.has(domain)) return cache.get(domain)
     let result
     try {
-      const records = await resolveMx(domain)
+      const records = await resolveMxWithRetry(domain)
       const sorted = (records || []).filter((r) => r.exchange).sort((a, b) => a.priority - b.priority)
       result = sorted.length
         ? { mxHost: sorted[0].exchange.toLowerCase().replace(/\.$/, '') }
@@ -327,7 +361,7 @@ export function createChecker(config, deps = {}) {
           ? { verdict: 'undeliverable', providerStatus: 'no_mx', reason: 'Domain has no mail server (MX)' }
           : { verdict: 'unknown', providerStatus: 'dns_error', reason: `DNS lookup failed (${err?.code || err?.message})` }
     }
-    cache?.set(domain, result)
+    if (result.providerStatus !== 'dns_error') cache?.set(domain, result)
     return result
   }
 

@@ -33,7 +33,7 @@ export interface VerificationStore {
   updateJob(id: string, patch: Partial<Pick<VerificationJob, 'status' | 'checked' | 'error'>>): Promise<void>
 }
 
-const LOOKUP_CHUNK = 5000
+const LOOKUP_CHUNK = 1000
 const SAVE_CHUNK = 1000
 /** An open job older than this is assumed lost and gets resubmitted. */
 const OPEN_JOB_MAX_AGE_HOURS = 24
@@ -127,8 +127,9 @@ export const supabaseVerificationStore: VerificationStore = {
   },
 
   async save(checks) {
-    for (let i = 0; i < checks.length; i += SAVE_CHUNK) {
-      const rows = checks.slice(i, i + SAVE_CHUNK).map(toRow)
+    const cacheable = checks.filter((c) => c.providerStatus !== 'dns_error')
+    for (let i = 0; i < cacheable.length; i += SAVE_CHUNK) {
+      const rows = cacheable.slice(i, i + SAVE_CHUNK).map(toRow)
       const { error } = await db().from('email_verifications').upsert(rows, { onConflict: 'email' })
       if (error) throw new Error(`Saving verification results failed: ${error.message}`)
     }

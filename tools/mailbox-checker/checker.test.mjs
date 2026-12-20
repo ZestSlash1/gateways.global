@@ -106,6 +106,7 @@ test('classifyRcptReply: disabled, full, rate-limited, and servers without enhan
   const r = (line) => parseReply([line])
   assert.equal(classifyRcptReply(r('550 5.2.1 The email account that you tried to reach is disabled.')), 'undeliverable')
   assert.equal(classifyRcptReply(r('552 5.2.2 The email account that you tried to reach is over quota.')), 'risky')
+  assert.equal(classifyRcptReply(r("452 4.2.2 The recipient's inbox is out of storage space.")), 'risky')
   assert.equal(classifyRcptReply(r('450 4.2.1 The user you are trying to contact is receiving mail too quickly.')), 'retry')
   assert.equal(classifyRcptReply(r('550 5.1.10 RESOLVER.ADR.RecipientNotFound; Recipient not found by SMTP address lookup')), 'undeliverable')
   assert.equal(classifyRcptReply(r('550 5.7.25 [1.2.3.4] The IP address sending this message does not have a PTR record')), 'unknown')

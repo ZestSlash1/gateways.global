@@ -28,7 +28,11 @@ export const VERIFICATION_MAX_AGE_DAYS = 30
 /** "unknown" usually means the mail server deferred us; retry it sooner. */
 export const UNKNOWN_MAX_AGE_HOURS = 24
 
-export function isFreshCheck(check: Pick<MailboxCheck, 'verdict' | 'checkedAt'>, now = Date.now()): boolean {
+export function isFreshCheck(
+  check: Pick<MailboxCheck, 'verdict' | 'checkedAt'> & { providerStatus?: string },
+  now = Date.now()
+): boolean {
+  if (check.providerStatus === 'dns_error') return false
   const at = Date.parse(check.checkedAt)
   if (!Number.isFinite(at)) return false
   const maxAgeMs =
