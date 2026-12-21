@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 // Run: node --test tools/mailbox-checker/checker.test.mjs
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -233,4 +234,29 @@ test('421 backoff survives a restart and the job can be paused while waiting', a
     assert.equal(next.getJob(id).status, 'paused')
     next.stop()
   } finally { checker.stop(); mx.server.close() }
+})
+
+test('bulk uploads accept gzip, acknowledge counts only and reuse unfinished jobs', async () => {
+  const { mx, config, checker } = await setup()
+  const server = createServer(checker, config)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const emails = Array.from({ length: 49880 }, (_, i) => i + '@example.invalid')
+  const submit = body => fetch('http://127.0.0.1:' + server.address().port + '/jobs', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + config.token, 'Content-Encoding': 'gzip' }, body,
+  })
+  try {
+    const body = gzipSync(JSON.stringify({ emails }))
+    const first = await submit(body)
+    assert.equal(first.status, 201)
+    const ack = await first.json()
+    assert.equal(ack.total, emails.length)
+    assert.ok(ack.id)
+    assert.equal(ack.emails, undefined)
+    assert.equal((await (await submit(body)).json()).id, ack.id)
+    assert.equal((await submit(gzipSync(Buffer.alloc(17 * 1024 * 1024)))).status, 413)
+  } finally {
+    server.close()
+    checker.stop()
+    mx.server.close()
+  }
 })

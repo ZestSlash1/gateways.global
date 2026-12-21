@@ -1,4 +1,5 @@
 import 'server-only'
+import { gzipSync } from 'node:zlib'
 import { createZeroBounceProvider } from './zerobounce'
 import type { VerificationTelemetry } from '../mailbox-verdict'
 import { normalizeEmail, type MailboxCheck, type MailboxVerdict } from '@/lib/mailbox-verdict'
@@ -89,7 +90,10 @@ export function createSmtpCheckerProvider(baseUrl: string, token: string, fetchF
         signal: AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS),
       })
     } catch (err) {
-      throw new VerifierError(`Mailbox checker unreachable (is the PC on?): ${err instanceof Error ? err.message : String(err)}`)
+      if (path === '/jobs' && err instanceof Error && err.name === 'TimeoutError') {
+        throw new VerifierError('List upload timed out before confirmation. Retry unresolved to reconnect to any active copy.')
+      }
+      throw new VerifierError(`Mailbox checker unreachable: ${err instanceof Error ? err.message : String(err)}`)
     }
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
     if (!res.ok) {
@@ -111,7 +115,12 @@ export function createSmtpCheckerProvider(baseUrl: string, token: string, fetchF
     async createBulkTask(emails, label) {
       if (emails.length === 0) throw new VerifierError('No addresses to verify', false)
       if (emails.length > BULK_TASK_MAX_EMAILS) throw new VerifierError(`At most ${BULK_TASK_MAX_EMAILS} addresses per job`, false)
-      const body = await call('/jobs', { method: 'POST', body: JSON.stringify({ emails, name: label || 'Dispatch' }) })
+      const json = JSON.stringify({ emails, name: label || 'Dispatch' })
+      const compress = json.length > 32768
+      const body = await call('/jobs', {
+        method: 'POST', timeoutMs: compress ? 240_000 : REQUEST_TIMEOUT_MS,
+        ...(compress ? { headers: { 'Content-Encoding': 'gzip' }, body: new Uint8Array(gzipSync(json)) } : { body: json }),
+      })
       if (typeof body.id !== 'string') throw new VerifierError('Mailbox checker did not return a job id')
       return { taskId: body.id, submitted: Number(body.total ?? emails.length) }
     },

@@ -23,6 +23,7 @@
 import http from 'node:http'
 import net from 'node:net'
 import dnsPromises from 'node:dns/promises'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync, truncateSync } from 'node:fs'
 import os from 'node:os'
@@ -30,7 +31,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-export const VERSION = '2.0.0'
+export const VERSION = '2.1.0'
 
 // ---------------------------------------------------------------- config
 
@@ -573,6 +574,12 @@ export function createChecker(config, deps = {}) {
   function createJob(rawEmails, name) {
     const emails = Array.from(new Set((rawEmails || []).map((e) => String(e).trim().toLowerCase()).filter((e) => e.includes('@'))))
     if (!emails.length || emails.length > 50000) throw Object.assign(new Error('Expected 1 to 50000 addresses'), { status: 400 })
+    // A lost HTTP acknowledgement must not enqueue a second copy.
+    const requested = new Set(emails)
+    for (const existing of jobs.values()) {
+      if (['waiting', 'running', 'paused'].includes(existing.status) &&
+          existing.emails.length === emails.length && existing.emails.every(email => requested.has(email))) return existing
+    }
     const job = {
       id: randomUUID(),
       name: String(name || '').slice(0, 120),
@@ -733,8 +740,14 @@ function readBody(req) {
     })
     req.on('end', () => {
       try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {})
-      } catch {
+        const encoding = req.headers['content-encoding'] || 'identity'
+        if (!['identity', 'gzip'].includes(encoding)) throw Object.assign(new Error('Unsupported encoding'), { status: 415 })
+        const raw = Buffer.concat(chunks)
+        const json = encoding === 'gzip' ? gunzipSync(raw, { maxOutputLength: MAX_BODY_BYTES }) : raw
+        resolve(json.length ? JSON.parse(json.toString('utf8')) : {})
+      } catch (err) {
+        if (err.status) return reject(err)
+        if (err.code === 'ERR_BUFFER_TOO_LARGE') return reject(Object.assign(new Error('Request body too large'), { status: 413 }))
         reject(Object.assign(new Error('Body is not JSON'), { status: 400 }))
       }
     })
@@ -752,8 +765,11 @@ function tokenMatches(header, token) {
 export function createServer(checker, config) {
   return http.createServer(async (req, res) => {
     const send = (status, body) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify(body))
+      const json = JSON.stringify(body)
+      const compress = json.length > 32768 && req.headers['accept-encoding']?.split(',').some(v => v.trim() === 'gzip')
+      res.writeHead(status, { 'Content-Type': 'application/json', Vary: 'Accept-Encoding',
+        ...(compress ? { 'Content-Encoding': 'gzip' } : {}) })
+      res.end(compress ? gzipSync(json) : json)
     }
     if (!tokenMatches(req.headers.authorization, config.token)) return send(401, { error: 'Unauthorized' })
     try {

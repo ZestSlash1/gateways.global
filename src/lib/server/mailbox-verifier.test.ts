@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -96,4 +97,13 @@ test('status reports what the checker covers', async () => {
   assert.equal(s.online, true)
   assert.match(s.detail, /Google-hosted/)
   assert.match(s.detail, /1 job/)
+})
+
+test('large list uploads use compressed JSON with an intact address set', async () => {
+  const emails = Array.from({ length: 49880 }, (_, i) => i + '@example.invalid')
+  const { fn, calls } = fakeFetch(() => ({ status: 201, body: { id: 'job', total: emails.length } }))
+  await createSmtpCheckerProvider('http://checker', 'test', fn).createBulkTask(emails)
+  const init = calls[0].init!
+  assert.equal(new Headers(init.headers).get('content-encoding'), 'gzip')
+  assert.deepEqual(JSON.parse(gunzipSync(init.body as Uint8Array).toString()).emails, emails)
 })
