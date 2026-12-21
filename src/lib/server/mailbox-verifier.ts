@@ -95,7 +95,10 @@ export function createSmtpCheckerProvider(baseUrl: string, token: string, fetchF
       }
       throw new VerifierError(`Mailbox checker unreachable: ${err instanceof Error ? err.message : String(err)}`)
     }
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+    const body = (await res.json().catch(() => {
+      if (res.ok) throw new VerifierError('Incomplete response from mailbox checker')
+      return {}
+    })) as Record<string, unknown>
     if (!res.ok) {
       const reason = typeof body.error === 'string' ? body.error : `HTTP ${res.status}`
       throw new VerifierError(`Mailbox checker: ${reason}`, res.status >= 500 || res.status === 429)
@@ -131,7 +134,13 @@ export function createSmtpCheckerProvider(baseUrl: string, token: string, fetchF
 
     async getBulkTask(taskId) {
       const path = '/jobs/' + encodeURIComponent(taskId)
-      let body = await call(path + '?summary=1', { timeoutMs: 12000 })
+      // Only the read-only summary can be replayed after a transient connection loss.
+      const summary = () => call(path + '?summary=1', { timeoutMs: 12000, cache: 'no-store' })
+      let body = await summary().catch(async err => {
+        if (!(err instanceof VerifierError) || !err.retryable) throw err
+        await new Promise(resolve => setTimeout(resolve, 750))
+        return summary()
+      })
       if (['completed', 'failed', 'cancelled'].includes(String(body.status)) && !Array.isArray(body.results)) {
         body = await call(path, { timeoutMs: 180000 })
       }

@@ -1,5 +1,6 @@
 'use client'
 
+import { queueView } from './queue-view'
 import { useEffect, useState } from 'react'
 import { RefreshCw, Pause, Play, Square, RotateCcw } from 'lucide-react'
 import type { VerificationTelemetry } from '@/lib/mailbox-verdict'
@@ -37,18 +38,24 @@ export function VerificationQueue({ provider, running }: { provider: string; run
         if (!response.ok || !Array.isArray(data.jobs)) throw new Error(data.error || 'Queue unavailable')
         if (!controller.signal.aborted) {
           setJobs(data.jobs)
-          setError('')
         }
         // Refresh detached jobs too. The scheduled worker also runs with no browser open.
         const active = data.jobs.filter((j: Job) => j.status === 'running' || j.status === 'paused')
+        const failures: string[] = []
         if (!running && active.length && !document.hidden) {
           for (const job of active) {
             const result = await fetch('/api/verification/jobs', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ id: job.id, action: 'sync' }), signal: controller.signal,
             })
-            if (!result.ok) throw new Error('Could not sync the verifier. Showing the last saved progress.')
+            if (!result.ok) {
+              const detail = await result.json().catch(() => null)
+              failures.push((job.label || 'Mailbox check') + ' · ' + (detail?.error || 'Sync returned HTTP ' + result.status))
+            }
           }
+        }
+        if (!controller.signal.aborted) {
+          setError(failures.length ? failures.join(' / ') + '. Showing saved progress. Retrying automatically.' : '')
         }
       } catch (err) {
         if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Queue unavailable')
@@ -79,25 +86,29 @@ export function VerificationQueue({ provider, running }: { provider: string; run
       refresh(v => v + 1)
     }
   }
-  const visible = jobs?.filter((job, index) => expanded || index === 0 || !['completed', 'cancelled'].includes(job.status))
+  const { current, history } = queueView(jobs ?? [])
+  const visible = expanded ? [...current, ...history] : current
   return <section className="ops-panel" aria-label="Verification queue">
     <div className="ops-panel-head">
-      <div><h2>Verification queue</h2><p>Active jobs and the 12 most recent results. Checks continue when you leave.</p></div>
+      <div><h2>Verification queue</h2><p>Checks continue when you leave. History includes up to 12 recent outcomes.</p></div>
       <div className="flex gap-2">
-        {jobs && (expanded || jobs.length !== visible?.length) && <button className="ops-button" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'History (' + jobs.length + ')'}</button>}
+        {history.length > 0 && <button aria-expanded={expanded} className="ops-button" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'History (' + history.length + ')'}</button>}
         <button className="ops-button" onClick={() => refresh(v => v + 1)}><RefreshCw size={14}/> Refresh</button>
       </div>
     </div>
     {error && <div role="alert" className="ops-notice" data-tone="warning">{error}</div>}
     {notice && <div role="status" className="ops-notice" data-tone={notice.startsWith('Action failed') ? 'danger' : 'info'}>{notice}</div>}
     {!error && !jobs?.length && <p className="ops-body text-sm text-muted-foreground">{jobs ? 'No bulk checks yet. Add a list below to get started.' : 'Loading queue…'}</p>}
-    {visible?.map(job => {
+    {visible.map(job => {
       const t = job.telemetry
       const active = ['running', 'paused'].includes(job.status)
       const stale = job.status === 'running' && Date.parse(job.updatedAt) < Date.now() - 600000
       const pending = Math.max(0, job.total - job.checked)
       const unresolved = pending + (t?.unknown || 0)
       const disabled = Boolean(busy)
+      const submitting = job.status === 'submitting'
+      const preparing = active && job.status === 'running' && job.provider === 'smtp-checker' && t && !t.mx && !t.pausedUntil
+      const delayed = submitting && Date.parse(job.updatedAt) < Date.now() - 300000
       return <article className="ops-body space-y-3 border-b last:border-0" key={job.id}>
         <div className="flex flex-wrap justify-between items-center gap-3">
           <div className="min-w-0">
@@ -114,8 +125,12 @@ export function VerificationQueue({ provider, running }: { provider: string; run
               <button disabled={disabled} className="ops-button" onClick={() => act(job.id, 'retry')}><RotateCcw size={14}/> Retry unresolved</button>}
           </div>
         </div>
+        {submitting ? <p role="status" className="ops-notice" data-tone={delayed || job.error ? 'warning' : 'info'}>
+          {n(job.total)} addresses · {delayed || job.error ? 'Upload confirmation is overdue. Check the provider before retrying.' :
+            'Waiting for the checker to accept the list. Progress will appear automatically.'}
+        </p> : <>
         <div className="flex flex-wrap justify-between text-xs gap-2">
-          <strong>{n(job.checked)} / {n(job.total)} checked</strong>
+          <strong>{n(job.checked)} / {n(job.total)} processed</strong>
           <span>{active ? n(pending) + ' pending' : n(pending) + ' unchecked'}
             {active && !!t?.perMinute && ' · ' + n(t.perMinute) + '/min'}
             {active && !!t?.etaSeconds && ' · about ' + Math.ceil(t.etaSeconds / 60) + ' min left'}</span>
@@ -131,6 +146,9 @@ export function VerificationQueue({ provider, running }: { provider: string; run
           <div><dt>Uncheckable</dt><dd>{n(t.uncheckable)}</dd></div>
           <div><dt>Inconclusive</dt><dd>{n(Math.max(0, t.unknown - t.uncheckable))}</dd></div>
         </dl> : <p className="text-xs text-muted-foreground">No breakdown recorded for this job.</p>}
+        </>}
+        {preparing && <p className="text-sm text-muted-foreground">Waiting for mailbox checks. The checker lists unsupported providers first.</p>}
+        {active && t && t.uncheckable > 0 && !preparing && <p className="text-sm text-muted-foreground">Uncheckable addresses have no confirmed verdict. They are excluded from verified exports.</p>}
         {active && t?.mx && <p className="text-sm">{t.mx}{t.pausedUntil && ' · waiting until ' + clock(t.pausedUntil)}</p>}
         {t?.limits?.filter(l => l.host !== t.mx).map(l => <p className="text-sm" key={l.host}>{l.host} · waiting until {clock(l.until)}</p>)}
         {job.error && <div className="ops-notice" data-tone="warning">{job.error}</div>}

@@ -107,3 +107,18 @@ test('large list uploads use compressed JSON with an intact address set', async 
   assert.equal(new Headers(init.headers).get('content-encoding'), 'gzip')
   assert.deepEqual(JSON.parse(gunzipSync(init.body as Uint8Array).toString()).emails, emails)
 })
+
+test('summary polling retries a lost response once and never retries authorization errors', async () => {
+  for (const failure of [new TypeError('connection lost'), { status: 401, body: {} }]) {
+    let count = 0
+    const { fn } = fakeFetch(() => ++count === 1 ? failure : { body: { status: 'running', total: 49019, checked: 311 } })
+    const poll = createSmtpCheckerProvider(BASE, 'T', fn).getBulkTask('job')
+    if (failure instanceof Error) {
+      assert.equal((await poll).checked, 311)
+      assert.equal(count, 2)
+    } else {
+      await assert.rejects(poll)
+      assert.equal(count, 1)
+    }
+  }
+})
