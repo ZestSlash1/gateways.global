@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
-import { checkDomainMailAcceptance } from '@/lib/server/domain-mx-check'
+import { disposableRules } from '@/lib/server/disposable-feed'
+import { inspectDomain } from '@/lib/server/domain-mx-check'
 import { checkTypoDomain } from '@/lib/typo-domain-check'
 import { filterSuppressed } from '@/lib/suppression'
 import { batchVerifyWithReacher, ReacherVerificationResult } from '@/lib/server/reacher-client'
@@ -11,6 +12,9 @@ const DOMAIN_CHECK_CONCURRENCY = 40
 
 export interface DomainPreflightResult {
   domain: string
+  route: string
+  mailHost: string
+  disposable: boolean
   mailServerStatus: 'ok' | 'no-mail-server'
   isTypoDomain: boolean
   typoOf?: string
@@ -124,17 +128,20 @@ export async function POST(request: NextRequest) {
 
 async function checkDomains(domains: string[]): Promise<DomainPreflightResult[]> {
   const results: DomainPreflightResult[] = []
+  const rules = domains.length ? await disposableRules() : new Set<string>()
   for (let i = 0; i < domains.length; i += DOMAIN_CHECK_CONCURRENCY) {
     const batch = domains.slice(i, i + DOMAIN_CHECK_CONCURRENCY)
     const batchResults = await Promise.all(
       batch.map(async (domain): Promise<DomainPreflightResult> => {
-        const [mailServerStatus, typo] = await Promise.all([
-          checkDomainMailAcceptance(domain),
+        const [report, typo] = await Promise.all([
+          inspectDomain(domain),
           Promise.resolve(checkTypoDomain(domain)),
         ])
         return {
           domain,
-          mailServerStatus,
+          ...report,
+          disposable: rules.has(domain),
+          mailServerStatus: report.route === 'none' ? 'no-mail-server' : 'ok',
           isTypoDomain: typo.isTypo,
           typoOf: typo.typoOf,
         }

@@ -31,6 +31,8 @@ function isViewerAllowed(pathname: string): boolean {
 
 // Explicit allowlist paths and prefixes
 const ALLOWED_EXACT_PATHS = new Set([
+  '/confirm-address',
+  '/api/mailbox-confirmation',
   '/login',
   '/callback',
   '/auth/callback',

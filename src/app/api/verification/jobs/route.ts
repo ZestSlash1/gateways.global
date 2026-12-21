@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
 
 const actionSchema = z.object({
   id: z.string().uuid(),
-  action: z.enum(['pause', 'resume', 'cancel', 'retry', 'sync']),
+  action: z.enum(['review', 'pause', 'resume', 'cancel', 'retry', 'sync']),
   provider: z.enum(['smtp-checker', 'zerobounce']).optional(),
   confirmPaid: z.boolean().optional(),
 })
@@ -32,6 +32,7 @@ export async function POST(request: NextRequest) {
   try {
     const job = await store.getJob(id)
     if (!job) return Response.json({ error: 'Unknown job' }, { status: 404 })
+    if (action === 'review') return Response.json({ emails: job.emails }, { headers: { 'Cache-Control': 'private, no-store' } })
     const provider = getMailboxVerifier(action === 'retry' ? input.data.provider ?? job.provider : job.provider)
     if (!provider) return Response.json({ error: 'Provider is not configured' }, { status: 409 })
     if (action === 'retry') {

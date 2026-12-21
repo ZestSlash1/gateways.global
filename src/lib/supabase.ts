@@ -750,6 +750,15 @@ export async function fetchSuppressedEmails(emails: string[]): Promise<Map<strin
     return found
   }
 
+  if (typeof window === 'undefined' && process.env.SUPABASE_SERVICE_ROLE_KEY && wanted.length > 100) {
+    for (const batch of chunks(wanted)) {
+      const { data, error } = await supabase.rpc('suppression_batch', { p_emails: batch })
+      if (error) throw new Error('Suppression lookup failed: ' + error.message)
+      for (const row of data ?? []) found.set(row.email, row.reason)
+    }
+    return found
+  }
+
   const { data, error } = await rowsIn(wanted, batch => supabase.from('suppression_list')
     .select('email, reason').in('email', batch))
   if (error) throw new Error('Suppression lookup failed: ' + error.message)

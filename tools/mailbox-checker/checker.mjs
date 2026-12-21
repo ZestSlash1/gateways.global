@@ -31,7 +31,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-export const VERSION = '2.1.0'
+export const VERSION = '2.2.0'
 
 // ---------------------------------------------------------------- config
 
@@ -700,6 +700,16 @@ export function createChecker(config, deps = {}) {
       wake?.()
       return jobView(job, false)
     },
+    snapshot(id, offset) {
+      const job = jobs.get(id)
+      if (!job) return null
+      const results = Object.values(job.results)
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > results.length) {
+        throw Object.assign(new Error('Invalid result offset'), { status: 400 })
+      }
+      // Results are appended in journal order. Summary requests never include addresses.
+      return { id, offset, results: results.slice(offset, offset + 1000) }
+    },
     getJob: (id, withResults = true) => {
       const job = jobs.get(id)
       return job ? jobView(job, withResults) : null
@@ -794,6 +804,10 @@ export function createServer(checker, config) {
       }
       const m = url.pathname.match(/^\/jobs\/([0-9a-f-]{36})$/)
       if (req.method === 'GET' && m) {
+        if (url.searchParams.has('offset')) {
+          const page = checker.snapshot(m[1], Number(url.searchParams.get('offset')))
+          return page ? send(200, page) : send(404, { error: 'Job not found' })
+        }
         const job = checker.getJob(m[1], !url.searchParams.has('summary'))
         return job ? send(200, job) : send(404, { error: 'Job not found' })
       }

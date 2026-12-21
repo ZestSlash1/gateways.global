@@ -190,6 +190,8 @@ test('the HTTP API needs the token; a deferred single check is a 503', async () 
     assert.equal(created.status, 201)
     const { id } = await created.json()
     assert.equal((await fetch(`${base}/jobs/${id}`, { headers: auth })).status, 200)
+    assert.deepEqual(checker.snapshot(id, 0), { id, offset: 0, results: [] })
+    assert.equal((await fetch(`${base}/jobs/${id}?offset=-1`, { headers: auth })).status, 400)
   } finally {
     server.close()
     checker.stop()

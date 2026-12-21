@@ -54,6 +54,7 @@ export interface MailboxVerifierProvider {
   verifyOne(email: string): Promise<MailboxCheck>
   createBulkTask(emails: string[], label?: string): Promise<{ taskId: string; submitted: number }>
   getBulkTask(taskId: string, total?: number): Promise<BulkTaskStatus>
+  snapshot?(taskId: string, offset: number): Promise<MailboxCheck[]>
   control?(taskId: string, action: 'pause' | 'resume' | 'cancel'): Promise<void>
   getStatus(): Promise<VerifierStatus>
 }
@@ -126,6 +127,14 @@ export function createSmtpCheckerProvider(baseUrl: string, token: string, fetchF
       })
       if (typeof body.id !== 'string') throw new VerifierError('Mailbox checker did not return a job id')
       return { taskId: body.id, submitted: Number(body.total ?? emails.length) }
+    },
+
+    async snapshot(taskId, offset) {
+      const body = await call('/jobs/' + encodeURIComponent(taskId) + '?offset=' + offset, { timeoutMs: 60000, cache: 'no-store' })
+      if (body.id !== taskId || body.offset !== offset || !Array.isArray(body.results) || body.results.length > 1000) {
+        throw new VerifierError('Invalid partial result page')
+      }
+      return body.results.map(row => toMailboxCheck(row))
     },
 
     async control(taskId, action) {

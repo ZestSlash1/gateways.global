@@ -61,6 +61,7 @@ export const UNCHECKABLE_STATUSES: ReadonlySet<string> = new Set(['yahoo_hosted'
 
 export interface VerificationTelemetry {
   waiting?: boolean
+  imported?: number
   deliverable: number
   risky: number
   undeliverable: number

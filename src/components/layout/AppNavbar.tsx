@@ -30,7 +30,7 @@ export function AppNavbar() {
   const menu = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (pathname.startsWith('/visitor') || pathname === '/login') return
+    if (pathname === '/confirm-address' || pathname.startsWith('/visitor') || pathname === '/login') return
     const controller = new AbortController()
     fetch('/session', { signal: controller.signal, cache: 'no-store' })
       .then((response) => response.ok ? response.json() : null)
@@ -73,7 +73,7 @@ export function AppNavbar() {
     }
   }
 
-  if (pathname === '/login' || pathname.startsWith('/visitor') || user?.role === 'viewer') return null
+  if (pathname === '/confirm-address' || pathname === '/login' || pathname.startsWith('/visitor') || user?.role === 'viewer') return null
 
   return (
     <header className="ops-nav">

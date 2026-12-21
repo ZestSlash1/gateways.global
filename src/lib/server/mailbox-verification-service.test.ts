@@ -221,3 +221,20 @@ test('switching to paid rechecks only unresolved free verdicts and honors lookup
   await startListVerification(list, undefined, deps)
   assert.deepEqual(fake.created, [['a@yahoo.com']])
 })
+
+test('partial results become reusable while the job is running without a duplicate submission', async () => {
+  const { store, rows } = memoryStore()
+  const { provider, created, tasks } = fakeProvider()
+  const list = many(12)
+  provider.snapshot = async () => [check(list[0], 'deliverable')]
+  const deps = { provider, store, now: NOW }
+  const first = await startListVerification(list, 'list', deps)
+  const task = tasks.get('t1')!
+  task.status.checked = 1
+  task.status.telemetry = { deliverable: 1, risky: 0, undeliverable: 0, unknown: 0, uncheckable: 0, overQuota: 0 }
+  await pollVerificationJob(first.jobs[0].id, deps)
+  assert.equal(rows.size, 1)
+  const second = await startListVerification(list, 'list', deps)
+  assert.equal(second.verdicts.length, 1)
+  assert.equal(created.length, 1)
+})

@@ -29,6 +29,9 @@ export interface RawValidationRow {
 
 export interface ValidatedEmailRecord extends RawValidationRow {
   mailboxVerified?: boolean
+  mailHost?: string
+  route?: string
+  evidence?: string
   id: string
   domain: string
   status: ValidationStatus
@@ -155,11 +158,11 @@ const DISPOSABLE_DOMAINS = new Set<string>([
   'nobulk.com', 'noclickemail.com', 'nogmailspam.info', 'nomail.xl.cx',
   'nomail2me.com', 'nomorespamemails.com', 'nospam.ze.tc', 'nospam4.us',
   'nospamfor.us', 'nospamthanks.info', 'notmailinator.com', 'nowmymail.com',
-  'nurfuerspam.de', 'nus.edu.sg', 'nwldx.com', 'objectmail.com',
+  'nurfuerspam.de', 'nwldx.com', 'objectmail.com',
   'obobbo.com', 'oneoffemail.com', 'onewaymail.com', 'online.ms',
   'oopi.org', 'ordinaryamerican.net', 'otherinbox.com', 'ourklips.com',
   'outlawspam.com', 'ovpn.to', 'owlpic.com', 'pancakemail.com',
-  'pimpedupmyspace.com', 'pjjkp.com', 'plexolan.de', 'poczta.onet.pl',
+  'pimpedupmyspace.com', 'pjjkp.com', 'plexolan.de',
   'politikerclub.de', 'poofy.org', 'pookmail.com', 'privacy.net',
   'proxymail.eu', 'prtnx.com', 'punkass.com', 'putthisinyourspamdatabase.com',
   'quickinbox.com', 'rcpt.at', 'recode.me', 'recursor.net',
@@ -454,6 +457,10 @@ export async function verifyMailboxesViaServer(
   if (jobs.length > 0) {
     const totalInJobs = jobs.reduce((n, j) => n + j.total, 0)
     onProgress?.(jobs.reduce((n, j) => n + j.checked, 0), totalInJobs)
+    if (opts.provider === 'smtp-checker') {
+      warnings.push('Mailbox checks continue in the queue. Review the list again for newly saved results.')
+      return { configured: true, provider: first.provider, checks, excluded, warnings }
+    }
     while (jobs.some((j) => j.status === 'running')) {
       await abortableDelay(pollIntervalMs, signal)
       jobs = await Promise.all(
@@ -487,7 +494,19 @@ export async function verifyMailboxesViaServer(
 }
 
 /** Folds a mailbox verdict into a record checked so far by syntax/MX/suppression. */
+export function evidenceLabel(record: ValidatedEmailRecord) {
+  if (record.status === 'suppressed' || record.status === 'duplicate') return 'Excluded'
+  if (record.status === 'role-account' || record.status === 'risky' || record.status === 'likely-typo') return 'Risky'
+  if (record.mailboxVerified && record.status === 'deliverable') return 'Confirmed'
+  if (record.status === 'unverified') {
+    return record.route === 'mx' && !record.reason.startsWith('Suppression check incomplete') ? 'Domain only' : 'Inconclusive'
+  }
+  if (record.status === 'disposable' || record.status === 'reserved') return 'Excluded'
+  return 'Invalid'
+}
+
 export function applyMailboxCheck(rec: ValidatedEmailRecord, check: MailboxCheck): void {
+  rec.evidence = check.provider + ' · ' + check.checkedAt.slice(0, 10)
   rec.mailboxVerified = check.verdict === 'deliverable'
   rec.isDisposable = rec.isDisposable || check.isDisposable
   rec.isRoleAccount = rec.isRoleAccount || check.isRoleAccount
@@ -562,10 +581,13 @@ export async function runBulkEmailValidation(
 
   // Indices that survive local rejection and need server DNS + suppression verification
   const dnsCandidateIndices: number[] = []
+  const typoCache = new Map<string, ReturnType<typeof checkTypoDomain>>()
   const uniqueDomainsSet = new Set<string>()
 
   for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]
+    // Refresh only the original contact fields. Never reuse prior verdict flags.
+    const { email, firstName, lastName, company, phone } = rows[i]
+    const row = { email, firstName, lastName, company, phone }
     const cleanEmail = (row.email || '').trim().toLowerCase()
     const domain = cleanEmail.includes('@') ? cleanEmail.split('@')[1] : ''
     const free = isFreeProviderDomain(domain)
@@ -637,7 +659,11 @@ export async function runBulkEmailValidation(
       continue
     }
 
-    const typo = checkTypoDomain(domain)
+    let typo = typoCache.get(domain)
+    if (!typo) {
+      typo = checkTypoDomain(domain)
+      typoCache.set(domain, typo)
+    }
     if (typo.isTypo) {
       records[i] = {
         ...row,
@@ -677,7 +703,7 @@ export async function runBulkEmailValidation(
 
   // Pass 2: Domain-deduplicated DNS MX + RFC 7505 Null MX verification
   const uniqueDomains = Array.from(uniqueDomainsSet)
-  const domainStatusMap = new Map<string, { mailServerStatus: 'ok' | 'no-mail-server'; isTypoDomain: boolean; typoOf?: string }>()
+  const domainStatusMap = new Map<string, { mailHost?: string; route?: string; disposable?: boolean; mailServerStatus: 'ok' | 'no-mail-server'; isTypoDomain: boolean; typoOf?: string }>()
 
   if (uniqueDomains.length > 0) {
     const domainChunks: string[][] = []
@@ -702,7 +728,7 @@ export async function runBulkEmailValidation(
           )
           for (const r of data.results || []) {
             domainStatusMap.set(String(r.domain).toLowerCase(), {
-              mailServerStatus: r.mailServerStatus,
+              mailServerStatus: r.mailServerStatus, route: r.route, mailHost: r.mailHost, disposable: r.disposable,
               isTypoDomain: Boolean(r.isTypoDomain),
               typoOf: r.typoOf,
             })
@@ -729,7 +755,16 @@ export async function runBulkEmailValidation(
   for (const idx of dnsCandidateIndices) {
     const rec = records[idx]
     const domResult = domainStatusMap.get(rec.domain)
-    if (!domResult || !['ok', 'no-mail-server'].includes(domResult.mailServerStatus)) {
+    rec.mailHost = domResult?.mailHost
+    rec.route = domResult?.route
+    if (domResult?.disposable) {
+      rec.status = 'disposable'
+      rec.isDisposable = true
+      rec.reason = 'Disposable domain list match'
+      rec.score = 5
+      continue
+    }
+    if (domResult?.route === 'unknown' || !domResult || !['ok', 'no-mail-server'].includes(domResult.mailServerStatus)) {
       rec.status = 'unverified'
       rec.reason = 'DNS check incomplete. Retry this address.'
       continue
@@ -746,6 +781,9 @@ export async function runBulkEmailValidation(
       rec.typoOf = domResult.typoOf
       rec.reason = `Likely domain typo (did you mean ${domResult.typoOf}?)`
       continue
+    }
+    if (options.provider === 'hygiene') {
+      rec.reason = domResult.route === 'fallback' ? 'Address record only. Mailbox unconfirmed.' : 'Domain accepts mail routing. Mailbox unconfirmed.'
     }
     suppressionCandidateIndices.push(idx)
   }
@@ -838,6 +876,7 @@ export async function runBulkEmailValidation(
         const source = outcome.excluded.get(record.email)
         if (source) {
           record.status = source === 'lead' ? 'unverified' : 'suppressed'
+          record.evidence = 'History · ' + source
           record.reason = source === 'lead' ? 'Existing lead without a fresh verdict. Skipped.' : 'Excluded by ' + source + ' history.'
           continue
         }
@@ -986,6 +1025,9 @@ export function downloadAuditedWorkbook(summary: BulkValidationSummary, filename
     Company: r.company || '',
     Phone: r.phone || '',
     Status: r.status,
+    Evidence: evidenceLabel(r),
+    Provider: r.mailHost || '',
+    Source: r.evidence || '',
     Score: r.score,
     Reason: r.reason,
     'Suggested Domain': r.typoOf || '',

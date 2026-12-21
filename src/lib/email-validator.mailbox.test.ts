@@ -118,3 +118,15 @@ test('missing suppression results leave the affected batch unverified', async ()
   assert.equal(api.posts.length, 0)
   assert.equal(result.counts.unverified, 5)
 })
+
+test('domain routing is distinguished from mailbox evidence without launching probes', async () => {
+  const api = fakeApi({ configured: true, verdicts: {} })
+  const result = await runBulkEmailValidation([{ email: 'user@icloud.com' }], {
+    provider: 'hygiene', fetchFn: (url, init) => String(url).includes('preflight')
+      ? Promise.resolve(Response.json({ results: [{ domain: 'icloud.com', route: 'mx', mailHost: 'Apple iCloud', mailServerStatus: 'ok' }] }))
+      : api.fn(url, init),
+  })
+  assert.equal(result.records[0].mailHost, 'Apple iCloud')
+  assert.equal(result.records[0].status, 'unverified')
+  assert.equal(api.posts[0].lookupOnly, true)
+})

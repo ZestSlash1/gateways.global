@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { parseAndValidateContacts, parseContactsFile } from '@/lib/csv-importer'
 import {
+  evidenceLabel,
   parseRawEmailInput,
   runBulkEmailValidation,
   buildCleanCsv,
@@ -117,8 +118,23 @@ export default function EmailValidatorPage() {
   const [workbook, setWorkbook] = useState<{ file: File; sheets: string[] } | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [includeRoleInExport, setIncludeRoleInExport] = useState(false)
-  const [provider, setProvider] = useState('smtp-checker')
-  const [paidConfigured, setPaidConfigured] = useState(false)
+  const [provider, setProvider] = useState('hygiene')
+  const [invite, setInvite] = useState('')
+  const [inviteError, setInviteError] = useState('')
+  const resultsRef = useRef<HTMLElement>(null)
+  const createInvite = async (email: string) => {
+    setInvite('')
+    setInviteError('')
+    if (!window.confirm('Create a one-day confirmation link for ' + email + '? Only share it with the owner on request. No email will be sent now.')) return
+    try {
+      const response = await fetch('/api/mailbox-confirmation', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'invite', email }) })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error)
+      setInvite(data.url)
+    } catch (err) { setInviteError(err instanceof Error ? err.message : 'Could not create link') }
+    resultsRef.current?.scrollIntoView()
+  }
   const [verifier, setVerifier] = useState<{
     configured: boolean
     online: boolean
@@ -136,7 +152,7 @@ export default function EmailValidatorPage() {
           setVerifier({ configured: false, online: false, detail: null, error: body?.error || `HTTP ${res.status}` })
           return
         }
-        setPaidConfigured(Boolean(body.paidConfigured))
+
         setVerifier({
           configured: Boolean(body?.configured),
           online: body?.status?.online === true,
@@ -168,16 +184,14 @@ export default function EmailValidatorPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const addLeads = useLeadsStore((s) => s.addLeads)
 
-  const startValidation = async (rows: RawValidationRow[], label?: string, retryUnknown = false) => {
+  const startValidation = async (rows: RawValidationRow[], label?: string, retryUnknown = false, selected = provider) => {
     if (rows.length === 0 || rows.length > 100_000) {
       setError(rows.length ? 'This list exceeds 100,000 rows. Split it into smaller files and try again.' : 'No email addresses found. Check the column heading or choose another sheet.')
       setIsRunning(false)
       return
     }
-    if (provider === 'zerobounce' && !window.confirm('Send up to ' + rows.length.toLocaleString() + ' addresses to ZeroBounce? This uses paid credits.')) {
-      setIsRunning(false)
-      return
-    }
+    setInvite('')
+    setInviteError('')
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
@@ -197,12 +211,13 @@ export default function EmailValidatorPage() {
         suppressionBatchSize: 5000,
         domainConcurrency: 2,
         verifyMailboxes: true,
-        provider, retryUnknown,
+        provider: selected, retryUnknown,
         label: label || fileName || 'Validator',
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
       })
       setSummary(result)
+      requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ block: 'start' }))
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         setError('Stopped watching. Submitted jobs can be cancelled from the queue.')
@@ -294,7 +309,7 @@ export default function EmailValidatorPage() {
     const q = searchQuery.trim().toLowerCase()
     return summary.records.filter((r) => {
       if (statusFilter !== 'all' && r.status !== statusFilter) return false
-      if (q && !r.email.includes(q) && !(r.company || '').toLowerCase().includes(q) && !r.reason.toLowerCase().includes(q)) {
+      if (q && !r.email.includes(q) && !(r.company || '').toLowerCase().includes(q) && ![r.reason, r.mailHost, r.evidence, evidenceLabel(r)].some(v => v?.toLowerCase().includes(q))) {
         return false
       }
       return true
@@ -368,18 +383,21 @@ export default function EmailValidatorPage() {
   return (
     <div className="ops-page">
       <header className="ops-heading">
-        <div><h1>Verification</h1><p>Check list hygiene, review mailbox verdicts and export confirmed contacts.</p></div>
+        <div><h1>Verification</h1><p>Review any domain now. Run optional Google mailbox checks in the background.</p></div>
         {(summary || fileName) && !isRunning && <button className="ops-button" onClick={handleReset}>New list</button>}
       </header>
-      <VerificationQueue provider={provider} running={isRunning}/>
+      <VerificationQueue provider={provider} running={isRunning} onReview={(emails, label) => {
+        setProvider('hygiene')
+        void startValidation(emails.map(email => ({ email })), label, false, 'hygiene')
+      }}/>
       <section className="ops-panel">
         <div className="ops-panel-head">
           <div><h2>Check a list</h2><p>Syntax and MX → suppression and history → fresh cache → remaining mailboxes</p></div>
           <label className="flex items-center gap-2 text-sm font-medium">Provider
-            <select className="ops-button" disabled={isRunning} value={provider} onChange={e => setProvider(e.target.value)}>
-              <option value="hygiene">All domains · Hygiene &amp; cache</option>
-              <option value="smtp-checker">Google MX · Free</option>
-              <option value="zerobounce" disabled={!paidConfigured}>ZeroBounce · {paidConfigured ? 'Paid' : 'Key required'}</option>
+            <select className="ops-button max-w-full" disabled={isRunning} value={provider} onChange={e => setProvider(e.target.value)}>
+              <option value="hygiene">Fast review · All domains</option>
+              <option value="smtp-checker">Google MX · Background checks</option>
+
             </select>
           </label>
         </div>
@@ -515,12 +533,20 @@ export default function EmailValidatorPage() {
 
       {/* Results Dashboard */}
       {summary && (
-        <section className="space-y-5">
+        <section ref={resultsRef} className="space-y-5 scroll-mt-6">
+          {inviteError && <div className="ops-notice" data-tone="warning" role="alert">{inviteError}</div>}
+          {invite && <div className="ops-notice" data-tone="info">
+            <label>Private confirmation link · Share only with the requesting owner. They must request a code.
+              <input className="ops-field mt-2 w-full" value={invite} readOnly onFocus={e => e.target.select()} />
+            </label>
+          </div>}
           <div className="ops-panel">
             <div className="ops-panel-head">
               <div><h2>List results</h2><p>{summary.counts.total.toLocaleString()} rows · {summary.uniqueDomainsChecked.toLocaleString()} domains · {summary.counts.duplicate.toLocaleString()} duplicates · {formatDuration(summary.durationMs)}</p></div>
+              <button className="ops-button" disabled={isRunning} onClick={() => startValidation(summary.records, fileName || 'Review', false, 'hygiene')}>Refresh saved results</button>
               {provider !== 'hygiene' && summary.counts.unverified > 0 && <button className="ops-button" onClick={() => startValidation(summary.records.filter(r => r.status === 'unverified'), 'Unverified only', true)}>Retry unverified only</button>}
             </div>
+            <p className="ops-body text-sm text-muted-foreground">Domain only means a mail route exists. Only confirmed mailboxes qualify for the clean export.</p>
             <dl className="ops-metrics">
               <div><dt>Confirmed</dt><dd>{summary.counts.deliverable.toLocaleString()}</dd></div>
               <div><dt>Unverified</dt><dd>{summary.counts.unverified.toLocaleString()}</dd></div>
@@ -651,7 +677,7 @@ export default function EmailValidatorPage() {
                     setSearchQuery(e.target.value)
                     setPage(1)
                   }}
-                  placeholder="Filter by email, company, reason..."
+                  placeholder="Filter by provider, evidence, email or company"
                   className="w-full pl-8 pr-3 py-1.5 rounded-md border border-slate-200 text-xs focus:outline-none focus:border-[#3382F9]"
                 />
               </div>
@@ -663,7 +689,7 @@ export default function EmailValidatorPage() {
                   <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     <th className="py-2.5 px-4">Email</th>
                     <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4">Score</th>
+                    <th className="py-2.5 px-4">Evidence</th>
                     <th className="py-2.5 px-4">Diagnostic Reason</th>
                     <th className="py-2.5 px-4">Type</th>
                   </tr>
@@ -695,8 +721,14 @@ export default function EmailValidatorPage() {
                             {meta.label}
                           </span>
                         </td>
-                        <td className="py-2.5 px-4 font-mono font-bold text-slate-700">{rec.score}</td>
-                        <td className="py-2.5 px-4 text-slate-600">{rec.reason}</td>
+                        <td className="py-2.5 px-4 font-medium">{evidenceLabel(rec)}
+                          <div className="text-muted-foreground">{rec.mailHost}</div>
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-600">{rec.reason}
+                          {rec.evidence && <div>{rec.evidence}</div>}
+                          {rec.status === 'unverified' && rec.route === 'mx' &&
+                            <button className="ops-link block" onClick={() => createInvite(rec.email)}>Create owner link</button>}
+                        </td>
                         <td className="py-2.5 px-4 text-[11px] text-slate-500">
                           {rec.isDisposable
                             ? 'Burner'

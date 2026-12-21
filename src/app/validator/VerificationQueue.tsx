@@ -20,7 +20,7 @@ type Job = {
 const n = (value: number) => value.toLocaleString()
 const clock = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-export function VerificationQueue({ provider, running }: { provider: string; running: boolean }) {
+export function VerificationQueue({ provider, running, onReview }: { provider: string; running: boolean; onReview: (emails: string[], label: string) => void }) {
   const [jobs, setJobs] = useState<Job[]>()
   const [revision, refresh] = useState(0)
   const [error, setError] = useState('')
@@ -75,9 +75,13 @@ export function VerificationQueue({ provider, running }: { provider: string; run
     setNotice('')
     try {
       const res = await fetch('/api/verification/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, action, provider, confirmPaid: paid }) })
+        body: JSON.stringify({ id, action, provider: action === 'retry' ? provider : undefined, confirmPaid: paid }) })
       const data = await res.json()
       if (!res.ok || data.errors?.length) throw new Error(data.error || data.errors?.[0] || 'Job action failed')
+      if (action === 'review') {
+        onReview(data.emails, jobs?.find(job => job.id === id)?.label || 'Saved list')
+        return
+      }
       setNotice(action === 'retry' ? n(data.submitted) + ' queued · ' + n(data.reused) + ' current results · ' + n(data.excluded) + ' excluded by history' : 'Job ' + data.job.status)
     } catch (err) {
       setNotice('Action failed. ' + (err instanceof Error ? err.message : 'Refresh and try again.'))
@@ -117,11 +121,12 @@ export function VerificationQueue({ provider, running }: { provider: string; run
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="ops-status capitalize" data-tone={stale || job.error || t?.pausedUntil ? 'warning' : job.status === 'completed' ? 'success' : 'info'}>{stale ? 'Stale' : t?.pausedUntil ? 'Rate limited' : t?.waiting && job.status === 'running' ? 'Queued' : job.status}</span>
+            <button disabled={disabled || running} className="ops-button" onClick={() => act(job.id, 'review')}>Review now</button>
             {active && job.provider === 'smtp-checker' && <>
               <button disabled={disabled} className="ops-button" onClick={() => act(job.id, job.status === 'paused' ? 'resume' : 'pause')}>{job.status === 'paused' ? <><Play size={14}/> Resume</> : <><Pause size={14}/> Pause</>}</button>
               <button disabled={disabled} className="ops-button" data-variant="danger" onClick={() => act(job.id, 'cancel')}><Square size={13}/> Cancel</button>
             </>}
-            {provider !== 'hygiene' && !active && job.status !== 'submitting' && (unresolved > 0 || job.status === 'failed') &&
+            {provider === 'smtp-checker' && job.provider === 'smtp-checker' && !active && job.status !== 'submitting' && (unresolved > 0 || job.status === 'failed') &&
               <button disabled={disabled} className="ops-button" onClick={() => act(job.id, 'retry')}><RotateCcw size={14}/> Retry unresolved</button>}
           </div>
         </div>
@@ -133,7 +138,7 @@ export function VerificationQueue({ provider, running }: { provider: string; run
           <strong>{n(job.checked)} / {n(job.total)} processed</strong>
           <span>{active ? n(pending) + ' pending' : n(pending) + ' unchecked'}
             {active && !!t?.perMinute && ' · ' + n(t.perMinute) + '/min'}
-            {active && !!t?.etaSeconds && ' · about ' + Math.ceil(t.etaSeconds / 60) + ' min left'}</span>
+            {active && !!t?.etaSeconds && ' · about ' + (t.etaSeconds >= 3600 ? (t.etaSeconds / 3600).toFixed(1) + ' h' : Math.ceil(t.etaSeconds / 60) + ' min') + ' left for mailbox checks'}</span>
         </div>
         <div className="h-2 rounded-sm overflow-hidden bg-muted flex" role="progressbar" aria-label="Checked" aria-valuemin={0} aria-valuenow={job.checked} aria-valuemax={job.total}>
           {(t ? [t.deliverable, t.risky, t.undeliverable, t.unknown] : [job.checked]).map((count, i) =>
@@ -148,6 +153,7 @@ export function VerificationQueue({ provider, running }: { provider: string; run
         </dl> : <p className="text-xs text-muted-foreground">No breakdown recorded for this job.</p>}
         </>}
         {t?.waiting && job.status === 'running' && <p className="text-sm text-muted-foreground">The checker accepted this list. It will start after the current job.</p>}
+        {active && !!t?.imported && <p className="text-sm text-muted-foreground">{n(t.imported)} results synced. Review now to see available verdicts while checking continues.</p>}
         {preparing && <p className="text-sm text-muted-foreground">Waiting for mailbox checks. The checker lists unsupported providers first.</p>}
         {active && t && t.uncheckable > 0 && !preparing && <p className="text-sm text-muted-foreground">Uncheckable addresses have no confirmed verdict. They are excluded from verified exports.</p>}
         {active && t?.mx && <p className="text-sm">{t.mx}{t.pausedUntil && ' · waiting until ' + clock(t.pausedUntil)}</p>}

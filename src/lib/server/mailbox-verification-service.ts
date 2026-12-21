@@ -113,6 +113,15 @@ export async function startListVerification(
   }
   if (remaining.length === 0 || !provider || lookupOnly) return result
 
+  // Reopening an in-progress list after partial imports must not start a smaller duplicate.
+  if (provider.snapshot && emails.length <= BULK_TASK_MAX_EMAILS) {
+    const existing = await store.findOpenJob(hashEmailSet(emails))
+    if (existing) {
+      result.jobs.push(summarizeJob(existing))
+      return result
+    }
+  }
+
   if (remaining.length <= SINGLE_CHECK_LIMIT && provider.name !== 'zerobounce') {
     const checks = await mapLimit(remaining, SINGLE_CHECK_CONCURRENCY, async (email) => {
       try {
@@ -232,6 +241,18 @@ async function reconcile(jobId: string, { store, provider }: Deps): Promise<JobS
   }
   const status = task.state === 'paused' ? 'paused' : 'running'
   const checked = Math.max(job.checked, task.checked)
-  await store.updateJob(job.id, { status, checked, telemetry: task.telemetry, error: null }, job.status)
+  let imported = job.telemetry?.imported ?? 0
+  if (provider.snapshot && task.telemetry && checked > imported &&
+      (checked - imported >= 100 || !imported || status === 'paused')) {
+    const page = await provider.snapshot(job.providerTaskId, imported)
+    const requested = new Set(job.emails)
+    if (!page.length || imported + page.length > job.total || page.some(c => !requested.has(c.email)) || new Set(page.map(c => c.email)).size !== page.length) {
+      throw new Error('Partial results do not match the original list')
+    }
+    await store.save(page)
+    imported += page.length
+  }
+  const telemetry = task.telemetry && { ...task.telemetry, imported }
+  await store.updateJob(job.id, { status, checked, telemetry, error: null }, job.status)
   return { ...summarizeJob(job), status, checked, error: null }
 }

@@ -117,25 +117,34 @@ function db() {
   return client
 }
 
+// Bound independent read requests and keep each POST below the gateway's row cap.
+async function readBatches(emails: string[], read: (batch: string[]) => Promise<void>) {
+  const batches = chunks(emails)
+  async function worker() {
+    for (let batch = batches.next(); !batch.done; batch = batches.next()) await read(batch.value)
+  }
+  await Promise.all([worker(), worker(), worker()])
+}
+
 export const supabaseVerificationStore: VerificationStore = {
   async history(emails) {
     const history = new Map<string, string>()
-    for (const batch of chunks(emails)) {
+    await readBatches(emails, async batch => {
       const { data, error } = await db().rpc('verification_history', { p_emails: batch })
       if (error) throw new Error('History and suppression checks unavailable')
       for (const row of data || []) history.set(row.email, row.source)
-    }
+    })
     return history
   },
 
   async lookup(emails) {
     const found = new Map<string, MailboxCheck>()
-    for (const chunk of chunks(emails)) {
+    await readBatches(emails, async chunk => {
       // POST at most 1,000 unique keys. Each key can return at most one row.
       const { data, error } = await db().rpc('lookup_email_verifications', { p_emails: chunk })
       if (error) throw new Error(`Verification cache lookup failed: ${error.message}`)
       for (const row of (data || []) as CheckRow[]) found.set(row.email, fromRow(row))
-    }
+    })
     return found
   },
 
