@@ -98,3 +98,23 @@ test('without a verifier nothing is reported as deliverable', async () => {
   assert.equal(summary.mailboxVerification.configured, false)
   assert.ok(summary.warnings.some((w) => /No mailbox verifier/.test(w)))
 })
+
+test('all-domain review uses only cached verdicts and never starts a job', async () => {
+  const api = fakeApi({ configured: true, verdicts: { 'alive@yahoo.com': 'deliverable' } })
+  const result = await runBulkEmailValidation(rows, { provider: 'hygiene', fetchFn: api.fn, pollIntervalMs: 1 })
+  assert.equal(api.posts.length, 1)
+  assert.equal(api.posts[0].lookupOnly, true)
+  assert.equal(result.counts.deliverable, 1)
+  assert.equal(result.counts.unverified, 4)
+  assert.equal(api.polls(), 0)
+})
+
+test('missing suppression results leave the affected batch unverified', async () => {
+  const api = fakeApi({ configured: true, verdicts: {} })
+  const result = await runBulkEmailValidation(rows, {
+    fetchFn: (url, init) => String(url).includes('suppression-check')
+      ? Promise.resolve(Response.json({})) : api.fn(url, init),
+  })
+  assert.equal(api.posts.length, 0)
+  assert.equal(result.counts.unverified, 5)
+})

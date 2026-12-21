@@ -331,6 +331,11 @@ export function parseRawEmailInput(raw: string): RawValidationRow[] {
     } else {
       // Handle tab-separated or bare email tokens
       const tabCols = token.split('\t').map((c) => c.trim().replace(/^["']|["']$/g, ''))
+      const bare = token.split(/\s+/)
+      if (bare.length > 1 && bare.every(v => v.includes('@'))) {
+        for (const email of bare) rows.push({ email: email.toLowerCase() })
+        continue
+      }
       const emailCol = tabCols.find((c) => c.includes('@')) ?? tabCols[0]
       if (emailCol) {
         rows.push({ email: emailCol.toLowerCase().trim() })
@@ -440,7 +445,7 @@ export async function verifyMailboxesViaServer(
     return data as { configured: boolean; provider: string | null; jobs: VerifyJobSummary[]; pending: number }
   }
 
-  const first = await start()
+  const first = await start(opts.provider === 'hygiene')
   if (!first.configured) {
     return { configured: false, provider: null, checks, excluded, warnings }
   }
@@ -724,7 +729,7 @@ export async function runBulkEmailValidation(
   for (const idx of dnsCandidateIndices) {
     const rec = records[idx]
     const domResult = domainStatusMap.get(rec.domain)
-    if (!domResult) {
+    if (!domResult || !['ok', 'no-mail-server'].includes(domResult.mailServerStatus)) {
       rec.status = 'unverified'
       rec.reason = 'DNS check incomplete. Retry this address.'
       continue
@@ -747,6 +752,7 @@ export async function runBulkEmailValidation(
 
   // Pass 3: Chunked Suppression List Cross-Check (5,000 emails/request)
   const suppressedMap = new Map<string, string>()
+  const uncertain = new Set<number>()
   if (suppressionCandidateIndices.length > 0) {
     let checked = 0
     const totalToCheck = suppressionCandidateIndices.length
@@ -762,11 +768,17 @@ export async function runBulkEmailValidation(
           { domain: suppressionDomain, emails: batchEmails },
           signal
         )
-        for (const s of data.suppressed || []) {
+        if (!Array.isArray(data.suppressed)) throw new Error('Missing suppression results')
+        for (const s of data.suppressed) {
           suppressedMap.set(String(s.email).toLowerCase(), s.reason || 'suppressed')
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') throw err
+        for (const idx of sliceIndices) {
+          uncertain.add(idx)
+          records[idx].status = 'unverified'
+          records[idx].reason = 'Suppression check incomplete. Retry before verifying.'
+        }
         warnings.push(`Suppression check batch failed (${err instanceof Error ? err.message : 'network error'}).`)
       }
       checked += sliceIndices.length
@@ -794,11 +806,11 @@ export async function runBulkEmailValidation(
     checked: 0,
   }
   const mailboxIndices = suppressionCandidateIndices.filter(
-    (idx) => records[idx].status === 'unverified' || records[idx].status === 'role-account'
+    (idx) => !uncertain.has(idx) && (records[idx].status === 'unverified' || records[idx].status === 'role-account')
   )
   if (verifyMailboxes && mailboxIndices.length > 0) {
     const total = mailboxIndices.length
-    emit('mailbox', `Checking ${total.toLocaleString()} mailboxes with the verifier...`, 0, total)
+    emit('mailbox', options.provider === 'hygiene' ? 'Looking up saved mailbox verdicts…' : `Checking ${total.toLocaleString()} mailboxes with the verifier...`, 0, total)
     try {
       const outcome = await verifyMailboxesViaServer(
         mailboxIndices.map((idx) => records[idx].email),
@@ -834,7 +846,9 @@ export async function runBulkEmailValidation(
         applyMailboxCheck(records[idx], check)
         mailboxVerification.checked++
       }
-      if (!outcome.configured) {
+      if (options.provider === 'hygiene') {
+        warnings.push('All-domain review used saved verdicts only. No new mailbox checks were submitted.')
+      } else if (!outcome.configured) {
         warnings.push(
           'No mailbox verifier is configured. Only fresh cached results are available.'
         )

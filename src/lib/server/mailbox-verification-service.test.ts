@@ -206,3 +206,18 @@ test('a paused job stays resumable and a cancellation preserves partial results'
   assert.equal((await pollVerificationJob(jobs[0].id, { store, provider }))?.status, 'cancelled')
   assert.equal(rows.size, 1)
 })
+
+test('switching to paid rechecks only unresolved free verdicts and honors lookup-only', async () => {
+  const { store } = memoryStore([
+    { ...check('a@yahoo.com', 'unknown'), provider: 'smtp-checker' },
+    { ...check('b@yahoo.com', 'unknown'), provider: 'zerobounce' },
+    check('c@yahoo.com', 'deliverable'),
+  ])
+  const fake = fakeProvider()
+  const deps = { store, provider: { ...fake.provider, name: 'zerobounce' }, now: NOW }
+  const list = ['a@yahoo.com', 'b@yahoo.com', 'c@yahoo.com']
+  await startListVerification(list, undefined, deps, { lookupOnly: true })
+  assert.equal(fake.created.length, 0)
+  await startListVerification(list, undefined, deps)
+  assert.deepEqual(fake.created, [['a@yahoo.com']])
+})

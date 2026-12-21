@@ -73,11 +73,15 @@ function buildResultFromRows(rows: string[][]): ParseResult {
   }
 
   const headerTokens = nonEmptyRows[0].map((h) => (h ?? '').toString().trim().toLowerCase().replace(/['"]/g, ''))
-  const emailIdx = headerTokens.findIndex((h) => h.includes('email') || h.includes('mail'))
-  const firstNameIdx = headerTokens.findIndex((h) => h.includes('first') || h.includes('fname'))
-  const lastNameIdx = headerTokens.findIndex((h) => h.includes('last') || h.includes('lname'))
-  const phoneIdx = headerTokens.findIndex((h) => h.includes('phone') || h.includes('tel') || h.includes('cell'))
-  const companyIdx = headerTokens.findIndex((h) => h.includes('company') || h.includes('org'))
+  // A headerless Gmail/Hotmail address contains "mail" too.
+  const headerEmail = headerTokens.some(h => h.includes('@')) ? -1 : headerTokens.findIndex(h =>
+    /^(?:(?:work|business|contact|personal|primary|home|recipient|customer|office|lead|official)\s*)?e?mail(?:address|id|1)?$/i.test(h.replace(/[\s._-]/g, '')))
+  const emailIdx = headerEmail >= 0 ? headerEmail : nonEmptyRows.slice(0, 20)
+    .find(row => row.some(cell => cell?.includes('@')))?.findIndex(cell => cell?.includes('@')) ?? 0
+  const firstNameIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('first') || h.includes('fname'))
+  const lastNameIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('last') || h.includes('lname'))
+  const phoneIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('phone') || h.includes('tel') || h.includes('cell'))
+  const companyIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('company') || h.includes('org'))
 
   const seenEmails = new Set<string>()
   const contacts: ContactRecord[] = []
@@ -86,15 +90,15 @@ function buildResultFromRows(rows: string[][]): ParseResult {
   let duplicateCount = 0
 
   // If a recognizable header exists, skip row 0; otherwise treat row 0 as data.
-  const startIdx = emailIdx !== -1 ? 1 : 0
+  const startIdx = headerEmail >= 0 ? 1 : 0
 
   for (let i = startIdx; i < nonEmptyRows.length; i++) {
     const cols = nonEmptyRows[i].map((c) => (c ?? '').toString().trim().replace(/^['"]|['"]$/g, ''))
-    const emailCandidate = emailIdx !== -1 ? cols[emailIdx] : cols[0]
+    const emailCandidate = cols[emailIdx]
 
     if (!emailCandidate) continue
 
-    const cleanEmail = emailCandidate.toLowerCase().trim()
+    const cleanEmail = (emailCandidate.match(/^[^<>]*<([^<>]+)>$/)?.[1] ?? emailCandidate).toLowerCase().trim()
 
     if (!EMAIL_REGEX.test(cleanEmail)) {
       invalidCount++
@@ -173,21 +177,12 @@ function emptyParseResult(): ParseResult {
  * Parses delimited text content (CSV, TSV, or plain-text one-per-line lists).
  */
 export function parseAndValidateContacts(rawContent: string): ParseResult {
-  const lines = rawContent
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-
-  if (lines.length === 0) {
-    return emptyParseResult()
-  }
-
-  const firstLine = lines[0]
-  let delimiter = ','
-  if (firstLine.includes('\t')) delimiter = '\t'
-  else if (!firstLine.includes(',') && firstLine.includes(';')) delimiter = ';'
-
-  const rows = lines.map((line) => line.split(delimiter))
+  const text = rawContent.replace(/^\uFEFF/, '').trim()
+  if (!text) return emptyParseResult()
+  const book = XLSX.read(text, { type: 'string', raw: true })
+  const sheet = book.Sheets[book.SheetNames[0]]
+  if (!sheet) return emptyParseResult()
+  const rows = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, defval: '', raw: false, blankrows: false })
   return buildResultFromRows(rows)
 }
 

@@ -20,7 +20,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
-import { parseContactsFile } from '@/lib/csv-importer'
+import { parseAndValidateContacts, parseContactsFile } from '@/lib/csv-importer'
 import {
   parseRawEmailInput,
   runBulkEmailValidation,
@@ -114,6 +114,7 @@ export default function EmailValidatorPage() {
   const [mode, setMode] = useState<'file' | 'paste'>('file')
   const [pasteInput, setPasteInput] = useState('')
   const [fileName, setFileName] = useState<string | null>(null)
+  const [workbook, setWorkbook] = useState<{ file: File; sheets: string[] } | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [includeRoleInExport, setIncludeRoleInExport] = useState(false)
   const [provider, setProvider] = useState('smtp-checker')
@@ -168,12 +169,13 @@ export default function EmailValidatorPage() {
   const addLeads = useLeadsStore((s) => s.addLeads)
 
   const startValidation = async (rows: RawValidationRow[], label?: string, retryUnknown = false) => {
-    if (provider === 'zerobounce' && !window.confirm('Send up to ' + rows.length.toLocaleString() + ' addresses to ZeroBounce? This uses paid credits.')) {
+    if (rows.length === 0 || rows.length > 100_000) {
+      setError(rows.length ? 'This list exceeds 100,000 rows. Split it into smaller files and try again.' : 'No email addresses found. Check the column heading or choose another sheet.')
       setIsRunning(false)
       return
     }
-    if (rows.length === 0) {
-      setError('No email addresses found to validate.')
+    if (provider === 'zerobounce' && !window.confirm('Send up to ' + rows.length.toLocaleString() + ' addresses to ZeroBounce? This uses paid credits.')) {
+      setIsRunning(false)
       return
     }
     abortRef.current?.abort()
@@ -212,7 +214,8 @@ export default function EmailValidatorPage() {
     }
   }
 
-  const handleFile = async (file: File) => {
+  const handleFile = async (file: File, sheetName?: string) => {
+    setWorkbook(null)
     setError(null)
     setSummary(null)
     setFileName(file.name)
@@ -227,7 +230,20 @@ export default function EmailValidatorPage() {
       etaSeconds: null,
     })
     try {
-      const parsed = await parseContactsFile(file)
+      if (/\.txt$/i.test(file.name)) {
+        const text = await file.text()
+        if (!/^[^\r\n@]*\b(?:e[-_ ]?)?mail\b/i.test(text.trim())) {
+          await startValidation(parseRawEmailInput(text), file.name)
+          return
+        }
+      }
+      const parsed = await parseContactsFile(file, { sheetName })
+      if (!sheetName && parsed.sheetNames.length > 1) {
+        setWorkbook({ file, sheets: parsed.sheetNames })
+        setIsRunning(false)
+        setProgress(null)
+        return
+      }
       const rows: RawValidationRow[] = parsed.contacts.map((c) => ({
         email: c.email,
         firstName: c.firstName,
@@ -235,7 +251,7 @@ export default function EmailValidatorPage() {
         company: c.company,
         phone: c.phone,
       }))
-      await startValidation(rows, file.name)
+      await startValidation(rows, sheetName ? file.name + ' · ' + sheetName : file.name)
     } catch (err) {
       setIsRunning(false)
       setError(err instanceof Error ? err.message : 'Failed to parse uploaded file.')
@@ -243,8 +259,15 @@ export default function EmailValidatorPage() {
   }
 
   const handlePasteSubmit = () => {
-    const rows = parseRawEmailInput(pasteInput)
-    startValidation(rows, `${rows.length.toLocaleString()} pasted addresses`)
+    try {
+      const firstLine = pasteInput.trim().split(/\r?\n/, 1)[0]
+      const rows = !firstLine.includes('@') && /e?[-_ ]?mail/i.test(firstLine)
+        ? parseAndValidateContacts(pasteInput).contacts
+        : parseRawEmailInput(pasteInput)
+      void startValidation(rows, `${rows.length.toLocaleString()} pasted addresses`)
+    } catch {
+      setError('Could not read the pasted data. Use an email column or one address per line.')
+    }
   }
 
   const handleCancel = () => {
@@ -257,6 +280,7 @@ export default function EmailValidatorPage() {
     setProgress(null)
     setSummary(null)
     setError(null)
+    setWorkbook(null)
     setFileName(null)
     setPasteInput('')
     setSaveMessage(null)
@@ -353,6 +377,7 @@ export default function EmailValidatorPage() {
           <div><h2>Check a list</h2><p>Syntax and MX → suppression and history → fresh cache → remaining mailboxes</p></div>
           <label className="flex items-center gap-2 text-sm font-medium">Provider
             <select className="ops-button" disabled={isRunning} value={provider} onChange={e => setProvider(e.target.value)}>
+              <option value="hygiene">All domains · Hygiene &amp; cache</option>
               <option value="smtp-checker">Google MX · Free</option>
               <option value="zerobounce" disabled={!paidConfigured}>ZeroBounce · {paidConfigured ? 'Paid' : 'Key required'}</option>
             </select>
@@ -364,7 +389,7 @@ export default function EmailValidatorPage() {
               <button className="ops-button" data-variant={mode === 'file' ? 'primary' : undefined} disabled={isRunning} onClick={() => setMode('file')}><FileSpreadsheet size={15}/>Upload file</button>
               <button className="ops-button" data-variant={mode === 'paste' ? 'primary' : undefined} disabled={isRunning} onClick={() => setMode('paste')}>Paste addresses</button>
             </div>
-            <span role="status" className="text-sm text-muted-foreground">{!verifier ? 'Checking provider…' : verifier.error || verifier.detail || 'Checker offline. Cached results remain available.'}</span>
+            <span role="status" className="text-sm text-muted-foreground">{provider === 'hygiene' ? 'Checks syntax, mail routing, suppression, history and cached results. No new mailbox checks.' : !verifier ? 'Checking provider…' : verifier.error || verifier.detail || 'Checker offline. Cached results remain available.'}</span>
           </div>
         {mode === 'file' ? (
           <div
@@ -391,7 +416,7 @@ export default function EmailValidatorPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.xlsx,.xls,.txt"
+              accept=".csv,.tsv,.xlsx,.xls,.txt"
               onChange={(e) => {
                 const f = e.target.files?.[0]
                 if (f) handleFile(f)
@@ -403,7 +428,7 @@ export default function EmailValidatorPage() {
               <UploadCloud className="w-6 h-6 text-primary" />
             </div>
             <p className="text-sm font-bold text-slate-900">
-              Drop your CSV, Excel (.xlsx/.xls), or TXT lead list here — or click to browse
+              Drop your CSV, TSV, Excel (.xlsx/.xls), or TXT lead list here — or click to browse
             </p>
             <p className="text-xs text-slate-500 mt-1">
               Up to 100,000 rows. Existing leads and prior replies are skipped before any new checks.
@@ -435,6 +460,12 @@ export default function EmailValidatorPage() {
           </div>
         )}
 
+        {workbook && mode === 'file' && <div className="space-y-2">
+          <p className="text-sm font-medium">Choose a sheet from {workbook.file.name}</p>
+          <div className="flex flex-wrap gap-2">{workbook.sheets.map(name =>
+            <button key={name} type="button" className="ops-button" disabled={isRunning}
+              onClick={() => handleFile(workbook.file, name)}>{name}</button>)}</div>
+        </div>}
         {/* Live Progress Bar */}
         {isRunning && progress && (
           <div className="rounded-lg border border-blue-200/80 bg-blue-50/50 p-4 space-y-2.5">
@@ -488,7 +519,7 @@ export default function EmailValidatorPage() {
           <div className="ops-panel">
             <div className="ops-panel-head">
               <div><h2>List results</h2><p>{summary.counts.total.toLocaleString()} rows · {summary.uniqueDomainsChecked.toLocaleString()} domains · {summary.counts.duplicate.toLocaleString()} duplicates · {formatDuration(summary.durationMs)}</p></div>
-              {summary.counts.unverified > 0 && <button className="ops-button" onClick={() => startValidation(summary.records.filter(r => r.status === 'unverified'), 'Unverified only', true)}>Retry unverified only</button>}
+              {provider !== 'hygiene' && summary.counts.unverified > 0 && <button className="ops-button" onClick={() => startValidation(summary.records.filter(r => r.status === 'unverified'), 'Unverified only', true)}>Retry unverified only</button>}
             </div>
             <dl className="ops-metrics">
               <div><dt>Confirmed</dt><dd>{summary.counts.deliverable.toLocaleString()}</dd></div>
@@ -522,6 +553,15 @@ export default function EmailValidatorPage() {
             </label>
 
             <div className="flex flex-wrap items-center gap-2">
+              {summary.counts.unverified > 0 && <button type="button" className="ops-button" onClick={() => {
+                const addresses = summary.records.filter(r => r.status === 'unverified').map(r => r.email)
+                const url = URL.createObjectURL(new Blob([addresses.join('\r\n')], { type: 'text/plain;charset=utf-8' }))
+                const link = document.createElement('a')
+                link.href = url
+                link.download = 'unverified-review-only.txt'
+                link.click()
+                URL.revokeObjectURL(url)
+              }}>Download unverified TXT</button>}
               <button
                 type="button"
                 onClick={handleDownloadCsv}

@@ -331,3 +331,17 @@ test('applyDomainAudit retries a failed batch once before giving up', async (t) 
   await assert.rejects(applyDomainAudit(result), /Domain audit request failed: 503/)
   assert.equal(calls, 2)
 })
+
+test('first Gmail row is data and CSV quotes preserve column positions', () => {
+  assert.equal(parseAndValidateContacts('first@gmail.com\nsecond@yahoo.com').valid, 2)
+  const row = parseAndValidateContacts('company,email\n"Name, Inc.",user@outlook.com').contacts[0]
+  assert.equal(row.company, 'Name, Inc.')
+  assert.equal(row.email, 'user@outlook.com')
+})
+
+test('tab separated lists support work email and preserve first row without a header', () => {
+  for (const header of ['', 'Company\tWork Email\n']) {
+    const list = parseAndValidateContacts(header + 'Vendor\t<one@icloud.com>\nSecond\ttwo@outlook.com')
+    assert.deepEqual(list.contacts.map(c => c.email), ['one@icloud.com', 'two@outlook.com'])
+  }
+})

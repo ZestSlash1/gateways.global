@@ -92,8 +92,12 @@ export async function startListVerification(
   for (const email of emails) {
     const hit = cached.get(email)
     const source = history?.get(email)
+    // A free provider's unknown is not a result from the paid provider.
+    // Keep paid unknowns cached unless the operator explicitly retries them.
+    const revisitUnknown = !lookupOnly && hit?.verdict === 'unknown' &&
+      (retryUnknown || (provider?.name === 'zerobounce' && hit.provider !== provider.name))
     if (source && source !== 'lead') excluded.push({ email, source })
-    else if (hit && isFreshCheck(hit, now) && !(retryUnknown && hit.verdict === 'unknown')) verdicts.push(hit)
+    else if (hit && isFreshCheck(hit, now) && !revisitUnknown) verdicts.push(hit)
     else if (source) excluded.push({ email, source })
     else remaining.push(email)
   }

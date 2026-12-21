@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
 
   const body = await request.json().catch(() => ({}))
   const name = body?.provider ?? 'smtp-checker'
-  if (!['smtp-checker', 'zerobounce'].includes(name)) return NextResponse.json({ error: 'Unknown provider' }, { status: 400 })
+  if (!['smtp-checker', 'zerobounce', 'hygiene'].includes(name)) return NextResponse.json({ error: 'Unknown provider' }, { status: 400 })
   if (name === 'zerobounce' && body?.lookupOnly !== true && (body?.confirmPaid !== true || !getMailboxVerifier(name))) {
     return NextResponse.json({ error: 'Paid verification requires a configured key and explicit confirmation.' }, { status: 400 })
   }
@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
       emails,
       label,
       { store: supabaseVerificationStore, provider: getMailboxVerifier(name) },
-      { lookupOnly: body?.lookupOnly === true, retryUnknown: body?.retryUnknown === true }
+      { lookupOnly: name === 'hygiene' || body?.lookupOnly === true, retryUnknown: body?.retryUnknown === true }
     )
     return NextResponse.json(result)
   } catch (err) {

@@ -151,7 +151,7 @@ export function createSmtpCheckerProvider(baseUrl: string, token: string, fetchF
         taskId,
         state,
         providerState,
-        telemetry: body.telemetry as VerificationTelemetry | undefined,
+        telemetry: body.telemetry ? { ...(body.telemetry as VerificationTelemetry), waiting: state === 'waiting' } : undefined,
         total: Number(body.total ?? 0),
         checked: Number(body.checked ?? 0),
       }

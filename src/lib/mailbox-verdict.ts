@@ -60,6 +60,7 @@ export function normalizeEmail(email: unknown): string {
 export const UNCHECKABLE_STATUSES: ReadonlySet<string> = new Set(['yahoo_hosted', 'not_checkable'])
 
 export interface VerificationTelemetry {
+  waiting?: boolean
   deliverable: number
   risky: number
   undeliverable: number

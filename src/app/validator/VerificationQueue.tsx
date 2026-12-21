@@ -107,7 +107,7 @@ export function VerificationQueue({ provider, running }: { provider: string; run
       const unresolved = pending + (t?.unknown || 0)
       const disabled = Boolean(busy)
       const submitting = job.status === 'submitting'
-      const preparing = active && job.status === 'running' && job.provider === 'smtp-checker' && t && !t.mx && !t.pausedUntil
+      const preparing = !t?.waiting && active && job.status === 'running' && job.provider === 'smtp-checker' && t && !t.mx && !t.pausedUntil
       const delayed = submitting && Date.parse(job.updatedAt) < Date.now() - 300000
       return <article className="ops-body space-y-3 border-b last:border-0" key={job.id}>
         <div className="flex flex-wrap justify-between items-center gap-3">
@@ -116,12 +116,12 @@ export function VerificationQueue({ provider, running }: { provider: string; run
             <p className="text-xs mt-1 text-muted-foreground">{job.provider} · Updated {clock(job.updatedAt)}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="ops-status capitalize" data-tone={stale || job.error || t?.pausedUntil ? 'warning' : job.status === 'completed' ? 'success' : 'info'}>{stale ? 'Stale' : t?.pausedUntil ? 'Rate limited' : job.status}</span>
+            <span className="ops-status capitalize" data-tone={stale || job.error || t?.pausedUntil ? 'warning' : job.status === 'completed' ? 'success' : 'info'}>{stale ? 'Stale' : t?.pausedUntil ? 'Rate limited' : t?.waiting && job.status === 'running' ? 'Queued' : job.status}</span>
             {active && job.provider === 'smtp-checker' && <>
               <button disabled={disabled} className="ops-button" onClick={() => act(job.id, job.status === 'paused' ? 'resume' : 'pause')}>{job.status === 'paused' ? <><Play size={14}/> Resume</> : <><Pause size={14}/> Pause</>}</button>
               <button disabled={disabled} className="ops-button" data-variant="danger" onClick={() => act(job.id, 'cancel')}><Square size={13}/> Cancel</button>
             </>}
-            {!active && job.status !== 'submitting' && (unresolved > 0 || job.status === 'failed') &&
+            {provider !== 'hygiene' && !active && job.status !== 'submitting' && (unresolved > 0 || job.status === 'failed') &&
               <button disabled={disabled} className="ops-button" onClick={() => act(job.id, 'retry')}><RotateCcw size={14}/> Retry unresolved</button>}
           </div>
         </div>
@@ -147,6 +147,7 @@ export function VerificationQueue({ provider, running }: { provider: string; run
           <div><dt>Inconclusive</dt><dd>{n(Math.max(0, t.unknown - t.uncheckable))}</dd></div>
         </dl> : <p className="text-xs text-muted-foreground">No breakdown recorded for this job.</p>}
         </>}
+        {t?.waiting && job.status === 'running' && <p className="text-sm text-muted-foreground">The checker accepted this list. It will start after the current job.</p>}
         {preparing && <p className="text-sm text-muted-foreground">Waiting for mailbox checks. The checker lists unsupported providers first.</p>}
         {active && t && t.uncheckable > 0 && !preparing && <p className="text-sm text-muted-foreground">Uncheckable addresses have no confirmed verdict. They are excluded from verified exports.</p>}
         {active && t?.mx && <p className="text-sm">{t.mx}{t.pausedUntil && ' · waiting until ' + clock(t.pausedUntil)}</p>}
