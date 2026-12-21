@@ -31,7 +31,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-export const VERSION = '2.2.0'
+export const VERSION = '2.3.0'
 
 // ---------------------------------------------------------------- config
 
@@ -662,23 +662,31 @@ export function createChecker(config, deps = {}) {
     log(`Job ${job.id} completed`)
   }
 
+  // Independent planning and journals, one existing FIFO lease for all SMTP work.
+  // Keep ownership until a paused runner unwinds, even on an immediate resume.
+  const running = new Set()
+  let started = false
   async function workLoop() {
+    if (started) return
+    started = true
     while (!stopped) {
-      const next = [...jobs.values()].find((j) => j.status === 'waiting' || j.status === 'running')
-      if (!next) {
-        await new Promise((r) => (wake = r))
-        wake = null
-        continue
+      for (const next of jobs.values()) {
+        if (running.size >= 3) break
+        if (running.has(next) || !['waiting', 'running'].includes(next.status)) continue
+        running.add(next)
+        void runJob(next).catch(err => {
+          if (next.status !== 'running') return
+          next.status = 'failed'
+          next.error = err.message
+          saveJob(next)
+          log('Job ' + next.id + ' failed:', err)
+        }).catch(err => log('Could not persist failure:', err.message)).finally(() => {
+          running.delete(next)
+          wake?.()
+        })
       }
-      try {
-        await runJob(next)
-      } catch (err) {
-        if (next.status !== 'running') continue
-        next.status = 'failed'
-        next.error = err.message
-        saveJob(next)
-        log(`Job ${next.id} failed:`, err)
-      }
+      await new Promise(resolve => { wake = resolve })
+      wake = null
     }
   }
 

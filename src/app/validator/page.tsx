@@ -20,6 +20,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
+import { reviewLists, type BatchResult, type ReviewList } from '@/lib/list-batch'
 import { parseAndValidateContacts, parseContactsFile } from '@/lib/csv-importer'
 import {
   evidenceLabel,
@@ -115,6 +116,11 @@ export default function EmailValidatorPage() {
   const [mode, setMode] = useState<'file' | 'paste'>('file')
   const [pasteInput, setPasteInput] = useState('')
   const [fileName, setFileName] = useState<string | null>(null)
+  const [reviewing, setReviewing] = useState(false)
+  const [batch, setBatch] = useState<ReviewList[]>([])
+  const [reports, setReports] = useState<BatchResult | null>(null)
+  const [updates, setUpdates] = useState<Record<number, BulkValidationProgress>>({})
+  const [sheets, setSheets] = useState<{file: File; names: string[]}[]>([])
   const [workbook, setWorkbook] = useState<{ file: File; sheets: string[] } | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [includeRoleInExport, setIncludeRoleInExport] = useState(false)
@@ -296,12 +302,90 @@ export default function EmailValidatorPage() {
     setSummary(null)
     setError(null)
     setWorkbook(null)
+    setBatch([])
+    setReports(null)
+    setSheets([])
+    setUpdates({})
     setFileName(null)
     setPasteInput('')
     setSaveMessage(null)
     setStatusFilter('all')
     setSearchQuery('')
     setPage(1)
+  }
+
+  const handleFiles = async (files: File[]) => {
+    if (isRunning || !files.length) return
+    handleReset()
+    if (files.length === 1) return handleFile(files[0])
+    setFileName(files.length + ' lists')
+    setIsRunning(true)
+    const lists: ReviewList[] = []
+    const choices: typeof sheets = []
+    let total = 0
+    try {
+      for (const file of files) {
+        const text = /\.txt$/i.test(file.name) ? await file.text() : ''
+        const parsed = text && !/^[^\r\n@]*\b(?:e[-_ ]?)?mail\b/i.test(text.trim())
+          ? { contacts: parseRawEmailInput(text), sheetNames: [] }
+          : await parseContactsFile(file)
+        const names = parsed.sheetNames.length > 1 ? parsed.sheetNames : []
+        choices.push({ file, names })
+        const rows = names.length ? [] : parsed.contacts
+        if (!names.length && (!rows.length || rows.length > 100000)) throw new Error(file.name + ' needs 1 to 100,000 rows.')
+        total += rows.length
+        if (total > 300000) throw new Error('Select up to 300,000 rows per batch.')
+        lists.push({ label: file.name, rows })
+      }
+      setSheets(choices)
+      setBatch(lists)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read the selected files.')
+    } finally { setIsRunning(false) }
+  }
+
+  const chooseSheet = async (index: number, sheetName: string) => {
+    const file = sheets[index].file
+    setIsRunning(true)
+    setError(null)
+    try {
+      const { contacts } = await parseContactsFile(file, { sheetName })
+      if (!contacts.length || contacts.length > 100000) throw new Error('Select a sheet with 1 to 100,000 rows.')
+      setBatch(prev => prev.map((list, i) => i === index ? { label: file.name + ' / ' + sheetName, rows: contacts } : list))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read this sheet.')
+    } finally { setIsRunning(false) }
+  }
+
+  const viewReport = (report: BulkValidationSummary, label: string) => {
+    setSummary(report)
+    setFileName(label)
+    setSaveMessage(null)
+    setInvite('')
+    setInviteError('')
+    setSearchQuery('')
+    setStatusFilter('all')
+    setPage(1)
+  }
+
+  const runBatch = async (selected: string) => {
+    const controller = new AbortController()
+    abortRef.current = controller
+    setIsRunning(true)
+    setReviewing(true)
+    setReports(null)
+    setSummary(null)
+    setError(null)
+    setUpdates({})
+    try {
+      const result = await reviewLists(batch, { provider: selected, signal: controller.signal },
+        (i, p) => setUpdates(prev => ({ ...prev, [i]: p })))
+      setReports(result)
+      viewReport(result.combined, 'Combined lists')
+    } catch (err) {
+      controller.abort()
+      setError(err instanceof Error && err.name !== 'AbortError' ? err.message : 'Review stopped. Accepted jobs remain in the queue.')
+    } finally { setIsRunning(false); setReviewing(false) }
   }
 
   const filteredRecords = useMemo(() => {
@@ -330,7 +414,7 @@ export default function EmailValidatorPage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `clean-leads-${new Date().toISOString().slice(0, 10)}.csv`
+    a.download = (batch.length ? fileName?.replace(/[^\w.-]+/g, '-') + '-' : '') + `clean-leads-${new Date().toISOString().slice(0, 10)}.csv`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -387,6 +471,7 @@ export default function EmailValidatorPage() {
         {(summary || fileName) && !isRunning && <button className="ops-button" onClick={handleReset}>New list</button>}
       </header>
       <VerificationQueue provider={provider} running={isRunning} onReview={(emails, label) => {
+        handleReset()
         setProvider('hygiene')
         void startValidation(emails.map(email => ({ email })), label, false, 'hygiene')
       }}/>
@@ -405,7 +490,7 @@ export default function EmailValidatorPage() {
           <div className="flex items-center justify-between flex-wrap gap-3">
             <div className="flex gap-2">
               <button className="ops-button" data-variant={mode === 'file' ? 'primary' : undefined} disabled={isRunning} onClick={() => setMode('file')}><FileSpreadsheet size={15}/>Upload file</button>
-              <button className="ops-button" data-variant={mode === 'paste' ? 'primary' : undefined} disabled={isRunning} onClick={() => setMode('paste')}>Paste addresses</button>
+              <button className="ops-button" data-variant={mode === 'paste' ? 'primary' : undefined} disabled={isRunning} onClick={() => { if (batch.length) handleReset(); setMode('paste') }}>Paste addresses</button>
             </div>
             <span role="status" className="text-sm text-muted-foreground">{provider === 'hygiene' ? 'Checks syntax, mail routing, suppression, history and cached results. No new mailbox checks.' : !verifier ? 'Checking provider…' : verifier.error || verifier.detail || 'Checker offline. Cached results remain available.'}</span>
           </div>
@@ -421,8 +506,7 @@ export default function EmailValidatorPage() {
             onDrop={(e) => {
               e.preventDefault()
               setIsDragging(false)
-              const dropped = e.dataTransfer.files?.[0]
-              if (dropped && !isRunning) handleFile(dropped)
+              void handleFiles(Array.from(e.dataTransfer.files))
             }}
             onClick={() => !isRunning && fileInputRef.current?.click()}
             className={`border-2 border-dashed rounded-lg p-8 sm:p-10 text-center transition-all cursor-pointer ${
@@ -433,11 +517,10 @@ export default function EmailValidatorPage() {
           >
             <input
               ref={fileInputRef}
-              type="file"
+              type="file" multiple
               accept=".csv,.tsv,.xlsx,.xls,.txt"
               onChange={(e) => {
-                const f = e.target.files?.[0]
-                if (f) handleFile(f)
+                void handleFiles(Array.from(e.target.files ?? []))
                 e.target.value = ''
               }}
               className="hidden"
@@ -446,10 +529,10 @@ export default function EmailValidatorPage() {
               <UploadCloud className="w-6 h-6 text-primary" />
             </div>
             <p className="text-sm font-bold text-slate-900">
-              Drop your CSV, TSV, Excel (.xlsx/.xls), or TXT lead list here — or click to browse
+              Drop one or more CSV, TSV, Excel or TXT files here or click to browse
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Up to 100,000 rows. Existing leads and prior replies are skipped before any new checks.
+              100,000 rows per file, 300,000 per batch. Up to three reviews at once. Existing leads and prior replies are skipped before any new checks.
             </p>
           </div>
         ) : (
@@ -483,6 +566,31 @@ export default function EmailValidatorPage() {
           <div className="flex flex-wrap gap-2">{workbook.sheets.map(name =>
             <button key={name} type="button" className="ops-button" disabled={isRunning}
               onClick={() => handleFile(workbook.file, name)}>{name}</button>)}</div>
+        </div>}
+        {batch.length > 0 && <div className="ops-body space-y-3">
+          <div className="flex flex-wrap gap-2 items-center">
+            <strong>{batch.length} lists</strong>
+            <button className="ops-button" data-variant="primary" disabled={isRunning || batch.some(l => !l.rows.length)}
+              onClick={() => void runBatch(provider)}>{provider === 'hygiene' ? 'Review all lists' : 'Start background checks'}</button>
+            {reviewing && <button className="ops-button" onClick={() => abortRef.current?.abort()}>Stop review</button>}
+            {reports && <>
+              <button className="ops-button" onClick={() => viewReport(reports.combined, 'Combined lists')}>View combined results</button>
+              {provider !== 'hygiene' && <button className="ops-button" onClick={() => void runBatch('hygiene')}>Refresh all saved results</button>}
+            </>}
+          </div>
+          <p className="text-sm text-muted-foreground">Shared addresses are checked once. Choose a result below to export it. Background jobs share one checking rate and continue in the queue.</p>
+          {batch.map((list, i) => <div key={i} className="flex flex-wrap gap-2 items-center border-t pt-2 text-sm">
+            <span className="flex-1 break-all">{list.label}</span>
+            {sheets[i].names.length > 0 && !reports && <select className="ops-button" disabled={isRunning}
+              aria-label={'Worksheet for ' + sheets[i].file.name} value={list.rows.length ? list.label.slice(sheets[i].file.name.length + 3) : ''}
+              onChange={e => void chooseSheet(i, e.target.value)}>
+              <option value="" disabled>Choose sheet</option>
+              {sheets[i].names.map(name => <option key={name}>{name}</option>)}
+            </select>}
+            <span>{list.rows.length.toLocaleString()} rows</span>
+            {reports ? <button className="ops-button" onClick={() => viewReport(reports.files[i], list.label)}>View results</button>
+              : reviewing && <span>{updates[i] ? updates[i].phase + ' ' + updates[i].percent + '%' : 'Waiting'}</span>}
+          </div>)}
         </div>}
         {/* Live Progress Bar */}
         {isRunning && progress && (
@@ -542,9 +650,9 @@ export default function EmailValidatorPage() {
           </div>}
           <div className="ops-panel">
             <div className="ops-panel-head">
-              <div><h2>List results</h2><p>{summary.counts.total.toLocaleString()} rows · {summary.uniqueDomainsChecked.toLocaleString()} domains · {summary.counts.duplicate.toLocaleString()} duplicates · {formatDuration(summary.durationMs)}</p></div>
-              <button className="ops-button" disabled={isRunning} onClick={() => startValidation(summary.records, fileName || 'Review', false, 'hygiene')}>Refresh saved results</button>
-              {provider !== 'hygiene' && summary.counts.unverified > 0 && <button className="ops-button" onClick={() => startValidation(summary.records.filter(r => r.status === 'unverified'), 'Unverified only', true)}>Retry unverified only</button>}
+              <div><h2>{batch.length ? fileName : 'List results'}</h2><p>{summary.counts.total.toLocaleString()} rows · {summary.uniqueDomainsChecked.toLocaleString()} domains · {summary.counts.duplicate.toLocaleString()} duplicates · {formatDuration(summary.durationMs)}</p></div>
+              {!batch.length && <button className="ops-button" disabled={isRunning} onClick={() => startValidation(summary.records, fileName || 'Review', false, 'hygiene')}>Refresh saved results</button>}
+              {!batch.length && provider !== 'hygiene' && summary.counts.unverified > 0 && <button className="ops-button" onClick={() => startValidation(summary.records.filter(r => r.status === 'unverified'), 'Unverified only', true)}>Retry unverified only</button>}
             </div>
             <p className="ops-body text-sm text-muted-foreground">Domain only means a mail route exists. Only confirmed mailboxes qualify for the clean export.</p>
             <dl className="ops-metrics">

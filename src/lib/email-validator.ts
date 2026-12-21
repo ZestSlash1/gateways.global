@@ -906,7 +906,17 @@ export async function runBulkEmailValidation(
     }
   }
 
-  // Compute summary counts & overall hygiene score
+  emit('complete', 'Validation complete', rows.length, rows.length)
+  return summarizeValidation(records, mailboxVerification, warnings, uniqueDomains.length, Date.now() - startedAt)
+}
+
+export function summarizeValidation(
+  records: ValidatedEmailRecord[],
+  mailboxVerification: BulkValidationSummary['mailboxVerification'],
+  warnings: string[],
+  uniqueDomainsChecked: number,
+  durationMs: number,
+): BulkValidationSummary {
   const counts: ValidationCounts = {
     total: records.length,
     deliverable: 0,
@@ -952,13 +962,11 @@ export async function runBulkEmailValidation(
   else if (hygieneScore < 85) hygieneGrade = 'C'
   else if (hygieneScore < 93) hygieneGrade = 'B'
 
-  emit('complete', 'Validation complete', rows.length, rows.length)
-
   return {
     records,
     counts,
-    uniqueDomainsChecked: uniqueDomains.length,
-    durationMs: Date.now() - startedAt,
+    uniqueDomainsChecked,
+    durationMs,
     hygieneScore: counts.unverified || !mailboxVerification.checked ? null : hygieneScore,
     hygieneGrade: counts.unverified || !mailboxVerification.checked ? null : hygieneGrade,
     warnings,

@@ -262,3 +262,21 @@ test('bulk uploads accept gzip, acknowledge counts only and reuse unfinished job
     mx.server.close()
   }
 })
+
+test('three lists take turns on one shared lease and later lists wait for capacity', async () => {
+  const { checker, mx } = await setup()
+  try {
+    const jobs = ['a','b','c','d'].map(key => checker.createJob(
+      Array.from({length: 5}, (_, i) => key + i + '@gmail.com'), key))
+    checker.start()
+    await new Promise(r => setImmediate(r))
+    assert.equal(checker.health().jobs.running, 3)
+    assert.equal(checker.health().jobs.waiting, 1)
+    for (let i=0; i<200 && jobs.some(j => checker.getJob(j.id).status !== 'completed'); i++)
+      await new Promise(r => setTimeout(r, 10))
+    const order = mx.transcript.filter(line => line.startsWith('RCPT')).map(line => line.split('<')[1][0])
+    assert.deepEqual(order.slice(0, 6), ['a','b','c','a','b','c'])
+    assert.equal(order.length, 20)
+    assert.ok(jobs.every(j => checker.getJob(j.id).checked === 5))
+  } finally { checker.stop(); mx.server.close() }
+})

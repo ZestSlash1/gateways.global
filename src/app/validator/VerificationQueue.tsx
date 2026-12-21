@@ -152,7 +152,7 @@ export function VerificationQueue({ provider, running, onReview }: { provider: s
           <div><dt>Inconclusive</dt><dd>{n(Math.max(0, t.unknown - t.uncheckable))}</dd></div>
         </dl> : <p className="text-xs text-muted-foreground">No breakdown recorded for this job.</p>}
         </>}
-        {t?.waiting && job.status === 'running' && <p className="text-sm text-muted-foreground">The checker accepted this list. It will start after the current job.</p>}
+        {t?.waiting && job.status === 'running' && <p className="text-sm text-muted-foreground">The checker accepted this list. It will start when one of three slots opens.</p>}
         {active && !!t?.imported && <p className="text-sm text-muted-foreground">{n(t.imported)} results synced. Review now to see available verdicts while checking continues.</p>}
         {preparing && <p className="text-sm text-muted-foreground">Waiting for mailbox checks. The checker lists unsupported providers first.</p>}
         {active && t && t.uncheckable > 0 && !preparing && <p className="text-sm text-muted-foreground">Uncheckable addresses have no confirmed verdict. They are excluded from verified exports.</p>}
