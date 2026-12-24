@@ -2,6 +2,7 @@ import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole, getSupabaseAdminClient } from '@/lib/server/auth'
 import { assignLeadsToMission, assignUploadedLeadsToMission } from '@/lib/server/fleet-mission-service'
+import { dispatchMissionCampaign } from '@/lib/server/fleet-distribution'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -36,7 +37,30 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, error: error.message }, { status: 500 })
   }
 
-  return NextResponse.json({ ok: true, missions: data || [] })
+  // A mission's sending is run by its linked campaign, so its real progress
+  // lives on that campaign row (the mission's own sent_count is never written).
+  // Overlay the campaign's counts so the fleet board shows actual sends instead
+  // of a mission stuck at 0 / N forever.
+  const missions = (data || []) as Array<Record<string, unknown>>
+  const campaignIds = Array.from(new Set(missions.map((m) => m.campaign_id).filter((v): v is string => typeof v === 'string')))
+  if (campaignIds.length > 0) {
+    const { data: campaigns, error: campErr } = await allRows(
+      supabase.from('campaigns').select('id, sent_count, delivered_count, bounced_count, status').in('id', campaignIds)
+    )
+    if (campErr) return NextResponse.json({ ok: false, error: campErr.message }, { status: 500 })
+    const byId = new Map((campaigns || []).map((c) => [c.id as string, c]))
+    for (const m of missions) {
+      const c = typeof m.campaign_id === 'string' ? byId.get(m.campaign_id) : undefined
+      if (!c) continue
+      m.sent_count = c.sent_count ?? m.sent_count
+      m.bounced_count = c.bounced_count ?? m.bounced_count
+      // Reflect a finished or paused send in the mission status the board reads.
+      if (c.status === 'completed' && m.status === 'running') m.status = 'completed'
+      else if (c.status === 'paused' && m.status === 'running') m.status = 'paused'
+    }
+  }
+
+  return NextResponse.json({ ok: true, missions })
 }
 
 /**
@@ -134,10 +158,23 @@ export async function POST(req: NextRequest) {
       mission.target_lead_count = assignedCount
     }
 
+    // Actually send: create the Dot's campaign and dispatch its assigned leads
+    // through the normal pipeline. Without this the mission just sat "running"
+    // with the leads allocated and nothing ever went out. If dispatch can't
+    // start (e.g. the content fails the spam gate), drop the mission so its
+    // leads return to the pool instead of being stranded.
+    const dispatch = await dispatchMissionCampaign(mission.id)
+    if (!dispatch.ok) {
+      await supabase.from('fleet_missions').delete().eq('id', mission.id)
+      return NextResponse.json({ ok: false, error: dispatch.error }, { status: 422 })
+    }
+    mission.campaign_id = dispatch.campaignId
+
     return NextResponse.json({
       ok: true,
       mission,
       assignedLeads: assignedCount,
+      campaignId: dispatch.campaignId,
       skippedAllocated,
     })
   } catch (err) {

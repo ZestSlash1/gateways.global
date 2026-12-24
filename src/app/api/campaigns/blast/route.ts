@@ -79,10 +79,20 @@ async function verifyDomainPreflightGates(domains: string[]): Promise<NextRespon
 async function audienceGate(emails: string[]) {
   if (!supabase && process.env.NODE_ENV !== 'production') return null
   const result = await startListVerification(emails, undefined, { store: supabaseVerificationStore, provider: null }, { lookupOnly: true })
-  const verified = result.verdicts.filter(v => v.verdict === 'deliverable').length
-  if (verified === emails.length && verified > 0) return null
-  return NextResponse.json({ ok: false, verified, total: emails.length,
-    error: 'Only unique, verified recipients without replies or suppression are eligible. Review the audience in Verification.' }, { status: 422 })
+  // Suppressions, prior replies and hard bounces are the exclusions that must
+  // never be queued, and they're cheap to know up front. Deliverability itself
+  // is confirmed per recipient by the blast worker immediately before each send
+  // (send-time-verify.ts), which skips or suppresses anything that fails -- so a
+  // large or freshly-imported list is allowed through and verified as it drips,
+  // instead of being refused wholesale for not being 100% pre-verified (which
+  // left campaigns to existing leads, and every resume, unable to start).
+  const excluded = result.excluded.length
+  const eligible = emails.length - excluded
+  if (eligible > 0) return null
+  return NextResponse.json({ ok: false, eligible, excluded, total: emails.length,
+    error: excluded > 0
+      ? `Every recipient is suppressed, has already replied, or hard-bounced (${excluded} of ${emails.length}). Nothing is eligible to send.`
+      : 'There are no recipients to send to.' }, { status: 422 })
 }
 
 export async function POST(req: NextRequest) {
@@ -90,11 +100,7 @@ export async function POST(req: NextRequest) {
   const auth = await requireRole(req, 'operator')
   if (auth.errorResponse) return auth.errorResponse
 
-  // 2. Enforce rate limiting (campaign_start: 5/min)
-  const rateLimit = await enforceRateLimit(req, 'campaign_start', auth.user.id)
-  if (rateLimit.errorResponse) return rateLimit.errorResponse
-
-  // 3. Request body parsing and validation via Zod
+  // 2. Request body parsing and validation via Zod
   const rawBody = await req.json().catch(() => ({}))
   const parsed = blastRequestSchema.safeParse(rawBody)
   if (!parsed.success) {
@@ -122,6 +128,15 @@ export async function POST(req: NextRequest) {
     recipients: inputRecipients,
     throttling,
   } = parsed.data
+
+  // Rate-limit only the actions that actually dispatch mail (start/resume).
+  // pause, cancel, delete and modify must never be throttled -- an operator
+  // halting several running campaigns in an emergency used to hit the 5/min
+  // campaign_start limit on the sixth click and be unable to stop sending.
+  if (action === 'start' || action === 'resume') {
+    const rateLimit = await enforceRateLimit(req, 'campaign_start', auth.user.id)
+    if (rateLimit.errorResponse) return rateLimit.errorResponse
+  }
 
   // Direct-SMTP path: mailcow is dialed directly for sending campaigns.
   // Listmonk is strictly a suppression/blocklist store, not a sending engine.

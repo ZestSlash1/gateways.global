@@ -102,6 +102,28 @@ test('an unknown verdict older than a day is retried', async () => {
   assert.deepEqual(calls, ['slow@aol.com'])
 })
 
+test('an existing lead with no verdict is checked by the provider, not skipped', async () => {
+  const { store, saved } = memoryStore()
+  store.history = async () => new Map([['lead@gmail.com', 'lead']])
+  const { provider, calls } = fakeProvider({ 'lead@gmail.com': 'deliverable' })
+  // Deliverable -> null (send it), and the fresh verdict is cached for reuse.
+  assert.equal(await sendTimeVerdict('lead@gmail.com', { store, provider, now: NOW }), null)
+  assert.deepEqual(calls, ['lead@gmail.com'])
+  assert.equal(saved.at(-1)?.verdict, 'deliverable')
+})
+
+test('a reply, suppression or bounce still excludes without a provider call', async () => {
+  const { store } = memoryStore()
+  for (const source of ['reply', 'suppressed', 'bounce']) {
+    store.history = async () => new Map([['x@gmail.com', source]])
+    const { provider, calls } = fakeProvider({})
+    const verdict = await sendTimeVerdict('x@gmail.com', { store, provider, now: NOW })
+    assert.equal(verdict?.suppress, false)
+    assert.match(verdict?.reason || '', new RegExp(source))
+    assert.deepEqual(calls, [])
+  }
+})
+
 test('no verifier configured stops the drain instead of sending unverified', async () => {
   const { store } = memoryStore()
   const verdict = await sendTimeVerdict('new@comcast.net', { store, provider: null, now: NOW })

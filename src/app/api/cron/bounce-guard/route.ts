@@ -246,7 +246,10 @@ async function evaluate(options: BounceGuardRequestBody) {
     if (!supabase) throw new Error('Supabase is not configured')
     let campaignsQuery = supabase
       .from('campaigns')
-      .select('id, name, domain, sent_count, bounced_count')
+      // complaint_count drives the complaint breaker (it was never selected, so
+      // the breaker was blind to complaints); throttling gives the real sending
+      // domains for Postmaster telemetry (campaigns.domain is the workspace key).
+      .select('id, name, domain, sent_count, bounced_count, complaint_count, throttling')
       .eq('status', 'running')
 
     if (options.domain) {
@@ -279,14 +282,35 @@ async function evaluate(options: BounceGuardRequestBody) {
       return val
     }
 
+    // Worst (highest spam rate, worst reputation) telemetry across several domains.
+    const WORST_REP = ['UNKNOWN', 'HIGH', 'MEDIUM', 'LOW', 'BAD']
+    async function worstDomainTelemetry(domains: string[]) {
+      const worst = { postmasterSpamRatePercent: 0, postmasterReputation: 'UNKNOWN' }
+      for (const d of domains) {
+        const t = await getDomainTelemetry(d)
+        if (t.postmasterSpamRatePercent > worst.postmasterSpamRatePercent) worst.postmasterSpamRatePercent = t.postmasterSpamRatePercent
+        if (WORST_REP.indexOf(t.postmasterReputation) > WORST_REP.indexOf(worst.postmasterReputation)) worst.postmasterReputation = t.postmasterReputation
+      }
+      return worst
+    }
+
     for (const campaign of activeCampaigns || []) {
       const totalSent = campaign.sent_count || 0
       const bounces = campaign.bounced_count || 0
-      const localComplaints = (campaign as any).complaint_count || 0
-      const campaignDomain = (campaign as any).domain || options.domain || 'gateways.global'
+      const localComplaints = campaign.complaint_count || 0
+      // The domains the campaign actually sends from are its mailbox pool's
+      // domains; campaigns.domain is the workspace key (e.g. gateways.global),
+      // which has no Postmaster data of its own.
+      const pool: string[] = Array.isArray(campaign.throttling?.selectedMailboxes)
+        ? campaign.throttling.selectedMailboxes
+        : []
+      const sendingDomains = Array.from(new Set(pool.map((m: string) => String(m).split('@')[1]).filter(Boolean)))
+      const telemetryDomains = sendingDomains.length > 0
+        ? sendingDomains
+        : [campaign.domain || options.domain || 'gateways.global']
 
       const { postmasterSpamRatePercent, postmasterReputation } =
-        await getDomainTelemetry(campaignDomain)
+        await worstDomainTelemetry(telemetryDomains)
 
       const bounceRatePercent =
         totalSent > 0 ? Number(((bounces / totalSent) * 100).toFixed(2)) : 0

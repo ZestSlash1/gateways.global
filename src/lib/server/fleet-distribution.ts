@@ -521,3 +521,121 @@ export async function launchDistribution(input: LaunchDistributionInput): Promis
     preflight: { sampled: verification.sampled ?? verification.total, predictedBounceRate: verification.predictedBounceRate },
   }
 }
+
+/**
+ * Turns a Dot mission that already has its leads assigned (fleet_mission_leads)
+ * into a real send: one campaign for the Dot, queued and dispatched through the
+ * same pipeline as every other campaign (blast_queue, warmup caps, send window,
+ * per-recipient suppression and mailbox checks, bounce-guard, resume-on-restart).
+ *
+ * Both single-Dot "Launch Mission" and fleet "Hit Go" used to stop after
+ * inserting the mission and its leads, so they looked launched, took the leads
+ * out of the pool, and never sent a thing. This is the missing send step.
+ *
+ * Safe to call once per mission: it links the campaign id back to the mission
+ * and refuses to create a second campaign for a mission that already has one.
+ */
+export async function dispatchMissionCampaign(
+  missionId: string
+): Promise<{ ok: true; campaignId: string; recipients: number } | { ok: false; error: string }> {
+  const supabase = getSupabaseAdminClient()
+  if (!supabase) return { ok: false, error: 'Supabase admin client unavailable' }
+
+  const { data: mission, error: missionErr } = await supabase
+    .from('fleet_missions')
+    .select('id, dot_id, title, subject, body_html, ai_fallback_text, campaign_id')
+    .eq('id', missionId)
+    .maybeSingle()
+  if (missionErr || !mission) return { ok: false, error: missionErr?.message || 'Mission not found' }
+  if (mission.campaign_id) return { ok: true, campaignId: mission.campaign_id, recipients: 0 }
+  if (!mission.subject?.trim() || !mission.body_html?.trim()) return { ok: false, error: 'Mission has no subject or body.' }
+
+  const agent = (await listFleetAgents()).find((a) => a.dotId === mission.dot_id)
+  if (!agent) return { ok: false, error: 'No Dot is linked to this mission.' }
+
+  // The leads this mission was given, with names for merge fields.
+  const { data: missionLeads, error: leadsErr } = await allRows(
+    supabase.from('fleet_mission_leads').select('lead_email').eq('mission_id', missionId).eq('status', 'pending'),
+    'lead_email'
+  )
+  if (leadsErr) return { ok: false, error: leadsErr.message }
+  const emails = (missionLeads || []).map((r) => normalizeEmail(r.lead_email)).filter(Boolean)
+  if (emails.length === 0) return { ok: false, error: 'This mission has no leads to send to.' }
+
+  const names = new Map<string, { first_name?: string; last_name?: string; company?: string }>()
+  for (const batch of (await import('@/lib/postgrest')).inChunks(emails)) {
+    const { data, error } = await allRows(
+      supabase.from('leads').select('email, first_name, last_name, company').in('email', batch)
+    )
+    if (error) return { ok: false, error: error.message }
+    for (const row of data || []) names.set(normalizeEmail(row.email), row)
+  }
+
+  const subject = mission.subject.trim()
+  const bodyHtml = prepareDistributionBody(mission.body_html)
+  const aiFallbackText = mission.ai_fallback_text?.trim() || 'I came across your profile and wanted to connect directly.'
+
+  // Same content safety gate as the campaign blast route and launchDistribution
+  // (fails closed: no spam scorer, no send).
+  try {
+    const spam = await scoreCampaignContent({ subject, bodyTemplate: bodyHtml, fromMailbox: agent.email })
+    if (spam.verdict === 'block') return { ok: false, error: `Spam check failed: ${spam.reason}` }
+  } catch (err) {
+    const reason = err instanceof SpamCheckUnavailableError ? err.message : err instanceof Error ? err.message : String(err)
+    return { ok: false, error: `Not launched: the pre-send spam check could not run (${reason}).` }
+  }
+
+  const recipients = emails.map((email) => {
+    const n = names.get(email)
+    return {
+      email,
+      firstName: n?.first_name || '',
+      lastName: n?.last_name || '',
+      company: n?.company || '',
+      customFields: personaFields(agent, aiFallbackText),
+    }
+  })
+
+  const campaignId = randomUUID()
+  const campaignDomain = agent.email.split('@')[1] || WORKSPACE_DOMAIN
+  const throttling = { ...DEFAULT_THROTTLING, selectedMailboxes: [agent.email], trackOpens: false }
+  const now = new Date().toISOString()
+  const { error: campaignErr } = await supabase.from('campaigns').insert({
+    id: campaignId,
+    domain: campaignDomain,
+    name: `${agent.displayName} · ${mission.title}`,
+    subject,
+    body_template: bodyHtml,
+    status: 'running',
+    total_leads: recipients.length,
+    sent_count: 0,
+    throttling,
+    created_at: now,
+    updated_at: now,
+  })
+  if (campaignErr) return { ok: false, error: `campaign insert failed: ${campaignErr.message}` }
+
+  const { error: linkErr } = await supabase
+    .from('fleet_missions')
+    .update({ campaign_id: campaignId, target_lead_count: recipients.length })
+    .eq('id', missionId)
+  if (linkErr) {
+    await supabase.from('campaigns').delete().eq('id', campaignId)
+    return { ok: false, error: `linking the campaign failed: ${linkErr.message}` }
+  }
+
+  // Detached: a drain runs for hours under warmup caps; the resume-blasts job
+  // picks it back up after any restart.
+  dispatchBlastDirect({
+    campaignId,
+    domain: campaignDomain,
+    subject,
+    bodyTemplate: bodyHtml,
+    throttling,
+    leadCount: recipients.length,
+    fromMailboxes: [agent.email],
+    recipients,
+  }).catch((err) => console.error(`[fleet-distribution] Mission dispatch failed for ${agent.email}:`, err))
+
+  return { ok: true, campaignId, recipients: recipients.length }
+}

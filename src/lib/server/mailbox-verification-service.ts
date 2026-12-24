@@ -96,9 +96,13 @@ export async function startListVerification(
     // Keep paid unknowns cached unless the operator explicitly retries them.
     const revisitUnknown = !lookupOnly && hit?.verdict === 'unknown' &&
       (retryUnknown || (provider?.name === 'zerobounce' && hit.provider !== provider.name))
+    // A reply, suppression or bounce excludes an address outright. An existing
+    // active lead ('lead' source) is NOT itself proof of deliverability, but it
+    // must still be checkable: it falls through to a fresh verdict or the
+    // provider, so a list of contacts already in the CRM can be verified and
+    // sent to instead of being silently skipped forever.
     if (source && source !== 'lead') excluded.push({ email, source })
     else if (hit && isFreshCheck(hit, now) && !revisitUnknown) verdicts.push(hit)
-    else if (source) excluded.push({ email, source })
     else remaining.push(email)
   }
 

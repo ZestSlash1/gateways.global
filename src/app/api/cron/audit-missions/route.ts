@@ -7,9 +7,27 @@ import {
   type FleetMissionRow,
 } from '@/lib/server/fleet-mission-service'
 import { sendMissionScorecardTelegram } from '@/lib/server/telegram-bot'
+import { requireRole } from '@/lib/server/auth'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+
+/**
+ * Same auth as the other cron handlers: a shared cron secret for the scheduler,
+ * or an authenticated operator/admin session for a manual trigger. This sweep
+ * sends Telegram scorecards and finalizes missions, so it must not be public.
+ */
+async function authorized(req: NextRequest): Promise<boolean> {
+  const cronSecret = process.env.CRON_SECRET?.trim() || process.env.CRON_API_KEY?.trim() || process.env.WARMUP_ADVANCE_SECRET?.trim()
+  const authHeader = req.headers.get('authorization')?.trim()
+  const customHeader = req.headers.get('x-cron-secret')?.trim()
+  const querySecret = new URL(req.url).searchParams.get('secret')?.trim()
+  if (cronSecret && (authHeader === `Bearer ${cronSecret}` || customHeader === cronSecret || querySecret === cronSecret)) return true
+  try {
+    if (!(await requireRole(req, 'operator')).errorResponse) return true
+  } catch { /* fall through */ }
+  return !cronSecret && process.env.NODE_ENV === 'development'
+}
 
 /**
  * Sweep handler that finalizes auditing missions whose 15-minute cooldown has elapsed,
@@ -102,12 +120,14 @@ async function runAuditSweep() {
   return { ok: true, finalizedCount: finalized.length, finalized }
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!(await authorized(req))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const result = await runAuditSweep()
   return NextResponse.json(result)
 }
 
-export async function POST() {
+export async function POST(req: NextRequest) {
+  if (!(await authorized(req))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const result = await runAuditSweep()
   return NextResponse.json(result)
 }
