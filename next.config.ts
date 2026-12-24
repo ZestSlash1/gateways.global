@@ -24,6 +24,16 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  experimental: {
+    // The proxy (middleware) buffers each request body in memory, capped at
+    // 10 MB by default; past that the body is silently truncated and the route
+    // then rejects it as malformed. Campaign launches POST the recipient list
+    // in the body, so a large upload (e.g. ~21k leads with merge columns is
+    // ~15 MB) failed with a confusing "Validation failed". Raise the cap so
+    // realistic lists go through; very large lists should still be sent in
+    // row-range slices from the audience step.
+    proxyClientMaxBodySize: "48mb",
+  },
   async headers() {
     return [
       {

@@ -257,6 +257,8 @@ export function EmailContentStudio({
       setFileUploadError('Failed to read file contents.')
     }
     reader.readAsText(file)
+    // Allow re-selecting the same template file after a change.
+    e.target.value = ''
   }
 
   // AI Copilot trigger via /api/ai/ollama

@@ -90,8 +90,7 @@ export function Step1CampaignType({
           Select Campaign Strategy & Goal
         </h2>
         <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl">
-          The type is a label for your own reference; it doesn&apos;t change how mail is sent. (The cards used to show
-          made-up benchmark numbers.)
+          The type is a label for your own reference; it doesn&apos;t change how mail is sent.
         </p>
       </div>
 

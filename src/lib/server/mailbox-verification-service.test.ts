@@ -184,15 +184,28 @@ test('a task the provider fails is marked failed', async () => {
   assert.match(res?.error || '', /file_loading_error/)
 })
 
-test('prior replies, opt-outs and existing leads are excluded before new checks', async () => {
+test('replies and opt-outs are excluded, but an existing lead is still checked', async () => {
   const { store } = memoryStore([check('reply@example.test', 'deliverable'), check('a@example.test', 'unknown')])
   store.history = async () => new Map([['reply@example.test','reply'],['block@example.test','suppressed'],['lead@example.test','lead']])
   const { provider, single } = fakeProvider()
   const result = await startListVerification(['reply@example.test','block@example.test','lead@example.test','a@example.test'], undefined,
     { store, provider, now: NOW }, { retryUnknown: true })
-  assert.deepEqual(single, ['a@example.test'])
-  assert.equal(result.excluded.length, 3)
-  assert.equal(result.verdicts.length, 1)
+  // reply@ and block@ are excluded; lead@ has no verdict yet so it is checked
+  // like any other unknown address (a@ too), never silently dropped.
+  assert.deepEqual(single.sort(), ['a@example.test', 'lead@example.test'])
+  assert.deepEqual(result.excluded.map((e) => e.email).sort(), ['block@example.test', 'reply@example.test'])
+  // Both checkable addresses (a@ unknown-retry, lead@) come back as verdicts.
+  assert.equal(result.verdicts.length, 2)
+})
+
+test('an existing lead with a fresh verdict reuses it instead of re-checking', async () => {
+  const { store } = memoryStore([check('known@example.test', 'deliverable', 2)])
+  store.history = async () => new Map([['known@example.test', 'lead']])
+  const { provider, single } = fakeProvider()
+  const result = await startListVerification(['known@example.test'], undefined, { store, provider, now: NOW })
+  assert.deepEqual(single, [])
+  assert.equal(result.excluded.length, 0)
+  assert.deepEqual(result.verdicts.map((v) => v.email), ['known@example.test'])
 })
 
 test('a paused job stays resumable and a cancellation preserves partial results', async () => {

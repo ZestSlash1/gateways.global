@@ -9,6 +9,7 @@ import {
   getActiveMissionForDot,
   assignLeadsToMission,
 } from '@/lib/server/fleet-mission-service'
+import { dispatchMissionCampaign } from '@/lib/server/fleet-distribution'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -130,7 +131,21 @@ export async function POST(req: NextRequest) {
           }
 
           // Carve out and assign balanced leads from pool
-          await assignLeadsToMission(mission.id, targetQuotaPerDot)
+          const assigned = await assignLeadsToMission(mission.id, targetQuotaPerDot)
+          if (assigned.assignedCount === 0) {
+            // No unassigned leads left for this Dot; drop the empty mission.
+            await supabase.from('fleet_missions').delete().eq('id', mission.id)
+            continue
+          }
+          // Actually send: create the Dot's campaign and dispatch. Previously
+          // Hit Go stopped here, so the whole fleet "launched" without a single
+          // email going out.
+          const dispatch = await dispatchMissionCampaign(mission.id)
+          if (!dispatch.ok) {
+            await supabase.from('fleet_missions').delete().eq('id', mission.id)
+            errors.push(`${agent.displayName}: ${dispatch.error}`)
+            continue
+          }
           launchedCount++
         } catch (err) {
           errors.push(`Error launching ${agent.displayName}: ${err instanceof Error ? err.message : String(err)}`)

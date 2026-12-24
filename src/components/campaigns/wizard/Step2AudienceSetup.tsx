@@ -258,6 +258,9 @@ export function Step2AudienceSetup({
       reader.onerror = () => setUploadError('Failed to read file')
       reader.readAsText(file)
     }
+    // Let the same file be chosen again after Clear: without this the input
+    // keeps its old value and re-selecting the same filename fires no change.
+    e.target.value = ''
   }
 
   const totalUploaded = parsedData.leads.length

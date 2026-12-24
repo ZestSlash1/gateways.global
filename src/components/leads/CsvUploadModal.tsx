@@ -107,6 +107,8 @@ export function CsvUploadModal({
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0]
+    // Reset first so choosing the same file again still fires a change event.
+    e.target.value = ''
     if (!selectedFile) return
     processFile(selectedFile)
   }

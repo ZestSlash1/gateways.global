@@ -79,10 +79,14 @@ export async function sendTimeVerdict(
 
   try {
     const history = (await deps.store.history?.([clean]))?.get(clean)
+    // A reply, suppression or bounce excludes the address. Being an existing
+    // active lead does not: it falls through to a fresh cached verdict, or to a
+    // live provider check below — otherwise a campaign to contacts already in
+    // the CRM (or a freshly uploaded list inserted as leads before dispatch)
+    // would silently send nothing.
     if (history && history !== 'lead') return { reason: 'Excluded by ' + history, suppress: false }
     const cached = (await deps.store.lookup([clean])).get(clean)
     if (cached && isFreshCheck(cached, now)) return decide(cached)
-    if (history === 'lead') return { reason: 'No current verdict for existing lead', suppress: false }
   } catch (err) {
     return {
       reason: `Verification cache unavailable (${err instanceof Error ? err.message : String(err)})`,

@@ -47,7 +47,7 @@ export function PostmasterPanel({ domains }: { domains: string[] }) {
   }
   return <section className="ops-panel">
     <div className="ops-panel-head">
-      <div><h2>Google Postmaster Tools</h2><p>Enter measured values for the selected domain. Launch checks require a reading within 14 days and DMARC alignment above 95%.</p></div>
+      <div><h2>Google Postmaster Tools</h2><p>Record what Postmaster shows for this domain. Launch is blocked only by a real problem — Bad/Low reputation, spam rate at or above 0.3%, or measured DMARC alignment at or below 95%. Google no longer publishes a reputation score and hides spam rate at low volume, so a blank or unknown reading does not block sending.</p></div>
       {domain && <select className="ops-button" aria-label="Sending domain" value={domain} disabled={saving} onChange={e => choose(e.target.value)}>
         {domains.map(d => <option key={d}>{d}</option>)}
       </select>}

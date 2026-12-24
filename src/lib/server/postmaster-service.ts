@@ -209,14 +209,26 @@ export async function evaluatePostmasterReadiness(
   }
 }
 
-// Match the existing 14-day DMARC window and 5% failure action level.
-// This gate needs evidence. A missing measurement cannot count as a pass.
-export function postmasterLaunchIssue(pm: PostmasterReadinessEvaluation, now = Date.now()): string | null {
+/**
+ * Whether Google Postmaster telemetry should BLOCK a launch, or null to allow.
+ *
+ * Blocks only on evidence of a real problem, never on missing data. Google
+ * retired Domain/IP reputation in Postmaster Tools v2 (2025-2026) and holds
+ * back spam-rate figures below a daily Gmail-volume threshold, so a new or
+ * low-volume domain legitimately has no reputation and a blank spam rate --
+ * demanding a fresh positive reading (as this gate used to) made every such
+ * domain permanently unlaunchable. The real guardrails remain:
+ *   - BAD reputation or a spam rate at/above Google's 0.3% ceiling -> status
+ *     'red' (set by evaluatePostmasterReadiness) -> block.
+ *   - LOW reputation, while Google still reports it, -> block.
+ *   - A *measured* DMARC alignment at or below 95% -> block.
+ * Unknown reputation, a stale reading, or a blank spam rate are surfaced as
+ * warnings elsewhere but do not block; the per-recipient verification, bounce
+ * guard, and seed-inbox placement tests are the live safety net.
+ */
+export function postmasterLaunchIssue(pm: PostmasterReadinessEvaluation): string | null {
   if (pm.status === 'red' || pm.reputation === 'LOW') return pm.reason || pm.headline
-  const at = Date.parse(pm.details.lastUpdated)
-  if (!Number.isFinite(at) || at < now - 14 * 86400000 || pm.reputation === 'UNKNOWN' ||
-    pm.spamRate == null || pm.details.dmarcSuccessRate == null) {
-    return 'Record current reputation, spam rate and DMARC alignment in Settings → Postmaster. Measurements expire after 14 days.'
-  }
-  return pm.details.dmarcSuccessRate <= 0.95 ? 'DMARC alignment must exceed 95%.' : null
+  const dmarc = pm.details?.dmarcSuccessRate
+  if (typeof dmarc === 'number' && dmarc <= 0.95) return 'Measured DMARC alignment is at or below 95%. Fix SPF/DKIM alignment before sending.'
+  return null
 }
