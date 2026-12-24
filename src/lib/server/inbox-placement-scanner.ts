@@ -1,9 +1,13 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
+import { refreshLinkDomains } from '@/lib/server/unsubscribe-link'
 
 import { ImapFlow } from 'imapflow'
 import { supabase } from '@/lib/supabase'
 import { getSeedCredential } from '@/lib/server/secrets'
 import { sendMail } from '@/lib/server/mailer'
+import { renderCampaignEmail } from '@/lib/server/blast-worker'
+import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
 
 export interface SeedAccount {
   id: string
@@ -14,6 +18,9 @@ export interface SeedAccount {
   credential_ref: string
   active: boolean
   created_at?: string
+  app_password?: string | null
+  auth_type?: 'password' | 'oauth2'
+  oauth_token?: string | null
 }
 
 export interface SeedPlacementResult {
@@ -21,8 +28,13 @@ export interface SeedPlacementResult {
   campaign_id: string
   seed_account_id: string
   provider: string
-  landed_in: 'inbox' | 'spam' | 'not_found'
-  checked_at: string
+  landed_in: 'inbox' | 'spam' | 'not_found' | 'pending'
+  checked_at: string | null
+  /** Gmail tab for inbox hits: primary, promotions, updates, social, forums. */
+  gmail_category?: string | null
+  message_id?: string | null
+  sending_mailbox?: string | null
+  sent_at?: string | null
 }
 
 export interface ProviderPlacementMetric {
@@ -41,6 +53,8 @@ export interface PlacementSummary {
   totalChecked: number
   displayString: string // e.g. "92% (11/12 seeds)" or "Pending" / "No seed accounts configured"
   byProvider: Record<string, ProviderPlacementMetric>
+  /** Inbox hits that Gmail filed under the Promotions tab. */
+  promotionsCount?: number
   status: 'pending' | 'no_seeds' | 'complete'
 }
 
@@ -124,178 +138,254 @@ export function classifyFolder(folderPath: string): 'inbox' | 'spam' | 'other' {
  */
 export async function fetchActiveSeedAccounts(): Promise<SeedAccount[]> {
   if (!supabase) return []
-  try {
-    const { data, error } = await supabase
-      .from('seed_accounts')
-      .select('*')
-      .eq('active', true)
-
-    if (error) {
-      console.warn('[seed-pool] Could not fetch seed_accounts from Supabase:', error)
-      return []
-    }
-    return (data as SeedAccount[]) || []
-  } catch (err) {
-    console.warn('[seed-pool] Could not fetch seed_accounts from Supabase:', err)
-    return []
-  }
+  const { data, error } = await allRows(supabase.from('seed_accounts').select('*').eq('active', true))
+  if (error) throw new Error('Failed to read seed accounts: ' + error.message)
+  return data as SeedAccount[]
 }
 
-/**
- * Injects probe sends to all active seed mailboxes tagged with X-Campaign-Id.
- * These are parallel probes and are NEVER counted against lead lists or ramp caps.
- */
-export async function injectSeedProbes(input: {
-  campaignId: string
-  domain: string
+export interface PlacementProbeCampaign {
+  id: string
   subject: string
-  bodyTemplate: string
-  sendingMailbox: string
-}): Promise<{ injected: number; failed: number }> {
-  const seeds = await fetchActiveSeedAccounts()
-  if (seeds.length === 0) {
-    return { injected: 0, failed: 0 }
-  }
-
-  let injected = 0
-  let failed = 0
-
-  for (const seed of seeds) {
-    try {
-      await sendMail({
-        to: seed.email,
-        subject: input.subject,
-        html: input.bodyTemplate,
-        text: input.bodyTemplate,
-        from: input.sendingMailbox,
-        headers: {
-          'X-Campaign-Id': input.campaignId,
-          'X-Seed-Probe': '1',
-          'X-Seed-Account-Id': seed.id,
-        },
-      })
-      injected++
-    } catch (err) {
-      console.warn(`[seed-probe] Failed to inject seed probe to ${seed.email}:`, err)
-      failed++
-    }
-  }
-
-  return { injected, failed }
+  body_template: string
+  throttling?: { selectedMailboxes?: string[]; trackOpens?: boolean } | null
 }
 
 /**
- * Inspects a seed mailbox via IMAP to determine if an email for campaignId
- * landed in INBOX, Spam, or not found.
+ * Picks which pool mailbox sends to which seed today. Rotates daily so that,
+ * over consecutive days, every mailbox (and so both sending domains) gets
+ * tested against every seed, instead of always probing from pool[0].
  */
-export async function checkSeedMailboxPlacement(
-  seed: SeedAccount,
-  campaignId: string
-): Promise<'inbox' | 'spam' | 'not_found'> {
-  const password = getSeedCredential(seed.credential_ref)
-  if (!password) {
-    console.warn(`[inbox-scanner] No credential resolved for seed ${seed.email} (${seed.credential_ref})`)
-    return 'not_found'
+export function pickProbeMailboxes(pool: string[], seedCount: number, now: Date = new Date()): string[] {
+  const sorted = [...pool].sort()
+  if (sorted.length === 0) return []
+  const day = Math.floor(now.getTime() / 86_400_000)
+  return Array.from({ length: seedCount }, (_, i) => sorted[(day * seedCount + i) % sorted.length])
+}
+
+/**
+ * Sends one copy of the campaign to every active seed inbox, rendered exactly
+ * like lead mail (renderCampaignEmail: merge fields, signed unsubscribe link,
+ * one-click headers, tracking) with no probe-specific headers, so Gmail judges
+ * it the same way. Each probe is a real send: it counts against the sending
+ * mailbox's warmup cap and is skipped if that cap is used up. The returned
+ * Message-ID is what checkPendingProbes() later searches the seed for.
+ */
+export async function sendPlacementProbes(
+  campaign: PlacementProbeCampaign
+): Promise<{ sent: number; failed: number; skipped: number }> {
+  const seeds = await fetchActiveSeedAccounts()
+  const result = { sent: 0, failed: 0, skipped: 0 }
+  if (seeds.length === 0 || !supabase) return result
+  await refreshLinkDomains()
+
+  const selected = (campaign.throttling?.selectedMailboxes || []).map((m) => m.toLowerCase().trim())
+  const { data: paused, error: pausedError } = await allRows(supabase.from('mailboxes').select('email').eq('status', 'paused'))
+  if (pausedError) throw pausedError
+  const pausedSet = new Set((paused || []).map((r: { email: string }) => r.email.toLowerCase()))
+  const senders = pickProbeMailboxes(selected.filter((m) => !pausedSet.has(m)), seeds.length)
+  if (senders.length === 0) {
+    result.skipped = seeds.length
+    return result
   }
 
-  const client = new ImapFlow({
+  for (const [i, seed] of seeds.entries()) {
+    const mailbox = senders[i]
+    // Don't spend a real send on a seed we can't read back (Outlook.com has
+    // turned off password IMAP, so those seeds fail here until moved to OAuth).
+    if (!(await canReadSeed(seed))) {
+      result.skipped++
+      continue
+    }
+    const allowance = await checkWarmupAllowed(mailbox, 1, undefined, { purpose: 'probe' })
+    if (allowance.allowed < 1) {
+      result.skipped++
+      continue
+    }
+    try {
+      const rendered = renderCampaignEmail({
+        campaignId: campaign.id,
+        subject: campaign.subject,
+        bodyTemplate: campaign.body_template,
+        recipientEmail: seed.email,
+        mergeData: { email: seed.email },
+        sendingMailbox: mailbox,
+        trackOpens: campaign.throttling?.trackOpens,
+      })
+      const info = await sendMail({ to: seed.email, from: mailbox, ...rendered })
+      await recordWarmupSent(mailbox, 1)
+      const { error } = await supabase.from('inbox_placement_results').insert({
+        campaign_id: campaign.id,
+        seed_account_id: seed.id,
+        provider: normalizeProvider(seed.provider),
+        landed_in: 'pending',
+        message_id: info.messageId,
+        sending_mailbox: mailbox,
+        sent_at: new Date().toISOString(),
+        checked_at: null,
+      })
+      if (error) throw error
+      result.sent++
+    } catch (err) {
+      console.error(`[placement] Probe to ${seed.email} from ${mailbox} failed:`, err)
+      result.failed++
+    }
+  }
+  return result
+}
+
+/**
+ * Daily placement test per sending domain, from the domain's own mailboxes,
+ * using the latest campaign's copy. Placement is a property of the domain:
+ * campaign probes only cover domains in a running campaign's pool, so a new
+ * (aging) domain or one left out of the campaign would never be measured --
+ * and the ramp only grows on tests that reach the inbox.
+ */
+export async function sendDomainProbes(
+  domain: string,
+  copy: PlacementProbeCampaign
+): Promise<{ domain: string; sent: number; failed: number; skipped: number; mailboxes: number }> {
+  if (!supabase) return { domain, sent: 0, failed: 0, skipped: 0, mailboxes: 0 }
+  const { data, error } = await allRows(supabase.from('mailboxes').select('email, status').ilike('email', `%@${domain}`))
+  if (error) throw error
+  const mailboxes = (data || []).filter((m: { status: string }) => m.status !== 'paused').map((m: { email: string }) => m.email.toLowerCase())
+  if (mailboxes.length === 0) return { domain, sent: 0, failed: 0, skipped: 0, mailboxes: 0 }
+  const result = await sendPlacementProbes({ ...copy, throttling: { ...(copy.throttling || {}), selectedMailboxes: mailboxes } })
+  return { domain, ...result, mailboxes: mailboxes.length }
+}
+
+function seedClient(seed: SeedAccount): ImapFlow {
+  const password = seed.app_password?.trim() || getSeedCredential(seed.credential_ref)
+  return new ImapFlow({
     host: seed.imap_host,
     port: seed.imap_port || 993,
     secure: seed.imap_port !== 143,
-    auth: {
-      user: seed.email,
-      pass: password,
-    },
+    auth: { user: seed.email, pass: password || '' },
     logger: false,
-    emitLogs: false,
   })
+}
 
+async function canReadSeed(seed: SeedAccount): Promise<boolean> {
+  const client = seedClient(seed)
   try {
     await client.connect()
-
-    const folders = getProviderFolders(seed.provider)
-
-    // 1. Check INBOX folders first
-    for (const folder of folders.inbox) {
-      try {
-        const lock = await client.getMailboxLock(folder)
-        try {
-          const messages = await client.search(
-            { header: { 'x-campaign-id': campaignId } },
-            { uid: true }
-          )
-          if (messages && messages.length > 0) {
-            return 'inbox'
-          }
-        } finally {
-          lock.release()
-        }
-      } catch {
-        // Folder may not exist or error, continue to next
-      }
-    }
-
-    // 2. Check Spam / Junk folders
-    for (const folder of folders.spam) {
-      try {
-        const lock = await client.getMailboxLock(folder)
-        try {
-          const messages = await client.search(
-            { header: { 'x-campaign-id': campaignId } },
-            { uid: true }
-          )
-          if (messages && messages.length > 0) {
-            return 'spam'
-          }
-        } finally {
-          lock.release()
-        }
-      } catch {
-        // Folder may not exist or error, continue to next
-      }
-    }
-
-    return 'not_found'
+    return true
   } catch (err) {
-    console.error(`[inbox-scanner] Error connecting to ${seed.email}:`, err)
-    return 'not_found'
+    console.warn(`[placement] Skipping seed ${seed.email}: IMAP login failed:`, err instanceof Error ? err.message : err)
+    return false
   } finally {
-    try {
-      await client.logout()
-    } catch {
-      // ignore logout errors
-    }
+    await client.logout().catch(() => {})
   }
 }
 
-/**
- * Runs placement scan across all active seed accounts for a campaign and records results.
- */
-export async function runPlacementScanForCampaign(campaignId: string): Promise<SeedPlacementResult[]> {
-  const seeds = await fetchActiveSeedAccounts()
-  const results: SeedPlacementResult[] = []
+/** Wait this long after sending before looking, so the message has time to arrive. */
+const PROBE_MIN_AGE_MS = 10 * 60 * 1000
+/** A probe still missing after this long is recorded as not_found. */
+const PROBE_GIVE_UP_MS = 24 * 60 * 60 * 1000
 
-  for (const seed of seeds) {
-    const landed_in = await checkSeedMailboxPlacement(seed, campaignId)
-    const result: SeedPlacementResult = {
-      campaign_id: campaignId,
-      seed_account_id: seed.id,
-      provider: normalizeProvider(seed.provider),
-      landed_in,
-      checked_at: new Date().toISOString(),
-    }
-    results.push(result)
+type ProbeLocation = { landed_in: 'inbox' | 'spam'; gmail_category: string | null } | null
 
-    if (supabase) {
+async function locateMessage(client: ImapFlow, seed: SeedAccount, messageId: string): Promise<ProbeLocation> {
+  const isGmail = normalizeProvider(seed.provider) === 'Gmail'
+  const bareId = messageId.replace(/^<|>$/g, '')
+  const folders = getProviderFolders(seed.provider)
+  const search = async (extra = ''): Promise<number[]> =>
+    ((isGmail
+      ? await client.search({ gmraw: `rfc822msgid:${bareId}${extra}` }, { uid: true })
+      : await client.search({ header: { 'message-id': bareId } }, { uid: true })) || []) as number[]
+
+  const places = [
+    ['inbox', folders.inbox],
+    ['spam', folders.spam],
+  ] as const
+  for (const [landed_in, paths] of places) {
+    for (const path of paths) {
+      let lock
       try {
-        await supabase.from('inbox_placement_results').insert(result)
-      } catch (err) {
-        console.warn('[inbox-scanner] Failed to save placement result in Supabase:', err)
+        lock = await client.getMailboxLock(path)
+      } catch {
+        continue // folder doesn't exist for this account
+      }
+      try {
+        if ((await search()).length === 0) continue
+        let gmail_category: string | null = null
+        if (isGmail && landed_in === 'inbox') {
+          gmail_category = 'primary'
+          for (const cat of ['promotions', 'updates', 'social', 'forums']) {
+            if ((await search(` category:${cat}`)).length > 0) {
+              gmail_category = cat
+              break
+            }
+          }
+        }
+        return { landed_in, gmail_category }
+      } finally {
+        lock.release()
       }
     }
   }
+  return null
+}
 
-  return results
+/**
+ * Looks up every pending probe in its seed inbox (one IMAP login per seed)
+ * and records inbox/spam (+ Gmail tab). A seed whose login fails leaves its
+ * probes pending rather than recording a false not_found.
+ */
+export async function checkPendingProbes(
+  now: Date = new Date()
+): Promise<{ checked: number; resolved: number; loginFailures: string[] }> {
+  const out = { checked: 0, resolved: 0, loginFailures: [] as string[] }
+  if (!supabase) return out
+
+  const { data: pending, error } = await allRows(supabase
+    .from('inbox_placement_results')
+    .select('id, seed_account_id, message_id, sent_at')
+    .eq('landed_in', 'pending')
+    .lt('sent_at', new Date(now.getTime() - PROBE_MIN_AGE_MS).toISOString()))
+  if (error) throw error
+  if (!pending || pending.length === 0) return out
+
+  const seeds = new Map((await fetchActiveSeedAccounts()).map((s) => [s.id, s]))
+  const bySeed = new Map<string, typeof pending>()
+  for (const row of pending) {
+    const list = bySeed.get(row.seed_account_id) || []
+    list.push(row)
+    bySeed.set(row.seed_account_id, list)
+  }
+
+  for (const [seedId, rows] of bySeed) {
+    const seed = seeds.get(seedId)
+    if (!seed) continue
+    const client = seedClient(seed)
+    try {
+      await client.connect()
+    } catch (err) {
+      console.error(`[placement] IMAP login failed for seed ${seed.email}:`, err)
+      out.loginFailures.push(seed.email)
+      continue
+    }
+    try {
+      for (const row of rows) {
+        out.checked++
+        const found = await locateMessage(client, seed, row.message_id)
+        const expired = now.getTime() - new Date(row.sent_at).getTime() > PROBE_GIVE_UP_MS
+        if (!found && !expired) continue
+        const { error: updateError } = await supabase
+          .from('inbox_placement_results')
+          .update({
+            landed_in: found ? found.landed_in : 'not_found',
+            gmail_category: found?.gmail_category ?? null,
+            checked_at: now.toISOString(),
+          })
+          .eq('id', row.id)
+        if (updateError) throw updateError
+        out.resolved++
+      }
+    } finally {
+      await client.logout().catch(() => {})
+    }
+  }
+  return out
 }
 
 /**
@@ -312,19 +402,13 @@ export async function getCampaignPlacementMetrics(campaignId: string): Promise<P
   let results: SeedPlacementResult[] = []
 
   if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('inbox_placement_results')
-        .select('*')
-        .eq('campaign_id', campaignId)
-        .order('checked_at', { ascending: false })
-
-      if (!error && data) {
-        results = data as SeedPlacementResult[]
-      }
-    } catch (err) {
-      console.warn('[inbox-scanner] Error reading inbox_placement_results:', err)
-    }
+    const { data, error } = await allRows(supabase
+      .from('inbox_placement_results')
+      .select('*')
+      .eq('campaign_id', campaignId)
+      .order('checked_at', { ascending: false, nullsFirst: false }))
+    if (error) throw error
+    results = data as SeedPlacementResult[]
   }
 
   return calculatePlacementMetrics(results, hasConfiguredSeeds)
@@ -348,9 +432,11 @@ export function calculatePlacementMetrics(
     }
   }
 
-  // De-duplicate multiple checks per seed account (keep most recent)
+  // De-duplicate multiple checks per seed account (keep most recent). Probes
+  // still waiting to be looked up don't replace the last known result.
   const latestBySeed = new Map<string, SeedPlacementResult>()
   for (const r of results) {
+    if (r.landed_in === 'pending') continue
     if (!latestBySeed.has(r.seed_account_id)) {
       latestBySeed.set(r.seed_account_id, r)
     }
@@ -392,6 +478,8 @@ export function calculatePlacementMetrics(
 
   const totalChecked = validChecks.length
   const overallPercentage = totalChecked > 0 ? Math.round((totalInbox / totalChecked) * 100) : 0
+  // Gmail's Promotions tab is technically the inbox, but cold mail there is rarely read.
+  const promotionsCount = latestResults.filter((r) => r.landed_in === 'inbox' && r.gmail_category === 'promotions').length
 
   const providerMetrics: Record<string, ProviderPlacementMetric> = {}
   for (const [provider, stats] of Object.entries(byProvider)) {
@@ -412,8 +500,11 @@ export function calculatePlacementMetrics(
     overallPercentage,
     totalInbox,
     totalChecked,
-    displayString: `${overallPercentage}% (${totalInbox}/${totalChecked} seeds)`,
+    displayString:
+      `${overallPercentage}% (${totalInbox}/${totalChecked} seeds)` +
+      (promotionsCount > 0 ? `, ${promotionsCount} in Promotions` : ''),
     byProvider: providerMetrics,
+    promotionsCount,
     status: 'complete',
   }
 }

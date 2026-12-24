@@ -79,3 +79,18 @@ test('cache is keyed per domain - a different domain still triggers its own look
 
   assert.equal(resolveMx.mock.callCount(), 2)
 })
+
+test('provider uses MX host boundaries and DNS timeouts remain inconclusive', async () => {
+  const { inspectDomain } = await import('./domain-mx-check')
+  const hosts = ['aspmx.l.google.com', 'mx.mail.protection.outlook.com', 'mx01.mail.icloud.com', 'mta.am0.yahoodns.net', 'notgoogle.com']
+  mock.method(dns.promises, 'resolveMx', async () => {
+    const exchange = hosts.shift()
+    if (!exchange) throw transientError()
+    return [{ exchange, priority: 10 }]
+  })
+  for (const [i, label] of ['Google', 'Microsoft', 'Apple iCloud', 'Yahoo', 'Other MX'].entries()) {
+    assert.equal((await inspectDomain('org' + i + '.test')).mailHost, label)
+  }
+  assert.equal((await inspectDomain('timeout.test')).route, 'unknown')
+  assert.equal((await inspectDomain('timeout.test')).route, 'unknown')
+})

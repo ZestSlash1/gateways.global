@@ -2,32 +2,27 @@
 
 import React, { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import { useCampaignStore, type Campaign } from '@/lib/campaign-store'
 import { useAnimatedNumber } from '@/lib/hooks/useAnimatedNumber'
 import { Card } from '@/components/ui/card'
 import {
+  ArrowUpRight,
+  Sparkles,
   Rocket,
   Pause,
   Play,
   AlertTriangle,
   AlertOctagon,
-  ArrowUpRight,
   Zap,
   Clock,
   Radio,
   CheckCircle2,
   Inbox,
-  Sparkles,
   Gauge,
-  FastForward,
-  Rewind,
   Loader2,
   Check,
   ChevronDown,
   ChevronUp,
-  Database,
-  WifiOff,
   Mail,
   Users,
 } from 'lucide-react'
@@ -38,30 +33,22 @@ interface ActiveBlastBannerProps {
 
 export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBannerProps>(
   ({ className = '' }, ref) => {
-    const router = useRouter()
     const {
       campaigns,
       activeCampaignId,
       pauseCampaign,
       resumeCampaign,
-      setBlastModalOpen,
       mailboxes,
-      rampDay,
-      totalRampDays,
       totalWarmupCap,
       warmupSentToday,
       warmupRemainingToday,
-      dataSource,
       loadRealData,
     } = useCampaignStore()
 
     const [emergencyHalted, setEmergencyHalted] = useState(false)
     const [confirmHalt, setConfirmHalt] = useState(false)
-
-    // Manual ramp override (advance or rollback)
-    const [rampAdvancing, setRampAdvancing] = useState(false)
-    const [rampSteppingBack, setRampSteppingBack] = useState(false)
-    const [rampAdvanceMessage, setRampAdvanceMessage] = useState<string | null>(null)
+    // Errors from pause/resume/rate/pool requests (they used to fail silently).
+    const [actionError, setActionError] = useState<string | null>(null)
 
     // Inline rate control panel
     const [showRateControls, setShowRateControls] = useState(false)
@@ -100,33 +87,34 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
       )
     }, [campaigns, activeCampaignId])
 
-    const handleLaunchBlast = () => {
-      setBlastModalOpen(true)
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('conduit:open-blast-studio'))
+    const runAction = async (action: () => Promise<void>) => {
+      setActionError(null)
+      try {
+        await action()
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err))
       }
-      router.push('/campaigns?blast=new')
     }
 
     const handleNormalPause = () => {
       if (!activeCampaign) return
       setEmergencyHalted(false)
       setConfirmHalt(false)
-      pauseCampaign(activeCampaign.id)
+      runAction(() => pauseCampaign(activeCampaign.id))
     }
 
     const handleEmergencyHalt = () => {
       if (!activeCampaign) return
       setEmergencyHalted(true)
       setConfirmHalt(false)
-      pauseCampaign(activeCampaign.id)
+      runAction(() => pauseCampaign(activeCampaign.id))
     }
 
     const handleResume = () => {
       if (!activeCampaign) return
       setEmergencyHalted(false)
       setConfirmHalt(false)
-      resumeCampaign(activeCampaign.id)
+      runAction(() => resumeCampaign(activeCampaign.id))
     }
 
     // Re-seed the rate sliders whenever the resolved campaign changes identity — this fires
@@ -141,62 +129,6 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
         setSeededForCampaignId(activeCampaign.id)
       }
     }, [activeCampaign, seededForCampaignId])
-
-    const handleAdvanceRamp = async () => {
-      setRampAdvancing(true)
-      setRampAdvanceMessage(null)
-      try {
-        const res = await fetch('/api/cron/warmup-advance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        })
-        const data = await res.json().catch(() => ({}))
-        if (res.ok && data.ok) {
-          setRampAdvanceMessage(
-            `Advanced ${data.mailboxesProcessed ?? 0} mailbox${data.mailboxesProcessed === 1 ? '' : 'es'} to the next ramp stage — no need to wait for the nightly cron.`
-          )
-          await loadRealData()
-        } else {
-          setRampAdvanceMessage(data.error || 'Ramp advance failed — check server logs.')
-        }
-      } catch {
-        setRampAdvanceMessage('Network error — could not reach the warmup engine.')
-      } finally {
-        setRampAdvancing(false)
-      }
-    }
-
-    const handleStepBackRamp = async (targetDay?: number) => {
-      setRampSteppingBack(true)
-      setRampAdvanceMessage(null)
-      try {
-        const res = await fetch('/api/cron/warmup-advance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'step_back',
-            targetDay: typeof targetDay === 'number' ? targetDay : undefined,
-          }),
-        })
-        const data = await res.json().catch(() => ({}))
-        if (res.ok && data.ok) {
-          const firstResult = data.results?.[0]
-          const targetDayStr = firstResult?.new_ramp_day ? `Day ${firstResult.new_ramp_day}` : 'the previous ramp stage'
-          setRampAdvanceMessage(
-            `Rolled back ${data.mailboxesProcessed ?? 0} mailbox${data.mailboxesProcessed === 1 ? '' : 'es'} to ${targetDayStr} — sending cap adjusted down.`
-          )
-          await loadRealData()
-        } else {
-          setRampAdvanceMessage(data.error || 'Ramp rollback failed — check server logs.')
-        }
-      } catch {
-        setRampAdvanceMessage('Network error — could not reach the warmup engine.')
-      } finally {
-        setRampSteppingBack(false)
-      }
-    }
-
 
     const handleApplyRateSettings = async () => {
       if (!activeCampaign) return
@@ -222,7 +154,11 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
           setRateApplied(true)
           await loadRealData()
           setTimeout(() => setRateApplied(false), 2500)
+        } else {
+          setActionError(data.error || `Saving the rate failed (HTTP ${res.status}).`)
         }
+      } catch {
+        setActionError('Network error: the rate was not saved.')
       } finally {
         setApplyingRate(false)
       }
@@ -274,89 +210,22 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     const animatedSentCount = useAnimatedNumber(activeCampaign?.sentCount ?? 0)
     const animatedDeliveredCount = useAnimatedNumber(activeCampaign?.deliveredCount ?? 0)
 
-    // Poll faster than the page-level 15s refresh while a blast is actively running,
-    // so "Dispatched" visibly ticks up in near-real-time instead of updating in big jumps.
-    useEffect(() => {
-      if (activeCampaign?.status !== 'running') return
-      const interval = setInterval(() => {
-        if (document.visibilityState === 'visible') {
-          loadRealData()
-        }
-      }, 4000)
-      return () => clearInterval(interval)
-    }, [activeCampaign?.status, loadRealData])
-
-    // Fetch real inbox placement testing metrics (seed accounts probe results)
+    // Seed-inbox placement results for this campaign (none while no seed
+    // inboxes are configured). A failed request shows "Unavailable", not "Pending".
+    const [placementError, setPlacementError] = useState(false)
     useEffect(() => {
       if (!activeCampaign?.id) {
         setPlacementMetrics(null)
         return
       }
+      setPlacementError(false)
       fetch(`/api/campaigns/placement?campaign_id=${encodeURIComponent(activeCampaign.id)}`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data?.metrics) {
-            setPlacementMetrics(data.metrics)
-          }
-        })
-        .catch(() => {})
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
+        .then((data) => setPlacementMetrics(data?.metrics ?? null))
+        .catch(() => setPlacementError(true))
     }, [activeCampaign?.id])
 
-    // --- Standby State (No active or paused blast) ---
-    if (!activeCampaign) {
-      const readyMailboxesCount = mailboxes.filter((m) => m.status === 'active').length
-      const connectedMailboxesCount = mailboxes.filter((m) => m.status !== 'paused').length
-      return (
-        <Card
-          ref={ref}
-          className={`card-opaque relative overflow-hidden rounded-2xl p-5 border border-[#3382F9]/15 shadow-sm transition-all duration-300 ${className}`}
-        >
-          <div className="absolute top-0 right-0 w-80 h-full bg-gradient-to-l from-[#3382F9]/[0.04] to-transparent pointer-events-none" />
-          <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#0A041A] to-[#3382F9] border border-[#3382F9]/20 flex items-center justify-center shrink-0 text-white shadow-xs">
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                    Ready for Next Blast
-                  </h2>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    STANDBY PRIMED
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  {connectedMailboxesCount} mailbox{connectedMailboxesCount === 1 ? '' : 'es'} connected
-                  {readyMailboxesCount < connectedMailboxesCount &&
-                    ` (${readyMailboxesCount} fully warmed)`}{' '}
-                  • Queue idle
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto">
-              <Link
-                href="/campaigns"
-                className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#3382F9] px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors"
-              >
-                <span>View Campaigns</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </Link>
-              <button
-                type="button"
-                onClick={handleLaunchBlast}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#0A041A] to-[#3382F9] hover:from-[#1A1230] hover:to-[#2570e0] text-white text-xs font-bold shadow-md shadow-[#3382F9]/25 hover:shadow-[#3382F9]/40 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-[#3382F9]/30"
-              >
-                <Rocket className="w-4 h-4 animate-pulse" />
-                <span>Launch Blast</span>
-              </button>
-            </div>
-          </div>
-        </Card>
-      )
-    }
+    if (!activeCampaign) return null
 
     // --- Active / Paused / Halted Blast Banner ---
     const isRunning = activeCampaign.status === 'running'
@@ -367,27 +236,41 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     // with the number as it counts up, instead of the bar snapping ahead of the digits.
     const progressPercent = Math.min(100, Math.round((animatedSentCount / totalLeads) * 1000) / 10)
 
-    // Calculate approximate speed and ETA from the campaign's actual throttling config
-    // (jitter delay sets the per-mailbox pace; hourlyCap is a hard ceiling on top of it)
-    // Warming mailboxes still dispatch (just under a lower daily cap elsewhere) — only exclude ones paused outright
-    const activeMailboxCount = Math.max(1, mailboxes.filter((m) => m.status !== 'paused').length)
+    // Pace and ETA. Two limits apply: the delay between sends (per mailbox)
+    // and each mailbox's warmup cap per UTC day. The cap is almost always the
+    // binding one (20–150/day), so the ETA is in days at today's caps (caps
+    // grow on clean sending days, so it's an upper bound).
+    const poolEmails = new Set(
+      (activeCampaign.throttling.selectedMailboxes?.length
+        ? activeCampaign.throttling.selectedMailboxes
+        : mailboxes.map((m) => m.email)
+      ).map((e) => e.toLowerCase())
+    )
+    const pool = mailboxes.filter((m) => m.status !== 'paused' && poolEmails.has(m.email.toLowerCase()))
+    const poolDailyCap = pool.reduce((sum, m) => sum + (m.dailyLimit || 0), 0)
+    const poolLeftToday = pool.reduce((sum, m) => sum + Math.max(0, (m.dailyLimit || 0) - (m.sentToday || 0)), 0)
     const avgDelaySeconds = Math.max(
       1,
       (activeCampaign.throttling.minDelaySeconds + activeCampaign.throttling.maxDelaySeconds) / 2
     )
-    const perMailboxPerHour = Math.min(3600 / avgDelaySeconds, activeCampaign.throttling.maxPerHour)
-    const speedMsgsMin = Math.max(1, Math.round((perMailboxPerHour * activeMailboxCount) / 60))
+    const perMailboxPerHour = Math.min(3600 / avgDelaySeconds, activeCampaign.throttling.maxPerHour || Infinity)
+    const pacePerHour = Math.round(perMailboxPerHour * pool.length)
     const remainingLeads = Math.max(0, activeCampaign.totalLeads - sentCount)
-    const minutesLeft = Math.ceil(remainingLeads / speedMsgsMin)
+    const daysLeft =
+      remainingLeads <= poolLeftToday || poolDailyCap === 0
+        ? 0
+        : Math.ceil((remainingLeads - poolLeftToday) / poolDailyCap)
     const etaString = !isRunning
       ? isHalted
-        ? 'Emergency Halted'
+        ? 'Halted'
         : 'Paused'
       : remainingLeads === 0
-      ? 'Finishing dispatches'
-      : minutesLeft <= 1
-      ? '< 1 min'
-      : `~${minutesLeft} mins`
+      ? 'Finishing'
+      : pool.length === 0
+      ? 'No sending mailbox'
+      : daysLeft === 0
+      ? `today (~${Math.max(1, Math.ceil(remainingLeads / Math.max(1, pacePerHour)))}h)`
+      : `~${daysLeft + 1} days at today's caps`
 
     // Clean spintax in subject for clean preview: "{Quick question|Hello}" -> "Quick question"
     const displaySubject = activeCampaign.subject
@@ -397,42 +280,25 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
     return (
       <Card
         ref={ref}
-        className={`relative overflow-hidden rounded-2xl border transition-all duration-300 shadow-md ${
-          isHalted
-            ? 'card-opaque border-rose-400/80 shadow-rose-500/10 ring-1 ring-rose-500/30'
-            : isRunning
-            ? 'card-opaque border-emerald-300/80 shadow-emerald-500/5 ring-1 ring-emerald-500/20'
-            : 'card-opaque border-amber-300/80 shadow-amber-500/5 ring-1 ring-amber-500/20'
-        } ${className}`}
+        className={`ops-panel ${className}`}
       >
-        {/* Animated glowing progress accent beam on top border */}
-        <div
-          className={`h-1 w-full ${
-            isHalted
-              ? 'bg-gradient-to-r from-rose-500 via-red-500 to-rose-600 animate-pulse'
-              : isRunning
-              ? 'bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500'
-              : 'bg-gradient-to-r from-amber-400 via-amber-500 to-orange-400'
-          }`}
-        />
-
-        <div className="p-5 sm:p-6 space-y-4">
+        <div className="ops-body space-y-4">
           {/* Top Row: Identity, Status Beacon & Controls */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5 min-w-0">
               <div
                 className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border shadow-xs ${
                   isHalted
-                    ? 'bg-rose-50 border-rose-200 text-rose-600'
+                    ? 'bg-rose-50 border-rose-200 text-danger-strong'
                     : isRunning
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
-                    : 'bg-amber-50 border-amber-200 text-amber-600'
+                    ? 'bg-emerald-50 border-emerald-200 text-success-strong'
+                    : 'bg-amber-50 border-amber-200 text-warning-strong'
                 }`}
               >
                 {isHalted ? (
-                  <AlertOctagon className="w-5 h-5 text-rose-600 animate-pulse" />
+                  <AlertOctagon className="w-5 h-5 text-rose-600" />
                 ) : isRunning ? (
-                  <Rocket className="w-5 h-5 animate-pulse" />
+                  <Rocket className="w-5 h-5" />
                 ) : (
                   <Pause className="w-5 h-5" />
                 )}
@@ -444,45 +310,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                     {activeCampaign.name}
                   </h2>
 
-                  {/* Status Badge */}
-                  {isHalted ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-rose-50 text-rose-700 border border-rose-300 shadow-xs">
-                      <AlertOctagon className="w-3 h-3 text-rose-600 animate-pulse" />
-                      EMERGENCY HALTED
-                    </span>
-                  ) : isRunning ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-emerald-50 text-emerald-700 border border-emerald-300 shadow-xs">
-                      <span className="relative flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                      </span>
-                      BLASTING LIVE
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold tracking-wide uppercase bg-amber-50 text-amber-700 border border-amber-300 shadow-xs">
-                      <Pause className="w-3 h-3 text-amber-600" />
-                      PAUSED
-                    </span>
-                  )}
-
-                  {/* Data Source Indicator — tells the operator whether these numbers are real or demo data */}
-                  {dataSource === 'supabase' ? (
-                    <span
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-slate-100 text-slate-600 border border-slate-200"
-                      title="Metrics below are fetched live from Supabase"
-                    >
-                      <Database className="w-2.5 h-2.5" />
-                      LIVE DATA
-                    </span>
-                  ) : (
-                    <span
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-orange-50 text-orange-700 border border-orange-200"
-                      title="Supabase isn't connected — showing demo/placeholder data, not real telemetry"
-                    >
-                      <WifiOff className="w-2.5 h-2.5" />
-                      DEMO DATA
-                    </span>
-                  )}
+                  <span className="ops-status" data-tone={isHalted ? 'danger' : isRunning ? 'info' : 'warning'}>
+                    {isHalted ? 'Halted' : isRunning ? 'Sending' : 'Paused'}
+                  </span>
                 </div>
 
                 <p className="text-xs text-slate-500 truncate flex items-center gap-1.5">
@@ -513,7 +343,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                       <button
                         type="button"
                         onClick={handleEmergencyHalt}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-600 text-white hover:bg-rose-700 shadow-md shadow-rose-600/30 border border-rose-600 animate-pulse cursor-pointer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-600 text-white hover:bg-rose-700 shadow-md shadow-rose-600/30 border border-rose-600 cursor-pointer"
                         title="Confirm immediate halt of all mailboxes"
                       >
                         <AlertOctagon className="w-3.5 h-3.5" />
@@ -565,9 +395,9 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
           {isHalted && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                 <span className="font-semibold">
-                  Emergency halt active: Outbound dispatch workers stopped across all sender mailboxes.
+                  Campaign paused. Its queue stops before the next send; other campaigns are not affected.
                 </span>
               </div>
               <button
@@ -620,10 +450,10 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
               <Zap className="w-4 h-4 text-[#3382F9] shrink-0" />
               <div>
                 <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
-                  Speed
+                  Pool capacity
                 </span>
-                <span className="font-mono font-bold text-slate-800">
-                  {isRunning ? `~${speedMsgsMin} msgs/min` : '0 msgs/min'}
+                <span className="font-mono font-bold text-slate-800" title="Sends left today across this campaign's mailboxes (each stops at its warmup cap)">
+                  {poolLeftToday.toLocaleString()} left today
                 </span>
               </div>
             </div>
@@ -653,10 +483,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                 </span>
                 <span className="font-mono font-bold text-slate-800 inline-block">
                   {animatedDeliveredCount.toLocaleString()} (
-                  {sentCount > 0
-                    ? Math.round((activeCampaign.deliveredCount / sentCount) * 1000) / 10
-                    : 100}
-                  %)
+                  {sentCount > 0 ? `${Math.round((activeCampaign.deliveredCount / sentCount) * 1000) / 10}%` : '—'})
                 </span>
               </div>
             </div>
@@ -664,7 +491,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
             {/* Inbox Placement (seed test) */}
             <div
               className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60"
-              title="Real inbox folder placement verified across active seed accounts (Gmail, Outlook, Yahoo)"
+              title="Inbox vs spam placement from seed inboxes, when seed accounts are configured"
             >
               <Inbox className="w-4 h-4 text-indigo-600 shrink-0" />
               <div>
@@ -672,7 +499,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                   Inbox Placement (seed test)
                 </span>
                 <span className="font-mono font-bold text-slate-800 inline-block truncate max-w-[140px]" title={placementMetrics?.displayString || 'Pending'}>
-                  {placementMetrics?.displayString || 'Pending'}
+                  {placementError ? 'Unavailable' : placementMetrics?.displayString || 'No results'}
                 </span>
               </div>
             </div>
@@ -682,10 +509,12 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
               <Radio className="w-4 h-4 text-violet-600 shrink-0" />
               <div>
                 <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">
-                  Opens / Replies
+                  {activeCampaign.throttling.trackOpens ? 'Opens / Clicks' : 'Clicks'}
                 </span>
                 <span className="font-mono font-bold text-slate-800">
-                  {activeCampaign.openedCount} / {activeCampaign.repliedCount}
+                  {activeCampaign.throttling.trackOpens
+                    ? `${activeCampaign.openedCount} / ${activeCampaign.clickedCount ?? 0}`
+                    : activeCampaign.clickedCount ?? 0}
                 </span>
               </div>
             </div>
@@ -696,53 +525,17 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 flex-wrap text-xs">
                 <Gauge className="w-4 h-4 text-[#3382F9] shrink-0" />
-                <span className="font-semibold text-slate-700">
-                  Ramp Day{' '}
-                  <span className="font-mono font-bold text-slate-900">{rampDay}</span> of{' '}
-                  <span className="font-mono font-bold text-slate-900">{totalRampDays}</span>
-                </span>
-                <span className="text-slate-300">•</span>
+                <span className="font-semibold text-slate-700">Warmup caps today (UTC)</span>
                 <span className="font-mono text-slate-500">
-                  {warmupSentToday.toLocaleString()} / {totalWarmupCap.toLocaleString()} today&apos;s cap used
+                  {warmupSentToday.toLocaleString()} / {totalWarmupCap.toLocaleString()} used across sending mailboxes
                   {' '}({warmupRemainingToday.toLocaleString()} left)
                 </span>
+                <Link href="/manage" className="text-[11px] text-[#3382F9] hover:underline">
+                  Change per-mailbox caps
+                </Link>
               </div>
 
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => handleStepBackRamp()}
-                  disabled={rampAdvancing || rampSteppingBack || rampDay <= 1}
-                  title={
-                    rampDay <= 1
-                      ? 'Already at Ramp Day 1 (base warmup stage)'
-                      : 'Roll back one ramp day to decrease sending limits and protect sender reputation'
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {rampSteppingBack ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                  ) : (
-                    <Rewind className="w-3.5 h-3.5 text-amber-600" />
-                  )}
-                  <span>{rampSteppingBack ? 'Rolling back…' : 'Step Back 1 Day'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleAdvanceRamp}
-                  disabled={rampAdvancing || rampSteppingBack}
-                  title="Skip waiting for the nightly cron — immediately recalculate and unlock the next ramp stage's sending cap"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  {rampAdvancing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <FastForward className="w-3.5 h-3.5 text-[#3382F9]" />
-                  )}
-                  <span>{rampAdvancing ? 'Advancing…' : 'Skip Hold — Advance Ramp Now'}</span>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => setShowRateControls((v) => !v)}
@@ -772,8 +565,8 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
               </div>
             </div>
 
-            {rampAdvanceMessage && (
-              <p className="text-[11px] text-slate-500 leading-snug">{rampAdvanceMessage}</p>
+            {actionError && (
+              <p className="text-[11px] text-rose-700 font-semibold leading-snug">{actionError}</p>
             )}
 
             {showRateControls && (
@@ -825,7 +618,7 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[11px] text-slate-600 font-semibold">
                       <span>Hourly Cap (per mailbox)</span>
-                      <span className="font-mono text-[#F79009]">{hourlyCap}/hr</span>
+                      <span className="font-mono text-warning-strong">{hourlyCap}/hr</span>
                     </div>
                     <input
                       type="range"
@@ -840,53 +633,6 @@ export const ActiveBlastBanner = React.forwardRef<HTMLDivElement, ActiveBlastBan
                       <span>20/hr (Safe)</span>
                       <span>350/hr (Aggressive)</span>
                     </div>
-                  </div>
-                </div>
-
-                {/* Manual Ramp Day Override */}
-                <div className="pt-2 border-t border-slate-200/70 space-y-2">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                    <span className="text-[11px] text-slate-700 font-semibold">
-                      Ramp Stage Day Override
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      Select any previous day to roll back warmup sending limits
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {Array.from({ length: totalRampDays || 14 }, (_, i) => i + 1).map((dayNum) => {
-                      const isCurrent = dayNum === rampDay
-                      const isPast = dayNum < rampDay
-                      return (
-                        <button
-                          key={dayNum}
-                          type="button"
-                          disabled={rampAdvancing || rampSteppingBack || isCurrent}
-                          onClick={() => {
-                            if (dayNum < rampDay) {
-                              handleStepBackRamp(dayNum)
-                            }
-                          }}
-                          title={
-                            isCurrent
-                              ? `Currently on Ramp Day ${dayNum}`
-                              : isPast
-                              ? `Roll back immediately to Ramp Day ${dayNum}`
-                              : `Ramp Day ${dayNum} (future)`
-                          }
-                          className={`px-2.5 py-1 text-xs font-mono font-semibold rounded-lg border transition-all ${
-                            isCurrent
-                              ? 'bg-[#3382F9] text-white border-[#3382F9] shadow-xs'
-                              : isPast
-                              ? 'bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-700 border-slate-300 cursor-pointer'
-                              : 'bg-slate-50 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
-                          }`}
-                        >
-                          {isPast && <span className="text-[9px] mr-1 text-amber-600">↩</span>}
-                          Day {dayNum}
-                        </button>
-                      )
-                    })}
                   </div>
                 </div>
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, type EmailOtpType } from '@supabase/supabase-js'
+import { loginDestination } from '@/lib/login-destination'
 import { setAuthCookies } from '@/lib/server/auth'
 
 /**
@@ -11,10 +12,7 @@ export async function GET(request: NextRequest) {
   const code = requestUrl.searchParams.get('code')
   const tokenHash = requestUrl.searchParams.get('token_hash')
   const type = requestUrl.searchParams.get('type') as EmailOtpType | null
-  const next = requestUrl.searchParams.get('next') || requestUrl.searchParams.get('redirect') || '/'
-
-  // Clean next URL to prevent open redirect vulnerabilities
-  const targetPath = next.startsWith('/') && !next.startsWith('//') ? next : '/'
+  const targetPath = loginDestination(requestUrl.searchParams.get('next') || requestUrl.searchParams.get('redirect'))
 
   const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL)?.trim()
   const supabaseKey = (

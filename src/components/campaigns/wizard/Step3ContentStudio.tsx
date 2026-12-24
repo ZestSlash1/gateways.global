@@ -97,7 +97,7 @@ export function Step3ContentStudio({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
             <span>Subject Line</span>
-            <span className="text-rose-500">*</span>
+            <span className="text-danger-strong">*</span>
             <span className="text-[11px] font-normal text-slate-400">
               (Supports Spintax &#123;A|B&#125; and Merge Tags)
             </span>

@@ -3,8 +3,6 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import {
   ResponsiveContainer,
-  AreaChart,
-  Area,
   BarChart,
   Bar,
   XAxis,
@@ -17,120 +15,65 @@ import {
 } from 'recharts'
 import {
   BarChart3,
-  PhoneCall,
   ShieldCheck,
-  Clock,
   AlertTriangle,
-  Monitor,
-  Smartphone,
-  Tablet,
-  Globe,
   ArrowUpRight,
   Download,
-  Calendar,
-  Layers,
-  Sparkles,
-  Flame,
-  CheckCircle2,
   Mail,
-  Zap,
+  MousePointerClick,
 } from 'lucide-react'
-import { useCampaignStore } from '@/lib/campaign-store'
-import { useLeadsStore } from '@/lib/leads-store'
+import { useCampaignStore, SEND_HISTORY_START } from '@/lib/campaign-store'
+import { buildDailySendSeries } from '@/components/dashboard/CampaignPerformanceChart'
 
 export default function AnalyticsPage() {
-  const [timeRange, setTimeRange] = useState<'7' | '14' | '30' | '90'>('14')
-  const { campaigns, sendStatsRows, stats, loadRealData } = useCampaignStore()
-  const { leads, loadRealData: loadRealLeads } = useLeadsStore()
+  const [timeRange, setTimeRange] = useState<'7' | '14' | '30'>('14')
+  const { campaigns, sendStatsRows, loadRealData } = useCampaignStore()
 
   useEffect(() => {
     loadRealData()
-    loadRealLeads()
-  }, [loadRealData, loadRealLeads])
+  }, [loadRealData])
 
-  // Dynamic KPI computations from real data
-  const totalBlasts = useMemo(() => {
-    return campaigns.reduce((acc, c) => acc + (c.sentCount || 0), 0)
-  }, [campaigns])
+  const dailyData = useMemo(() => {
+    const days = Number(timeRange)
+    return buildDailySendSeries(sendStatsRows, days)
+  }, [sendStatsRows, timeRange])
 
-  const totalDelivered = useMemo(() => {
-    return campaigns.reduce((acc, c) => acc + (c.deliveredCount || 0), 0)
-  }, [campaigns])
+  const totalSent = useMemo(() => {
+    return dailyData.reduce((acc, d) => acc + d.sent + d.bounced, 0)
+  }, [dailyData])
+
+  const totalAccepted = useMemo(() => {
+    return dailyData.reduce((acc, d) => acc + d.sent, 0)
+  }, [dailyData])
 
   const totalBounced = useMemo(() => {
-    return campaigns.reduce((acc, c) => acc + (c.bouncedCount || 0), 0)
+    return dailyData.reduce((acc, d) => acc + d.bounced, 0)
+  }, [dailyData])
+
+  const totalClicks = useMemo(() => {
+    return campaigns.reduce((acc, c) => acc + (c.clickedCount ?? c.repliedCount ?? 0), 0)
   }, [campaigns])
 
-  const totalReplies = useMemo(() => {
-    return campaigns.reduce((acc, c) => acc + (c.repliedCount || 0), 0)
-  }, [campaigns])
-
-  const overallDeliverabilityRate = useMemo(() => {
-    if (totalBlasts === 0) return 100.0
-    return Math.max(0, Math.min(100, Math.round((totalDelivered / totalBlasts) * 1000) / 10))
-  }, [totalBlasts, totalDelivered])
+  const acceptedRate = useMemo(() => {
+    if (totalSent === 0) return 0
+    return Math.round((totalAccepted / totalSent) * 1000) / 10
+  }, [totalSent, totalAccepted])
 
   const bounceRate = useMemo(() => {
-    if (totalBlasts === 0) return 0.0
-    return Math.max(0, Math.min(100, Math.round((totalBounced / totalBlasts) * 1000) / 10))
-  }, [totalBlasts, totalBounced])
+    if (totalSent === 0) return 0
+    return Math.round((totalBounced / totalSent) * 1000) / 10
+  }, [totalSent, totalBounced])
 
-  const callbackLeadsCount = useMemo(() => {
-    return leads.filter(
-      (l) => l.status === 'callback-requested' || l.tags.some((t) => t.toLowerCase().includes('callback'))
-    ).length
-  }, [leads])
-
-  const callbackRate = useMemo(() => {
-    if (totalDelivered === 0) return 0.0
-    return Math.round((Math.max(totalReplies, callbackLeadsCount) / totalDelivered) * 1000) / 10
-  }, [totalDelivered, totalReplies, callbackLeadsCount])
-
-  // Dynamic Deliverability Donut
   const deliverabilityDonutData = useMemo(() => {
-    if (totalBlasts === 0) {
-      return [
-        { name: 'Inbox', value: 100, count: 0, color: '#6DC786' },
-        { name: 'Spam / Filtered', value: 0, count: 0, color: '#F79009' },
-        { name: 'Bounced', value: 0, count: 0, color: '#F43F5E' },
-      ]
-    }
-    const inboxPct = Math.round((totalDelivered / totalBlasts) * 1000) / 10
-    const bouncePct = Math.round((totalBounced / totalBlasts) * 1000) / 10
-    const spamPct = Math.max(0, Math.round((100 - inboxPct - bouncePct) * 10) / 10)
+    if (totalSent === 0) return []
     return [
-      { name: 'Inbox', value: inboxPct, count: totalDelivered, color: '#6DC786' },
-      { name: 'Spam / Filtered', value: spamPct, count: Math.max(0, totalBlasts - totalDelivered - totalBounced), color: '#F79009' },
-      { name: 'Bounced', value: bouncePct, count: totalBounced, color: '#F43F5E' },
+      { name: 'Accepted', value: acceptedRate, count: totalAccepted, color: '#3382F9' },
+      { name: 'Bounced', value: bounceRate, count: totalBounced, color: '#BE123C' },
     ]
-  }, [totalBlasts, totalDelivered, totalBounced])
+  }, [totalSent, acceptedRate, bounceRate, totalAccepted, totalBounced])
 
-  // Dynamic Timeline Data from sendStatsRows or campaigns
-  const timelineData = useMemo(() => {
-    const days = timeRange === '7' ? 7 : timeRange === '14' ? 14 : timeRange === '30' ? 30 : 90
-    if (sendStatsRows && sendStatsRows.length > 0) {
-      return sendStatsRows.slice(-days).map((r) => ({
-        date: new Date(r.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        sent: r.sent_count,
-        delivered: r.delivered_count,
-        callbacks: r.replied_count,
-        booked: Math.round(r.replied_count * 0.3),
-      }))
-    }
-    if (campaigns && campaigns.length > 0) {
-      return campaigns.slice(0, days).map((c) => ({
-        date: new Date(c.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        sent: c.sentCount,
-        delivered: c.deliveredCount,
-        callbacks: c.repliedCount,
-        booked: Math.round(c.repliedCount * 0.3),
-      }))
-    }
-    return []
-  }, [sendStatsRows, campaigns, timeRange])
+  const unrecordedDays = dailyData.filter((d) => !d.recorded).length
 
-
-  // Real CSV Report Export
   const handleExportCsv = () => {
     const headers = [
       'Campaign ID',
@@ -141,7 +84,7 @@ export default function AnalyticsPage() {
       'Sent Count',
       'Delivered Count',
       'Opened Count',
-      'Replied Count',
+      'Clicked Count',
       'Bounced Count',
       'Created At',
     ]
@@ -155,7 +98,7 @@ export default function AnalyticsPage() {
       c.sentCount.toString(),
       c.deliveredCount.toString(),
       c.openedCount.toString(),
-      c.repliedCount.toString(),
+      (c.clickedCount ?? c.repliedCount ?? 0).toString(),
       c.bouncedCount.toString(),
       c.createdAt,
     ])
@@ -165,7 +108,7 @@ export default function AnalyticsPage() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.setAttribute('href', url)
-    link.setAttribute('download', `conduit-deliverability-telemetry-${new Date().toISOString().slice(0, 10)}.csv`)
+    link.setAttribute('download', `conduit-analytics-${new Date().toISOString().slice(0, 10)}.csv`)
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -183,10 +126,10 @@ export default function AnalyticsPage() {
             </div>
             <div>
               <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-                Deliverability Telemetry & Inbound Conversion Analytics
+                Deliverability & Send Telemetry
               </h1>
               <p className="text-xs sm:text-sm text-slate-500">
-                Deep inbox placement rates, hourly phone callback response curves, client breakdown, and geographic conversion telemetry.
+                Daily send volume, deliverability (accepted vs bounced), and link engagement across all campaigns.
               </p>
             </div>
           </div>
@@ -195,7 +138,7 @@ export default function AnalyticsPage() {
         {/* Date Filter & Export Button */}
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <div className="flex items-center gap-1 bg-white p-1 rounded-2xl border border-slate-200/80 shadow-xs">
-            {(['7', '14', '30', '90'] as const).map((r) => (
+            {(['7', '14', '30'] as const).map((r) => (
               <button
                 key={r}
                 type="button"
@@ -226,71 +169,75 @@ export default function AnalyticsPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="dispatch-card p-4 flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span className="font-medium">Total Outbound Blasts</span>
+            <span className="font-medium">Total Outbound Sends</span>
             <Mail className="w-4 h-4 text-[#3382F9]" />
           </div>
           <div className="my-2">
             <div className="text-2xl font-black text-slate-900 tracking-tight">
-              {totalBlasts.toLocaleString()}
+              {totalSent.toLocaleString()}
             </div>
           </div>
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
-            <ArrowUpRight className="w-3.5 h-3.5" />
-            <span>{totalBlasts > 0 ? `${totalBlasts} dispatched via Mailcow` : 'Ready to launch'}</span>
+          <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+            <span>{totalSent > 0 ? `${totalSent.toLocaleString()} sent in last ${timeRange} days` : 'No sends in period'}</span>
           </div>
         </div>
 
         <div className="dispatch-card p-4 flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span className="font-medium">Overall Deliverability</span>
-            <ShieldCheck className="w-4 h-4 text-[#6DC786]" />
-          </div>
-          <div className="my-2">
-            <div className="text-2xl font-black text-[#6DC786] tracking-tight">
-              {overallDeliverabilityRate.toFixed(1)}%
-            </div>
-          </div>
-          <span className="text-[11px] text-slate-500 font-medium">
-            Inbox: {deliverabilityDonutData[0].value}% • Bounce: {deliverabilityDonutData[2].value}%
-          </span>
-        </div>
-
-        <div className="dispatch-card p-4 flex flex-col justify-between bg-gradient-to-br from-white via-indigo-50/20 to-emerald-50/20">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span className="font-medium">Inbound Phone Callbacks</span>
-            <PhoneCall className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="my-2">
-            <div className="text-2xl font-black text-slate-900 tracking-tight flex items-baseline gap-2">
-              <span>{callbackLeadsCount}</span>
-              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                {callbackRate}% CRT
-              </span>
-            </div>
-          </div>
-          <span className="text-[11px] text-slate-500 font-medium">
-            {callbackLeadsCount > 0 ? `${callbackLeadsCount} direct callback requests queued` : 'Awaiting first inbound telephone bridge event'}
-          </span>
-        </div>
-
-        <div className="dispatch-card p-4 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span className="font-medium">Avg Time to Callback</span>
-            <Clock className="w-4 h-4 text-[#F79009]" />
+            <span className="font-medium">Accepted Rate</span>
+            <ShieldCheck className="w-4 h-4 text-[#3382F9]" />
           </div>
           <div className="my-2">
             <div className="text-2xl font-black text-slate-900 tracking-tight">
-              {callbackLeadsCount > 0 ? '4m 20s' : '—'}
+              {totalSent > 0 ? `${acceptedRate.toFixed(1)}%` : '—'}
             </div>
           </div>
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
-            <Zap className="w-3 h-3" />
-            <span>{callbackLeadsCount > 0 ? 'Fast response velocity' : 'Telemetry listening'}</span>
+          <span className="text-[11px] text-slate-500 font-medium">
+            {totalSent > 0
+              ? `${totalAccepted.toLocaleString()} accepted by recipient MTAs`
+              : 'Awaiting first campaign send'}
+          </span>
+        </div>
+
+        <div className="dispatch-card p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span className="font-medium">Bounce Rate</span>
+            <AlertTriangle className="w-4 h-4 text-danger-strong" />
+          </div>
+          <div className="my-2">
+            <div className="text-2xl font-black text-slate-900 tracking-tight">
+              {totalSent > 0 ? `${bounceRate.toFixed(1)}%` : '—'}
+            </div>
+          </div>
+          <span className="text-[11px] text-slate-500 font-medium">
+            {totalSent > 0
+              ? `${totalBounced.toLocaleString()} bounced (${bounceRate.toFixed(1)}%)`
+              : 'Clean (0 bounces)'}
+          </span>
+        </div>
+
+        <div className="dispatch-card p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span className="font-medium">Link Clicks</span>
+            <MousePointerClick className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="my-2">
+            <div className="text-2xl font-black text-slate-900 tracking-tight">
+              {totalClicks.toLocaleString()}
+            </div>
+          </div>
+          <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+            <span>
+              {totalSent > 0 && totalClicks > 0
+                ? `${((totalClicks / totalSent) * 100).toFixed(1)}% CTR across campaigns`
+                : 'Tracked on unsubscribe/custom links'}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* Row 1: Deliverability Breakdown (Donut + Specs) & Inbound Conversion Curve (Area Chart) */}
+      {/* Row 1: Deliverability Breakdown & Daily Send Volume */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Deliverability Breakdown Card (4 cols) */}
         <div className="lg:col-span-4 dispatch-card p-5 space-y-4">
@@ -300,86 +247,100 @@ export default function AnalyticsPage() {
                 Deliverability Breakdown
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Inbox vs spam placement distribution
+                Accepted vs bounced distribution
               </p>
             </div>
-            <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-              {overallDeliverabilityRate.toFixed(1)}% Placed
-            </span>
-          </div>
-
-          {/* Donut Chart */}
-          <div className="h-44 relative flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={deliverabilityDonutData}
-                  innerRadius={52}
-                  outerRadius={72}
-                  paddingAngle={3}
-                  dataKey="value"
-                >
-                  {deliverabilityDonutData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(val: any) => [`${val}%`, 'Placement']}
-                  contentStyle={{
-                    backgroundColor: '#0A041A',
-                    borderRadius: '12px',
-                    border: 'none',
-                    color: '#fff',
-                    fontSize: '11px',
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-
-            {/* Centered Donut Value */}
-            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-              <span className="text-xl font-black text-slate-900">{deliverabilityDonutData[0].value}%</span>
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Inbox
+            {totalSent > 0 && (
+              <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                {acceptedRate.toFixed(1)}% Accepted
               </span>
-            </div>
+            )}
           </div>
 
-          {/* Breakdown bars with counts */}
-          <div className="space-y-2.5 pt-1 border-t border-slate-100">
-            {deliverabilityDonutData.map((d) => (
-              <div key={d.name} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: d.color }} />
-                    <span className="font-semibold text-slate-700">{d.name}</span>
-                  </div>
-                  <div className="font-mono text-xs">
-                    <span className="font-bold text-slate-900">{d.value}%</span>
-                    <span className="text-slate-400 text-[11px] ml-1">({d.count.toLocaleString()})</span>
-                  </div>
-                </div>
-                <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all duration-500"
-                    style={{ width: `${d.value}%`, backgroundColor: d.color }}
-                  />
+          {totalSent === 0 ? (
+            <div className="h-44 flex flex-col items-center justify-center p-6 text-center border border-dashed border-slate-200 rounded-2xl bg-slate-50/50">
+              <Mail className="w-5 h-5 text-slate-400 mb-2" />
+              <div className="text-xs font-bold text-slate-700">No Send Telemetry Yet</div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Accepted vs bounced distribution will display once campaign sends occur.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Donut Chart */}
+              <div className="h-44 relative flex items-center justify-center">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={deliverabilityDonutData}
+                      innerRadius={52}
+                      outerRadius={72}
+                      paddingAngle={3}
+                      dataKey="value"
+                    >
+                      {deliverabilityDonutData.map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: any) => [`${val}%`, 'Rate']}
+                      contentStyle={{
+                        backgroundColor: '#0A041A',
+                        borderRadius: '12px',
+                        border: 'none',
+                        color: '#fff',
+                        fontSize: '11px',
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+
+                {/* Centered Donut Value */}
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                  <span className="text-xl font-black text-slate-900">{acceptedRate.toFixed(1)}%</span>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Accepted
+                  </span>
                 </div>
               </div>
-            ))}
-          </div>
 
+              {/* Breakdown bars with counts */}
+              <div className="space-y-2.5 pt-1 border-t border-slate-100">
+                {deliverabilityDonutData.map((d) => (
+                  <div key={d.name} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: d.color }} />
+                        <span className="font-semibold text-slate-700">{d.name}</span>
+                      </div>
+                      <div className="font-mono text-xs">
+                        <span className="font-bold text-slate-900">{d.value}%</span>
+                        <span className="text-slate-400 text-[11px] ml-1">({d.count.toLocaleString()})</span>
+                      </div>
+                    </div>
+                    <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{ width: `${Math.min(100, d.value)}%`, backgroundColor: d.color }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Inbound Call Conversion Rate Over Time Chart (8 cols) */}
+        {/* Daily Outbound Volume Chart (8 cols) */}
         <div className="lg:col-span-8 dispatch-card p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Outbound Volume vs. Inbound Phone Callbacks
+                Daily Outbound Volume
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Tracking daily deliveries against direct telephone response conversions.
+                Campaign emails per UTC day. Bounced = rejected at send or bounced back.
+                {unrecordedDays > 0 && ` Days before ${SEND_HISTORY_START} were not recorded.`}
               </p>
             </div>
 
@@ -387,79 +348,74 @@ export default function AnalyticsPage() {
             <div className="flex items-center gap-3 text-xs font-semibold text-slate-600">
               <div className="flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#3382F9]" />
-                <span>Delivered</span>
+                <span>Accepted</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#6DC786]" />
-                <span>Phone Callbacks</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#F79009]" />
-                <span>Booked Deals</span>
+                <span className="w-2.5 h-2.5 rounded-full bg-[#BE123C]" />
+                <span>Bounced</span>
               </div>
             </div>
           </div>
 
-          {/* Area Chart or Empty State */}
-          <div className="h-72 w-full flex items-center justify-center">
-            {timelineData.length === 0 ? (
+          {/* Bar Chart or Empty State */}
+          <div className="h-72 w-full flex items-center justify-center relative">
+            {totalSent === 0 ? (
               <div className="flex flex-col items-center justify-center p-8 text-center border border-dashed border-slate-200 rounded-2xl w-full h-full bg-slate-50/50">
                 <div className="p-3 rounded-full bg-indigo-50 text-indigo-600 mb-2">
                   <Mail className="w-5 h-5" />
                 </div>
                 <h4 className="text-xs font-bold text-slate-800">No Outbound Telemetry Recorded Yet</h4>
                 <p className="text-[11px] text-slate-500 max-w-sm mt-1">
-                  Once your first campaign or warmup blast is dispatched via Mailcow, live delivery curves and response telemetry will chart here automatically.
+                  Once campaigns are dispatched via Mailcow, daily delivery volume and bounce rates will chart here automatically.
                 </p>
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={timelineData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="colorDelivered" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#3382F9" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#3382F9" stopOpacity={0.0} />
-                    </linearGradient>
-                    <linearGradient id="colorCallbacks" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#6DC786" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#6DC786" stopOpacity={0.0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" opacity={0.6} />
-                  <XAxis dataKey="date" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#64748B' }} />
-                  <YAxis yAxisId="left" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#64748B' }} />
-                  <YAxis yAxisId="right" orientation="right" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#64748B' }} />
+                <BarChart data={dailyData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--color-slate-100)" />
+                  <XAxis
+                    dataKey="date"
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{ fill: 'var(--color-slate-400)', fontSize: 11, fontWeight: 500 }}
+                    dy={10}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{ fill: 'var(--color-slate-400)', fontSize: 11, fontWeight: 500 }}
+                    dx={-5}
+                  />
                   <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#0A041A',
-                      borderRadius: '12px',
-                      border: 'none',
-                      color: '#fff',
-                      fontSize: '11px',
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
+                    cursor={{ fill: 'var(--color-slate-100)' }}
+                    content={({ active, payload, label }) => {
+                      if (!active || !payload || payload.length === 0) return null
+                      const row = payload[0].payload as (typeof dailyData)[number]
+                      return (
+                        <div className="bg-[#0A041A] text-white p-3 rounded-xl shadow-xl text-xs space-y-1 border border-white/10">
+                          <div className="font-bold text-slate-200 border-b border-white/10 pb-1 mb-1">{label} (UTC)</div>
+                          {row.recorded ? (
+                            <>
+                              <div className="flex justify-between gap-4 text-slate-300">
+                                <span>Accepted</span>
+                                <span className="font-bold text-white">{row.sent.toLocaleString()}</span>
+                              </div>
+                              <div className="flex justify-between gap-4 text-slate-300">
+                                <span>Bounced</span>
+                                <span className="font-bold text-[#FB7185]">{row.bounced.toLocaleString()}</span>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-slate-300">Not recorded</div>
+                          )}
+                        </div>
+                      )
                     }}
                   />
-                  <Area
-                    yAxisId="left"
-                    type="monotone"
-                    dataKey="delivered"
-                    name="Emails Delivered"
-                    stroke="#3382F9"
-                    strokeWidth={2}
-                    fillOpacity={1}
-                    fill="url(#colorDelivered)"
-                  />
-                  <Area
-                    yAxisId="right"
-                    type="monotone"
-                    dataKey="callbacks"
-                    name="Inbound Phone Callbacks"
-                    stroke="#6DC786"
-                    strokeWidth={2.5}
-                    fillOpacity={1}
-                    fill="url(#colorCallbacks)"
-                  />
-                </AreaChart>
+                  <Bar dataKey="sent" stackId="s" fill="#3382F9" radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="bounced" stackId="s" fill="#BE123C" radius={[3, 3, 0, 0]} />
+                </BarChart>
               </ResponsiveContainer>
             )}
           </div>

@@ -8,6 +8,38 @@ const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://localhost:11434'
 const DEFAULT_MODEL = 'llama3.2'
 const OLLAMA_TIMEOUT_MS = 4000 // Quick timeout to ensure snappy UI fallback
 
+/**
+ * GET: whether the server can reach Ollama, and which models it has. The
+ * Settings tab used to "test" a URL typed in the browser and report
+ * "connected" with a random latency when the request failed.
+ */
+export async function GET(req: NextRequest) {
+  const auth = await requireRole(req, 'viewer')
+  if (auth.errorResponse) return auth.errorResponse
+
+  const started = Date.now()
+  try {
+    const res = await fetch(`${OLLAMA_HOST}/api/tags`, { signal: AbortSignal.timeout(2500), cache: 'no-store' })
+    if (!res.ok) throw new Error(`Ollama answered HTTP ${res.status}`)
+    const data = (await res.json()) as { models?: Array<{ name?: string }> }
+    return NextResponse.json({
+      ok: true,
+      host: OLLAMA_HOST,
+      latencyMs: Date.now() - started,
+      defaultModel: DEFAULT_MODEL,
+      models: (data.models || []).map((m) => m.name).filter((n): n is string => Boolean(n)),
+    })
+  } catch (err) {
+    return NextResponse.json({
+      ok: false,
+      host: OLLAMA_HOST,
+      defaultModel: DEFAULT_MODEL,
+      models: [],
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
 export async function POST(req: NextRequest) {
   // 1. RBAC authentication guard
   const auth = await requireRole(req, 'operator')

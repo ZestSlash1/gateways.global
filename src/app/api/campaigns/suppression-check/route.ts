@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
 import { filterSuppressed } from '@/lib/suppression'
 
-const MAX_EMAILS_PER_REQUEST = 20000
+const MAX_EMAILS_PER_REQUEST = 50000
 
 /**
  * Runs the suppression/blocklist check server-side instead of in the

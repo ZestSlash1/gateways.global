@@ -34,9 +34,10 @@ test('Supabase offline helpers: suppression list in-memory fallback', async () =
 
 test('Supabase offline helpers: domain settings in-memory fallback', async () => {
   const domain = 'custom-brand.org'
+  // No settings saved yet: nothing is invented (the footer must not carry a
+  // made-up business name or mailing address).
   const initial = await fetchDomainSettings(domain)
-  assert.ok(initial)
-  assert.equal(initial?.domain, domain)
+  assert.equal(initial, null)
 
   const updated: DomainSettings = {
     domain,

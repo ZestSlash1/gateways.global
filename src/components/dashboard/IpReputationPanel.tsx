@@ -1,7 +1,6 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
-import { Card } from '@/components/ui/card'
+import React, { useEffect, useState, useMemo } from 'react'
 import {
   ShieldCheck,
   ShieldAlert,
@@ -13,32 +12,11 @@ import {
   AlertTriangle,
   CheckCircle2,
 } from 'lucide-react'
+import type { IpReputationCheckResult, MailboxReputationResult } from '@/lib/server/reputation-service'
 
-interface BlacklistListing {
-  list: string
-  status: 'clean' | 'listed' | 'error'
-  details?: string
-}
-
-interface IpReputationData {
-  id: string
-  ipId: string
-  ipAddress: string
-  label?: string
-  listed: boolean
-  listings: BlacklistListing[]
-  checkedAt: string
-}
-
-interface MailboxReputationData {
-  mailboxId: string
-  email: string
-  bounceRate: number
-  complaintRate: number
-  score: number
-  status: 'Good' | 'Needs Attention' | 'Listed'
-  totalSent: number
-}
+// Shapes returned by /api/reputation (see lib/server/reputation-service.ts).
+type IpReputationData = IpReputationCheckResult & { id?: string }
+type MailboxReputationData = MailboxReputationResult
 
 interface ReputationApiResponse {
   ok: boolean
@@ -46,8 +24,18 @@ interface ReputationApiResponse {
   reputation: {
     ips: IpReputationData[]
     mailboxes: MailboxReputationData[]
-    aggregateScore: number
+    aggregateScore: number | null
   }
+}
+
+interface DomainSummary {
+  domain: string
+  domainShort: string
+  mailboxesCount: number
+  totalSent: number
+  totalBounces: number
+  bounceRate: number
+  isResting: boolean
 }
 
 export function IpReputationPanel({ className = '' }: { className?: string }) {
@@ -55,21 +43,26 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
   const [loading, setLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [expandedIp, setExpandedIp] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loadedAt, setLoadedAt] = useState(0)
+  const [selectedDomain, setSelectedDomain] = useState<string>('all')
 
   const loadReputation = async () => {
     try {
       const res = await fetch('/api/reputation?scope=admin')
-      if (res.ok) {
-        const json: ReputationApiResponse = await res.json()
-        if (json.reputation) {
-          setData(json.reputation)
-          if (json.reputation.ips.length > 0 && !expandedIp) {
-            setExpandedIp(json.reputation.ips[0].ipId)
-          }
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.reputation) {
+        setData(json.reputation)
+        setError(null)
+        setLoadedAt(Date.now())
+        if (json.reputation.ips.length > 0 && !expandedIp) {
+          setExpandedIp(json.reputation.ips[0].ipId)
         }
+      } else {
+        setError(json.error || `Reputation couldn't be loaded (HTTP ${res.status}).`)
       }
     } catch {
-      // ignore
+      setError("Reputation couldn't be loaded (network error).")
     } finally {
       setLoading(false)
     }
@@ -82,10 +75,14 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
   const handleManualScan = async () => {
     setIsRefreshing(true)
     try {
-      await fetch('/api/cron/reputation-scan', { method: 'POST' })
+      const res = await fetch('/api/cron/reputation-scan', { method: 'POST' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.ok === false) {
+        setError(json.error || `Blocklist scan failed (HTTP ${res.status}).`)
+      }
       await loadReputation()
     } catch {
-      // ignore
+      setError('Blocklist scan failed (network error).')
     } finally {
       setIsRefreshing(false)
     }
@@ -94,6 +91,72 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
   const ips = data?.ips || []
   const mailboxes = data?.mailboxes || []
   const anyListed = ips.some((i) => i.listed)
+
+  // Compute per-domain aggregates
+  const domainSummaries = useMemo<DomainSummary[]>(() => {
+    const map = new Map<string, { mailboxesCount: number; totalSent: number; totalBounces: number; allPaused: boolean }>()
+
+    for (const mb of mailboxes) {
+      const parts = String(mb.email || '').split('@')
+      const domain = parts[1]?.toLowerCase() || 'other'
+      const existing = map.get(domain) || { mailboxesCount: 0, totalSent: 0, totalBounces: 0, allPaused: true }
+      existing.mailboxesCount += 1
+      existing.totalSent += mb.totalSent || 0
+      existing.totalBounces += mb.bounces || 0
+      if (!mb.paused) existing.allPaused = false
+      map.set(domain, existing)
+    }
+
+    const result: DomainSummary[] = []
+    for (const [domain, stats] of map.entries()) {
+      const isResting = domain === 'gateways.global' || stats.allPaused
+      const bounceRate = stats.totalSent > 0 ? (stats.totalBounces / stats.totalSent) * 100 : 0
+      const domainShort = domain.length > 15 ? domain.replace('getgatewaysglobal', 'ggg') : domain
+      result.push({
+        domain,
+        domainShort,
+        mailboxesCount: stats.mailboxesCount,
+        totalSent: stats.totalSent,
+        totalBounces: stats.totalBounces,
+        bounceRate: Math.round(bounceRate * 10) / 10,
+        isResting,
+      })
+    }
+
+    // Sort: active non-resting domains first, then resting
+    return result.sort((a, b) => {
+      if (a.isResting !== b.isResting) return a.isResting ? 1 : -1
+      return b.totalSent - a.totalSent
+    })
+  }, [mailboxes])
+
+  const filteredMailboxes = useMemo(() => {
+    if (selectedDomain === 'all') return mailboxes
+    return mailboxes.filter((mb) => {
+      const parts = String(mb.email || '').split('@')
+      const domain = parts[1]?.toLowerCase() || 'other'
+      return domain === selectedDomain
+    })
+  }, [mailboxes, selectedDomain])
+
+  const activeDomainSummary = useMemo(() => {
+    if (selectedDomain === 'all') {
+      const activeDomains = domainSummaries.filter((d) => !d.isResting)
+      const totalSent = activeDomains.reduce((acc, d) => acc + d.totalSent, 0)
+      const totalBounces = activeDomains.reduce((acc, d) => acc + d.totalBounces, 0)
+      const bounceRate = totalSent > 0 ? (totalBounces / totalSent) * 100 : 0
+      return {
+        domain: 'Active Sending Pool',
+        domainShort: 'Active',
+        mailboxesCount: activeDomains.reduce((acc, d) => acc + d.mailboxesCount, 0),
+        totalSent,
+        totalBounces,
+        bounceRate: Math.round(bounceRate * 10) / 10,
+        isResting: false,
+      }
+    }
+    return domainSummaries.find((d) => d.domain === selectedDomain) || null
+  }, [domainSummaries, selectedDomain])
 
   return (
     <div className={`dispatch-card p-5 ${className}`}>
@@ -112,7 +175,7 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
               Sending IP & Fleet Reputation
             </h3>
             <p className="text-[11px] text-slate-400">
-              Live DNSBL lookups & per-mailbox delivery health
+              Daily blocklist check & per-mailbox bounce telemetry
             </p>
           </div>
         </div>
@@ -127,6 +190,18 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
           <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-indigo-600' : ''}`} />
         </button>
       </div>
+
+      {error && (
+        <div className="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">
+          {error}
+        </div>
+      )}
+
+      {!loading && data && ips.length === 0 && (
+        <div className="py-3 text-center text-xs text-slate-500">
+          No sending IP found (sending_ips is empty and MX discovery returned nothing).
+        </div>
+      )}
 
       {loading && !data && (
         <div className="py-6 text-center text-xs text-slate-400">
@@ -169,10 +244,13 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                     className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase ${
                       ip.listed
                         ? 'bg-rose-100 text-rose-800'
+                        : ip.incomplete
+                        ? 'bg-amber-100 text-amber-800'
                         : 'bg-emerald-100 text-emerald-800'
                     }`}
+                    title={ip.incomplete ? 'Some blocklist lookups failed, so this is not a full all-clear' : undefined}
                   >
-                    {ip.listed ? 'LISTED' : 'CLEAN'}
+                    {ip.listed ? 'LISTED' : ip.incomplete ? 'PARTLY CHECKED' : 'NOT LISTED'}
                   </span>
                   {isExpanded ? (
                     <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
@@ -182,39 +260,40 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
                 </div>
               </button>
 
-              {/* Expanded RBL Providers Detail */}
+              {/* Expanded RBL Providers Detail: Single-column for full legibility */}
               {isExpanded && (
-                <div className="p-3 border-t border-slate-200/70 bg-white/70 space-y-1.5">
+                <div className="p-3 border-t border-slate-200/70 bg-white/70 space-y-2">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
                     DNSBL Provider Checks
                   </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <div className="space-y-1.5">
                     {ip.listings.map((list) => (
                       <div
                         key={list.list}
-                        className="p-1.5 rounded-lg border border-slate-200/50 bg-slate-50/80 flex items-center justify-between text-[11px]"
+                        className="p-1.5 px-2.5 rounded-lg border border-slate-200/60 bg-slate-50/80 flex items-center justify-between text-[11px]"
                       >
-                        <span className="font-medium text-slate-700 truncate mr-1">
+                        <span className="font-medium text-slate-700 truncate mr-2" title={list.list}>
                           {list.list}
                         </span>
                         <span
-                          className={`font-mono font-bold text-[10px] shrink-0 ${
+                          className={`font-mono font-bold text-[9px] shrink-0 px-1.5 py-0.5 rounded uppercase ${
                             list.status === 'listed'
-                              ? 'text-rose-600'
+                              ? 'bg-rose-100 text-rose-700'
                               : list.status === 'error'
-                              ? 'text-amber-600'
-                              : 'text-emerald-600'
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'bg-emerald-100 text-emerald-700'
                           }`}
                           title={list.details}
                         >
-                          {list.status === 'listed' ? 'LISTED' : list.status === 'error' ? 'UNKNOWN' : 'CLEAN'}
+                          {list.status === 'listed' ? 'LISTED' : list.status === 'error' ? 'LOOKUP FAILED' : 'NOT LISTED'}
                         </span>
                       </div>
                     ))}
                   </div>
                   {ip.checkedAt && (
                     <span className="text-[9px] text-slate-400 font-mono block pt-1">
-                      Last checked: {new Date(ip.checkedAt).toLocaleTimeString()}
+                      Checked {new Date(ip.checkedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC
+                      {loadedAt - new Date(ip.checkedAt).getTime() > 36 * 3600 * 1000 && ' (over a day old)'}
                     </span>
                   )}
                 </div>
@@ -224,42 +303,156 @@ export function IpReputationPanel({ className = '' }: { className?: string }) {
         })}
       </div>
 
-      {/* Fleet Mailboxes Health Table */}
+      {/* Fleet Mailboxes Section */}
       {mailboxes.length > 0 && (
-        <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-            Mailbox Health & Bounce Telemetry
-          </span>
-          <div className="space-y-1.5">
-            {mailboxes.map((mb) => (
-              <div
-                key={mb.mailboxId}
-                className="flex items-center justify-between p-2 rounded-lg bg-slate-50/70 border border-slate-200/50 text-xs"
+        <div className="mt-4 pt-3 border-t border-slate-100 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              Mailbox Fleet ({filteredMailboxes.length} of {mailboxes.length})
+            </span>
+            <span className="text-[10px] text-slate-400 font-mono">
+              24h Sent / Bounce
+            </span>
+          </div>
+
+          {/* Domain Segment Filters */}
+          <div className="flex items-center gap-1 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setSelectedDomain('all')}
+              className={`px-2 py-0.5 rounded text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                selectedDomain === 'all'
+                  ? 'bg-slate-800 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              All ({mailboxes.length})
+            </button>
+            {domainSummaries.map((ds) => (
+              <button
+                key={ds.domain}
+                type="button"
+                onClick={() => setSelectedDomain(ds.domain)}
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  selectedDomain === ds.domain
+                    ? 'bg-slate-800 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
               >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Inbox className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                  <span className="font-medium text-slate-800 truncate text-[11px]">
-                    {mb.email}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
-                  <span
-                    className={
-                      mb.bounceRate > 2.0 ? 'text-rose-600 font-bold' : 'text-slate-600'
-                    }
-                    title="Bounce Rate"
-                  >
-                    B: {mb.bounceRate.toFixed(1)}%
-                  </span>
-                  <span className="text-slate-300">•</span>
-                  <span
-                    className="px-1.5 py-0.2 rounded font-bold text-[9px] uppercase bg-slate-200/70 text-slate-700"
-                  >
-                    {mb.status}
-                  </span>
-                </div>
-              </div>
+                <span>{ds.domainShort}</span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    ds.isResting
+                      ? 'bg-slate-400'
+                      : ds.bounceRate > 2.0
+                      ? 'bg-rose-500'
+                      : 'bg-emerald-500'
+                  }`}
+                />
+              </button>
             ))}
+          </div>
+
+          {/* Domain Summary Alert Pill */}
+          {activeDomainSummary && (
+            <div
+              className={`p-2 rounded-lg text-[11px] border ${
+                activeDomainSummary.isResting
+                  ? 'bg-slate-50 border-slate-200 text-slate-600'
+                  : activeDomainSummary.bounceRate > 2.0
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              <div className="flex items-center justify-between font-medium">
+                <span className="font-mono truncate">{activeDomainSummary.domain}</span>
+                <span className="font-bold shrink-0 font-mono text-[10px]">
+                  {activeDomainSummary.isResting
+                    ? 'Resting (Paused)'
+                    : `${activeDomainSummary.totalSent} sent · ${activeDomainSummary.bounceRate.toFixed(1)}% bounce`}
+                </span>
+              </div>
+              {activeDomainSummary.bounceRate > 2.0 && !activeDomainSummary.isResting && (
+                <p className="text-[10px] text-amber-700 mt-1 leading-tight">
+                  Notice: {activeDomainSummary.totalBounces} bounces across {activeDomainSummary.totalSent} warmup sends.
+                  Run Reacher verification on cold lead lists before launching new campaigns.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Mailbox Cards with 2-Line Row Layout */}
+          <div className="max-h-[380px] overflow-y-auto space-y-1.5 pr-0.5">
+            {filteredMailboxes.map((mb) => {
+              const isResting = mb.email.endsWith('@gateways.global') || mb.paused
+              return (
+                <div
+                  key={mb.mailboxId}
+                  className="p-2 rounded-lg bg-slate-50/80 border border-slate-200/60 hover:bg-slate-100/70 transition-colors"
+                >
+                  {/* Row 1: Email Address and Status Badge */}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Inbox
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isResting ? 'text-slate-400' : mb.bounceRate > 2.0 ? 'text-warning-strong' : 'text-slate-500'
+                        }`}
+                      />
+                      <span
+                        className="font-medium text-slate-800 truncate text-[11px]"
+                        title={mb.email}
+                      >
+                        {mb.email}
+                      </span>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.2 rounded font-mono font-bold text-[9px] uppercase shrink-0 ${
+                        mb.paused
+                          ? 'bg-slate-100 text-slate-500'
+                          : mb.bounceRate > 2.0
+                          ? 'bg-rose-100 text-rose-700'
+                          : mb.totalSent > 0
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {mb.paused ? 'PAUSED' : mb.status === 'No sends' ? 'IDLE' : mb.status}
+                    </span>
+                  </div>
+
+                  {/* Row 2: Sent Count and Bounce Metrics */}
+                  <div className="flex items-center justify-between mt-1 pt-1 border-t border-slate-200/50 text-[10px] font-mono">
+                    <span className="text-slate-500">
+                      {mb.totalSent > 0 ? (
+                        <span>
+                          <strong className="text-slate-700 font-semibold">{mb.totalSent}</strong> sent
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">0 sends</span>
+                      )}
+                    </span>
+                    <div>
+                      {mb.totalSent > 0 ? (
+                        <span
+                          className={
+                            mb.bounceRate > 2.0
+                              ? 'text-danger-strong font-bold'
+                              : 'text-emerald-700 font-medium'
+                          }
+                          title={`${mb.bounces} bounced or rejected out of ${mb.totalSent} total sends`}
+                        >
+                          {mb.bounces > 0
+                            ? `${mb.bounces} bounced (${mb.bounceRate.toFixed(1)}%)`
+                            : '0% bounced · clean'}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
           </div>
         </div>
       )}

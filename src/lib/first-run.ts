@@ -1,14 +1,12 @@
 /**
- * First-Run Checklist Core Logic & Helpers
- *
- * Requirements:
- * - Visible when totalSent === 0 (or preview mode forced)
- * - 4 Steps:
- *   1. Connect mailbox: completed if mailboxes.length > 0 (or at least 1 active/connected mailbox)
- *   2. Verify DNS: completed if DNS health check passes (SPF, DKIM, DMARC)
- *   3. Send test email: completed if test email has been sent
- *   4. Ramp starts automatically: read-only automated unlock once 1-3 are done
- * - Permanently hidden once totalSent > 0 (unless developer preview toggle is active)
+ * First-run checklist, shown on the dashboard while the workspace has no
+ * campaigns:
+ *   1. Sending mailbox: at least one mailbox that isn't paused
+ *   2. DNS: SPF/DKIM/DMARC pass on the sending domains (/api/readiness)
+ *   3. Test email sent
+ *   4. Create a campaign (unlocked once 1-3 are done)
+ * It used to key off "emails sent" (all-time send_stats), which a leftover
+ * test row kept above zero.
  */
 
 export interface FirstRunChecklistState {
@@ -29,17 +27,9 @@ export interface FirstRunStepItem {
   actionHref?: string
 }
 
-/**
- * Determines whether the First-Run Checklist should be displayed on the Overview page.
- * - Shown when totalSent === 0 or when developer/evaluator preview mode is active.
- * - Permanently hidden when totalSent > 0 unless preview mode is explicitly enabled.
- */
-export function shouldShowFirstRunChecklist(
-  totalSent: number,
-  previewMode: boolean = false
-): boolean {
-  if (previewMode) return true
-  return totalSent === 0
+/** The checklist shows until the first campaign exists (and only once data has loaded). */
+export function shouldShowFirstRunChecklist(campaignCount: number, loaded: boolean = true): boolean {
+  return loaded && campaignCount === 0
 }
 
 /**
@@ -66,9 +56,8 @@ export function calculateChecklistSteps(params: {
     {
       id: 'connect_mailbox',
       stepNumber: 1,
-      title: 'Connect sender mailbox',
-      description:
-        'Provision and authenticate at least one Google Workspace, Microsoft 365, or SMTP sender identity.',
+      title: 'Have a sending mailbox',
+      description: 'At least one mailbox that is not paused. New mailboxes start warming at 20 emails/day.',
       status: step1Complete ? 'completed' : 'pending',
       actionLabel: step1Complete ? 'Manage Mailboxes' : 'Connect Mailbox',
       actionHref: '/manage',
@@ -77,8 +66,7 @@ export function calculateChecklistSteps(params: {
       id: 'verify_dns',
       stepNumber: 2,
       title: 'Verify DNS authentication',
-      description:
-        'Validate cryptographic SPF records, DKIM 2048-bit selectors, and DMARC enforcement policies.',
+      description: 'SPF, DKIM and DMARC must pass on every domain the sending mailboxes use.',
       status: step2Complete ? 'completed' : 'pending',
       actionLabel: step2Complete ? 'View DNS Records' : 'Probe DNS Records',
       actionHref: '/manage#health',
@@ -88,18 +76,19 @@ export function calculateChecklistSteps(params: {
       stepNumber: 3,
       title: 'Send a test email to yourself',
       description:
-        'Execute an end-to-end synthetic dispatch to verify inbox delivery and DKIM alignment in your primary client.',
+        'Send one real email from a sending mailbox to your own address, then check where it landed and its SPF/DKIM/DMARC results ("Show original" in Gmail). Uses one send of that mailbox\'s warmup cap.',
       status: step3Complete ? 'completed' : 'pending',
       actionLabel: step3Complete ? 'Resend Test Ping' : 'Send Test Ping',
     },
     {
       id: 'ramp_auto_start',
       stepNumber: 4,
-      title: 'Automated volume ramp protocol',
+      title: 'Create a campaign',
       description:
-        'Once steps 1–3 are verified, the automated Day 1 warmup schedule starts instantly with dynamic jitter throttling.',
+        "Campaigns send at most each mailbox's warmup cap per day and keep draining the queue on later days.",
       status: step4Unlocked ? 'completed' : 'locked',
-      actionLabel: step4Unlocked ? 'Ramp Primed & Ready' : 'Awaiting Steps 1–3',
+      actionLabel: step4Unlocked ? 'Create Campaign' : 'Awaiting Steps 1–3',
+      actionHref: '/campaigns/new',
     },
   ]
 

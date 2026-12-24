@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { runReputationScan } from '@/lib/server/reputation-service'
 import { requireRole } from '@/lib/server/auth'
+import { recordAutomationRun } from '@/lib/server/automation-runs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -61,6 +62,18 @@ async function handle(req: NextRequest) {
     // result per IP, so once a check existed the scheduled "scan" never
     // queried the blocklists again.
     const scan = await runReputationScan()
+    await recordAutomationRun(
+      'reputation-scan',
+      'Blocklist scan',
+      scan.listed ? 'listed' : scan.incomplete ? 'incomplete' : 'ok',
+      {
+        domain: scan.domain,
+        listed: scan.listed,
+        incomplete: scan.incomplete,
+        checkedAt: scan.checkedAt,
+      }
+    ).catch((err) => console.error('[reputation-scan] Failed to record automation run:', err))
+
     return NextResponse.json({
       ok: true,
       timestamp: scan.checkedAt,

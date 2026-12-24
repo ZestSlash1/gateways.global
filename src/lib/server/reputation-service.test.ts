@@ -7,14 +7,16 @@ import {
 
 describe('Phase 4.4: Reputation Service & Composite Scoring', () => {
   describe('calculateCompositeReputationScore', () => {
-    it('handles zero send history cleanly without dividing by zero', () => {
+    it('has no score (null) with zero sends and a clean IP', () => {
       const score = calculateCompositeReputationScore({
         bounceRate: 0,
         complaintRate: 0,
         ipListed: false,
         totalSent: 0,
       })
-      assert.strictEqual(score, 100)
+      assert.strictEqual(score, null)
+      assert.strictEqual(getReputationStatus(score, false), 'No sends')
+      assert.strictEqual(getReputationStatus(score, true), 'Listed')
     })
 
     it('returns perfect 100 for clean IP and low bounce/complaint rates', () => {
@@ -65,7 +67,7 @@ describe('Phase 4.4: Reputation Service & Composite Scoring', () => {
         ipListed: true,
         totalSent: 1000,
       })
-      assert.ok(score >= 0 && score <= 100)
+      assert.ok(score !== null && score >= 0 && score <= 100)
     })
   })
 

@@ -279,3 +279,69 @@ test('applyDomainAudit emits progress updates and remaining time with batching',
 })
 
 
+
+test('applyDomainAudit can skip the per-address mailbox check (verified at send time instead)', async (t) => {
+  const result = parseAndValidateContacts(['email', 'a@test.com', 'b@test.com'].join('\n'))
+  const bodies: any[] = []
+  mock.method(globalThis, 'fetch', async (_url: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(init?.body as string))
+    return {
+      ok: true,
+      json: async () => ({
+        results: [{ domain: 'test.com', mailServerStatus: 'ok', isTypoDomain: false }],
+        suppressed: [],
+        mailboxVerifications: [],
+        reacherActive: false,
+      }),
+    } as unknown as Response
+  })
+  t.after(() => mock.restoreAll())
+
+  const audited = await applyDomainAudit(result, 'gateways.global', undefined, 1000, { verifyMailboxes: false })
+
+  assert.equal(bodies.length, 1)
+  assert.equal(bodies[0].verifyMailboxes, false)
+  // Not mailbox-checked, still sendable: the send-time check decides.
+  assert.deepEqual(audited.contacts.map((c) => c.status), ['valid', 'valid'])
+  assert.equal(audited.valid, 2)
+})
+
+test('applyDomainAudit retries a failed batch once before giving up', async (t) => {
+  const result = parseAndValidateContacts(['email', 'a@test.com'].join('\n'))
+  let calls = 0
+  mock.method(globalThis, 'fetch', async () => {
+    calls++
+    if (calls === 1) return { ok: false, status: 502 } as Response
+    return {
+      ok: true,
+      json: async () => ({ results: [{ domain: 'test.com', mailServerStatus: 'ok', isTypoDomain: false }], suppressed: [] }),
+    } as unknown as Response
+  })
+  t.after(() => mock.restoreAll())
+
+  const audited = await applyDomainAudit(result)
+  assert.equal(calls, 2)
+  assert.equal(audited.valid, 1)
+
+  calls = 0
+  mock.method(globalThis, 'fetch', async () => {
+    calls++
+    return { ok: false, status: 503 } as Response
+  })
+  await assert.rejects(applyDomainAudit(result), /Domain audit request failed: 503/)
+  assert.equal(calls, 2)
+})
+
+test('first Gmail row is data and CSV quotes preserve column positions', () => {
+  assert.equal(parseAndValidateContacts('first@gmail.com\nsecond@yahoo.com').valid, 2)
+  const row = parseAndValidateContacts('company,email\n"Name, Inc.",user@outlook.com').contacts[0]
+  assert.equal(row.company, 'Name, Inc.')
+  assert.equal(row.email, 'user@outlook.com')
+})
+
+test('tab separated lists support work email and preserve first row without a header', () => {
+  for (const header of ['', 'Company\tWork Email\n']) {
+    const list = parseAndValidateContacts(header + 'Vendor\t<one@icloud.com>\nSecond\ttwo@outlook.com')
+    assert.deepEqual(list.contacts.map(c => c.email), ['one@icloud.com', 'two@outlook.com'])
+  }
+})

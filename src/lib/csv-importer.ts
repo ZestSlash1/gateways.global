@@ -73,11 +73,15 @@ function buildResultFromRows(rows: string[][]): ParseResult {
   }
 
   const headerTokens = nonEmptyRows[0].map((h) => (h ?? '').toString().trim().toLowerCase().replace(/['"]/g, ''))
-  const emailIdx = headerTokens.findIndex((h) => h.includes('email') || h.includes('mail'))
-  const firstNameIdx = headerTokens.findIndex((h) => h.includes('first') || h.includes('fname'))
-  const lastNameIdx = headerTokens.findIndex((h) => h.includes('last') || h.includes('lname'))
-  const phoneIdx = headerTokens.findIndex((h) => h.includes('phone') || h.includes('tel') || h.includes('cell'))
-  const companyIdx = headerTokens.findIndex((h) => h.includes('company') || h.includes('org'))
+  // A headerless Gmail/Hotmail address contains "mail" too.
+  const headerEmail = headerTokens.some(h => h.includes('@')) ? -1 : headerTokens.findIndex(h =>
+    /^(?:(?:work|business|contact|personal|primary|home|recipient|customer|office|lead|official)\s*)?e?mail(?:address|id|1)?$/i.test(h.replace(/[\s._-]/g, '')))
+  const emailIdx = headerEmail >= 0 ? headerEmail : nonEmptyRows.slice(0, 20)
+    .find(row => row.some(cell => cell?.includes('@')))?.findIndex(cell => cell?.includes('@')) ?? 0
+  const firstNameIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('first') || h.includes('fname'))
+  const lastNameIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('last') || h.includes('lname'))
+  const phoneIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('phone') || h.includes('tel') || h.includes('cell'))
+  const companyIdx = headerEmail < 0 ? -1 : headerTokens.findIndex((h) => h.includes('company') || h.includes('org'))
 
   const seenEmails = new Set<string>()
   const contacts: ContactRecord[] = []
@@ -86,15 +90,15 @@ function buildResultFromRows(rows: string[][]): ParseResult {
   let duplicateCount = 0
 
   // If a recognizable header exists, skip row 0; otherwise treat row 0 as data.
-  const startIdx = emailIdx !== -1 ? 1 : 0
+  const startIdx = headerEmail >= 0 ? 1 : 0
 
   for (let i = startIdx; i < nonEmptyRows.length; i++) {
     const cols = nonEmptyRows[i].map((c) => (c ?? '').toString().trim().replace(/^['"]|['"]$/g, ''))
-    const emailCandidate = emailIdx !== -1 ? cols[emailIdx] : cols[0]
+    const emailCandidate = cols[emailIdx]
 
     if (!emailCandidate) continue
 
-    const cleanEmail = emailCandidate.toLowerCase().trim()
+    const cleanEmail = (emailCandidate.match(/^[^<>]*<([^<>]+)>$/)?.[1] ?? emailCandidate).toLowerCase().trim()
 
     if (!EMAIL_REGEX.test(cleanEmail)) {
       invalidCount++
@@ -173,45 +177,135 @@ function emptyParseResult(): ParseResult {
  * Parses delimited text content (CSV, TSV, or plain-text one-per-line lists).
  */
 export function parseAndValidateContacts(rawContent: string): ParseResult {
-  const lines = rawContent
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-
-  if (lines.length === 0) {
-    return emptyParseResult()
-  }
-
-  const firstLine = lines[0]
-  let delimiter = ','
-  if (firstLine.includes('\t')) delimiter = '\t'
-  else if (!firstLine.includes(',') && firstLine.includes(';')) delimiter = ';'
-
-  const rows = lines.map((line) => line.split(delimiter))
+  const text = rawContent.replace(/^\uFEFF/, '').trim()
+  if (!text) return emptyParseResult()
+  const book = XLSX.read(text, { type: 'string', raw: true })
+  const sheet = book.Sheets[book.SheetNames[0]]
+  if (!sheet) return emptyParseResult()
+  const rows = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, defval: '', raw: false, blankrows: false })
   return buildResultFromRows(rows)
 }
 
+export interface SheetMeta {
+  name: string
+  rowCount: number
+}
+
+export interface WorkbookParseResult extends ParseResult {
+  sheetNames: string[]
+  sheets: SheetMeta[]
+  activeSheet: string
+}
+
+export interface ParseWorkbookOptions {
+  sheetIndex?: number
+  sheetName?: string
+  fileName?: string
+}
+
 /**
- * Parses a real Excel workbook (.xlsx/.xls) from its raw bytes using the
- * first sheet. Excel files are a binary/zip format, not text — feeding them
- * through the text-splitting path above produces garbage.
+ * Parses a real Excel workbook (.xlsx/.xls) from its raw bytes.
+ * Handles Excel filtered lists (skips hidden rows), prunes phantom empty rows,
+ * and supports multi-sheet workbooks with metadata and smart auto-selection.
  */
-export function parseWorkbook(buffer: ArrayBuffer): ParseResult {
-  const workbook = XLSX.read(buffer, { type: 'array' })
-  const firstSheetName = workbook.SheetNames[0]
-  if (!firstSheetName) {
-    return emptyParseResult()
+export function parseWorkbook(
+  buffer: ArrayBuffer,
+  options: ParseWorkbookOptions = {}
+): WorkbookParseResult {
+  const workbook = XLSX.read(buffer, { type: 'array', cellStyles: true })
+  const sheetNames = workbook.SheetNames || []
+
+  if (sheetNames.length === 0) {
+    return {
+      ...emptyParseResult(),
+      sheetNames: [],
+      sheets: [],
+      activeSheet: '',
+    }
   }
 
-  const sheet = workbook.Sheets[firstSheetName]
-  const rows = XLSX.utils.sheet_to_json<string[]>(sheet, {
-    header: 1,
-    defval: '',
-    blankrows: false,
-    raw: false,
+  // Calculate metadata for each sheet
+  const sheets: SheetMeta[] = sheetNames.map((name) => {
+    const s = workbook.Sheets[name]
+    if (!s || !s['!ref']) return { name, rowCount: 0 }
+    const r = XLSX.utils.decode_range(s['!ref'])
+    return { name, rowCount: Math.max(0, r.e.r - r.s.r) }
   })
 
-  return buildResultFromRows(rows)
+  // Determine active sheet
+  let targetSheetName = sheetNames[0]
+  if (options.sheetName && sheetNames.includes(options.sheetName)) {
+    targetSheetName = options.sheetName
+  } else if (
+    options.sheetIndex !== undefined &&
+    options.sheetIndex >= 0 &&
+    options.sheetIndex < sheetNames.length
+  ) {
+    targetSheetName = sheetNames[options.sheetIndex]
+  } else {
+    // Smart sheet auto-selection:
+    // 1. If filename contains '1k' or '1000', prioritize a sheet with ~1,000 rows (200..2500)
+    const isOneKFile = Boolean(options.fileName && /1k|1000/i.test(options.fileName))
+    if (isOneKFile) {
+      const match1k = sheets.find((s) => s.rowCount >= 200 && s.rowCount <= 2500)
+      if (match1k) targetSheetName = match1k.name
+    }
+
+    // 2. If target is still default and we have a curated list (< 5,000) alongside a raw dump (> 10,000)
+    if (targetSheetName === sheetNames[0] && sheets.length > 1) {
+      const curated = sheets.find((s) => s.rowCount >= 50 && s.rowCount <= 5000)
+      const massive = sheets.find((s) => s.rowCount >= 10000)
+      if (curated && massive && sheets[0].rowCount >= 10000) {
+        targetSheetName = curated.name
+      }
+    }
+  }
+
+  const sheet = workbook.Sheets[targetSheetName]
+  if (!sheet || !sheet['!ref']) {
+    return {
+      ...emptyParseResult(),
+      sheetNames,
+      sheets,
+      activeSheet: targetSheetName,
+    }
+  }
+
+  const range = XLSX.utils.decode_range(sheet['!ref'])
+  const rowProps = sheet['!rows'] || []
+  const rows: string[][] = []
+
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    // If the row is hidden (e.g. by an Excel filter or manual hide), skip it
+    if (rowProps[r]?.hidden) {
+      continue
+    }
+
+    const rowData: string[] = []
+    let hasContent = false
+
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cellAddress = XLSX.utils.encode_cell({ r, c })
+      const cell = sheet[cellAddress]
+      const cellVal = (cell?.w ?? cell?.v ?? '').toString().trim()
+      rowData.push(cellVal)
+      if (cellVal.length > 0) {
+        hasContent = true
+      }
+    }
+
+    if (hasContent) {
+      rows.push(rowData)
+    }
+  }
+
+  const result = buildResultFromRows(rows)
+  return {
+    ...result,
+    sheetNames,
+    sheets,
+    activeSheet: targetSheetName,
+  }
 }
 
 const EXCEL_EXTENSIONS = /\.(xlsx|xls)$/i
@@ -219,9 +313,12 @@ const EXCEL_EXTENSIONS = /\.(xlsx|xls)$/i
 /**
  * Reads a File (from a file input) and parses it as either a real Excel
  * workbook or delimited text, based on its extension, returning the same
- * ParseResult shape either way.
+ * ParseResult shape either way. Supports sheet selection for Excel files.
  */
-export function parseContactsFile(file: File): Promise<ParseResult> {
+export function parseContactsFile(
+  file: File,
+  options: ParseWorkbookOptions = {}
+): Promise<WorkbookParseResult> {
   const isExcel = EXCEL_EXTENSIONS.test(file.name)
 
   return new Promise((resolve, reject) => {
@@ -232,7 +329,7 @@ export function parseContactsFile(file: File): Promise<ParseResult> {
       reader.onload = (event) => {
         try {
           const buffer = event.target?.result as ArrayBuffer
-          resolve(parseWorkbook(buffer))
+          resolve(parseWorkbook(buffer, { fileName: file.name, ...options }))
         } catch (err) {
           reject(err)
         }
@@ -242,7 +339,13 @@ export function parseContactsFile(file: File): Promise<ParseResult> {
       reader.onload = (event) => {
         try {
           const content = event.target?.result as string
-          resolve(parseAndValidateContacts(content))
+          const result = parseAndValidateContacts(content)
+          resolve({
+            ...result,
+            sheetNames: ['CSV Data'],
+            sheets: [{ name: 'CSV Data', rowCount: result.total }],
+            activeSheet: 'CSV Data',
+          })
         } catch (err) {
           reject(err)
         }
@@ -265,13 +368,16 @@ export function parseContactsFile(file: File): Promise<ParseResult> {
  * "already-suppressed ... independent of whether it also passes syntax and
  * domain checks" - a suppressed address is suppressed regardless of what
  * else is also wrong with its domain.
+ * Campaigns use verifyMailboxes=false followed by a cache-only verdict lookup.
  */
 export async function applyDomainAudit(
   result: ParseResult,
   suppressionDomain = 'gateways.global',
   onProgress?: (progress: AuditProgress) => void,
-  batchSize = 25
+  batchSize = 500,
+  options: { verifyMailboxes?: boolean } = {}
 ): Promise<ParseResult> {
+  const verifyMailboxes = options.verifyMailboxes ?? true
   const validContacts = result.contacts.filter((c) => c.status === 'valid')
   if (validContacts.length === 0) {
     if (onProgress) {
@@ -305,18 +411,27 @@ export async function applyDomainAudit(
       new Set(chunk.map((c) => c.email.split('@')[1]).filter(Boolean))
     )
 
-    const res = await fetch('/api/leads/preflight', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        domains: distinctDomains,
-        emails: chunk.map((c) => c.email),
-        suppressionDomain,
-      }),
-    })
+    const request = () =>
+      fetch('/api/leads/preflight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains: distinctDomains,
+          emails: chunk.map((c) => c.email),
+          suppressionDomain,
+          verifyMailboxes,
+        }),
+      })
 
-    if (!res.ok) {
-      throw new Error(`Domain audit request failed: ${res.status}`)
+    // One retry, so a single dropped request doesn't throw away a long run.
+    let res = await request().catch(() => null)
+    if (!res?.ok) {
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      res = await request().catch(() => null)
+    }
+
+    if (!res?.ok) {
+      throw new Error(`Domain audit request failed: ${res?.status ?? 'network error'}`)
     }
 
     const data: {
@@ -334,8 +449,13 @@ export async function applyDomainAudit(
       reacherActive?: boolean
     } = await res.json()
 
-    if (data.results) allDomainResults.push(...data.results)
-    if (data.suppressed) allSuppressed.push(...data.suppressed)
+    if (!Array.isArray(data.results) || !Array.isArray(data.suppressed)) {
+      throw new Error('Incomplete domain or suppression audit. Retry before using the list.')
+    }
+    const answered = new Set(data.results.filter(row => row.mailServerStatus === 'ok' || row.mailServerStatus === 'no-mail-server').map(row => row.domain))
+    if (distinctDomains.some(domain => !answered.has(domain))) throw new Error('Missing domain checks. Retry before using the list.')
+    allDomainResults.push(...data.results)
+    allSuppressed.push(...data.suppressed)
     if (data.mailboxVerifications) allMailboxVerifications.push(...data.mailboxVerifications)
     if (data.reacherActive) reacherActive = true
 
@@ -559,4 +679,3 @@ export function exportCleanedWorkbook(contacts: ContactRecord[], originalFilenam
     XLSX.writeFile(workbook, filename)
   }
 }
-

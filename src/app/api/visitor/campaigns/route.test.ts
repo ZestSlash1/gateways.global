@@ -16,7 +16,7 @@ describe('Visitor Campaigns API Route Scoping', () => {
     }
   })
 
-  it('allows viewer role and returns filtered telemetry object', async () => {
+  it('lets the viewer role through and reports a missing database as an error', async () => {
     const prevEnv = process.env.NODE_ENV
     try {
       ;(process.env as any).NODE_ENV = 'test'
@@ -26,25 +26,14 @@ describe('Visitor Campaigns API Route Scoping', () => {
         },
       })
 
+      // Supabase isn't configured in tests. This used to answer ok with an
+      // empty list, which the page shows as "No Blast Currently Running".
       const res = await GET(req)
-      assert.strictEqual(res.status, 200)
-
+      assert.notStrictEqual(res.status, 401)
+      assert.notStrictEqual(res.status, 403)
+      assert.strictEqual(res.status, 500)
       const body = await res.json()
-      assert.strictEqual(body.ok, true)
-      assert.ok(Array.isArray(body.campaigns))
-
-      // If campaigns exist, verify field scoping
-      for (const camp of body.campaigns) {
-        assert.ok(camp.id)
-        assert.ok(camp.name)
-        assert.ok(camp.domain)
-        assert.ok(camp.status === 'running' || camp.status === 'paused')
-        // Sensitive internal fields must NOT be returned
-        assert.strictEqual((camp as any).body_template, undefined)
-        assert.strictEqual((camp as any).throttling, undefined)
-        assert.strictEqual((camp as any).smtp_password, undefined)
-        assert.strictEqual((camp as any).leads, undefined)
-      }
+      assert.match(body.error, /Supabase is not configured/)
     } finally {
       ;(process.env as any).NODE_ENV = prevEnv
     }

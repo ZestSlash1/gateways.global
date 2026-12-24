@@ -1,6 +1,0 @@
-{
-  "$schema": "https://openship.io/openship.schema.json",
-  "packageManager": "npm",
-  "buildCommand": "npm run build",
-  "startCommand": "npm run start"
-}

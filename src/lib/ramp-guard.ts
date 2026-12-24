@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { supabase, fetchCampaigns, fetchSendStats, fetchMailboxes } from './supabase'
 
 export interface RampCapResult {
@@ -30,33 +31,52 @@ export const GRADUATED_RAMP_SCHEDULE: Record<number, number> = {
 }
 
 /**
- * Single source of truth for today's ramp cap for a domain.
- * Reads campaigns ramp_day + daily_target from Supabase if configured (or fallback calculation if offline/unconfigured).
- * Never trust client input for this. Ensure cap > 0.
+ * Warmup state of the mailboxes that can send (not paused). sent_today only
+ * counts when last_sent_date is today: the counter is rolled over lazily on
+ * the next send. Returns null if Supabase couldn't be read.
+ */
+export async function getSendingMailboxUsage(): Promise<{ cap: number; rampDay: number; sentToday: number } | null> {
+  if (!supabase) return null
+  const [mbRes, wuRes] = await Promise.all([
+    allRows(supabase.from('mailboxes').select('email, status')),
+    allRows(supabase.from('mailbox_warmup').select('mailbox, daily_cap, ramp_day, sent_today, last_sent_date'), 'mailbox'),
+  ])
+  if (mbRes.error || wuRes.error) {
+    console.error('[ramp-guard] Could not read mailbox warmup state:', mbRes.error || wuRes.error)
+    return null
+  }
+  const sending = new Set(
+    (mbRes.data || [])
+      .filter((m: { status: string }) => m.status !== 'paused')
+      .map((m: { email: string }) => m.email.toLowerCase())
+  )
+  const today = new Date().toISOString().slice(0, 10)
+  const rows = (wuRes.data || []).filter((w: { mailbox: string }) => sending.has(w.mailbox.toLowerCase())) as Array<{
+    daily_cap: number | null
+    ramp_day: number | null
+    sent_today: number | null
+    last_sent_date: string | null
+  }>
+  return {
+    cap: rows.reduce((sum, w) => sum + (w.daily_cap || 0), 0),
+    rampDay: rows.reduce((max, w) => Math.max(max, w.ramp_day || 0), 0),
+    sentToday: rows.reduce((sum, w) => sum + (w.last_sent_date === today ? w.sent_today || 0 : 0), 0),
+  }
+}
+
+/**
+ * Today's workspace send cap: the sum of the per-mailbox warmup caps
+ * (mailbox_warmup.daily_cap) of every mailbox that isn't paused -- the same
+ * caps the sender enforces. This used to read campaigns.daily_target, and
+ * with no campaign fell through to a 500 -> 20,000/day table that had
+ * nothing to do with what the sender actually allows.
  */
 export async function getTodaysCap(domain: string): Promise<RampCapResult> {
   const normalizedDomain = (domain || 'gateways.global').toLowerCase().trim()
 
   if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('campaigns')
-        .select('ramp_day, daily_target, status')
-        .eq('domain', normalizedDomain)
-        .in('status', ['running', 'paused', 'draft'])
-        .order('created_at', { ascending: false })
-        .limit(1)
-
-      if (!error && data && data.length > 0) {
-        const row = data[0] as { ramp_day?: number | null; daily_target?: number | null }
-        const rampDay = Math.max(1, row.ramp_day ?? 1)
-        let cap = row.daily_target ?? GRADUATED_RAMP_SCHEDULE[rampDay] ?? (rampDay * 500)
-        if (cap <= 0) cap = 50 // Minimum safe fallback
-        return { cap, rampDay }
-      }
-    } catch (err) {
-      console.error('[ramp-guard] Error fetching cap from Supabase campaigns:', err)
-    }
+    const usage = await getSendingMailboxUsage()
+    if (usage) return { cap: usage.cap, rampDay: usage.rampDay }
   }
 
   // Fallback: check campaigns via fetchCampaigns
@@ -91,20 +111,7 @@ export async function checkSendAllowed(
   let alreadySentToday = 0
 
   if (supabase) {
-    try {
-      const todayIso = new Date().toISOString().slice(0, 10)
-      const { data, error } = await supabase
-        .from('send_stats')
-        .select('sent_count')
-        .eq('domain', normalizedDomain)
-        .gte('created_at', `${todayIso}T00:00:00.000Z`)
-
-      if (!error && data) {
-        alreadySentToday = data.reduce((sum, row: any) => sum + (row.sent_count || 0), 0)
-      }
-    } catch (err) {
-      console.error('[ramp-guard] Error computing sent today from send_stats:', err)
-    }
+    alreadySentToday = (await getSendingMailboxUsage())?.sentToday ?? 0
   } else {
     // Offline / fallback calculation:
     // Check mailboxes for domain (if any configured/returned)

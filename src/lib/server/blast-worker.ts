@@ -1,3 +1,4 @@
+import { allRows, inChunks } from '@/lib/postgrest'
 import 'server-only'
 
 import {
@@ -6,14 +7,17 @@ import {
   fetchSuppressedEmails,
   insertBlastQueue,
   insertLeadRows,
+  insertSuppressionItem,
   isValidUuid,
   type LeadRow,
 } from '@/lib/supabase'
 import { sendMail } from '@/lib/server/mailer'
+import { sendTimeVerdict } from '@/lib/server/send-time-verify'
 import { resolveSpintax, interpolateVariables } from '@/lib/blast-utils'
 import { checkWarmupAllowed, recordWarmupSent } from '@/lib/warmup-guard'
-import { injectSeedProbes } from '@/lib/server/inbox-placement-scanner'
-import { buildListUnsubscribeHeaders, buildUnsubscribeUrl, getPublicBaseUrl } from '@/lib/server/unsubscribe-link'
+import { sendWindowAllowance } from '@/lib/send-window'
+import { buildListUnsubscribeHeaders, buildUnsubscribeUrl, getPublicBaseUrl, refreshLinkDomains } from '@/lib/server/unsubscribe-link'
+import { feedbackIdHeader, isMicrosoftConsumerAddress, skipMicrosoftConsumer } from '@/lib/send-policy'
 
 export interface DirectBlastThrottling {
   minDelaySeconds: number
@@ -21,6 +25,7 @@ export interface DirectBlastThrottling {
   maxPerHour: number
   /** Stored alongside pacing in campaigns.throttling (like selectedMailboxes) so the resume worker sees it too. */
   trackOpens?: boolean
+  bypassSendWindow?: boolean
 }
 
 export interface DirectBlastRecipient {
@@ -83,8 +88,12 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
         .map((m) => m.toLowerCase().trim())
     )
   )
-  if (pool.length === 0) pool.push(process.env.SMTP_USER || `dispatch@${domain}`)
-  const sendingMailbox = pool[0]
+  if (pool.length === 0) {
+    // Never fall back to SMTP_USER: that sent from a mailbox nobody chose.
+    console.error(`[blast-worker] Campaign ${campaignId} has no sending mailboxes; not sending.`)
+    await markCampaignStatus(campaignId, 'paused')
+    return
+  }
 
   let targetLeads: LeadRow[] = []
 
@@ -135,19 +144,8 @@ export async function dispatchBlastDirect(input: DirectBlastInput): Promise<void
     assigned_mailbox: pool[i % pool.length],
   }))
   await insertBlastQueue(queued)
-
-  // Inject parallel infrastructure probes to active seed accounts for real inbox placement testing
-  try {
-    await injectSeedProbes({
-      campaignId,
-      domain,
-      subject,
-      bodyTemplate,
-      sendingMailbox,
-    })
-  } catch (err) {
-    console.warn('[blast-worker] Seed probe injection failed non-blockingly:', err)
-  }
+  // Inbox placement probes go out daily inside the send window
+  // (/api/cron/inbox-placement-scan), rendered exactly like lead mail.
 
   // Each mailbox drains its own share under its own warmup cap, concurrently.
   const byMailbox = new Map<string, typeof queued>()
@@ -206,13 +204,41 @@ async function drainMailbox(input: {
   rows: { recipient_email: string; recipient_data: unknown }[]
 }): Promise<{ sent: number; failed: number; blocked: number }> {
   const { campaignId, throttling, mailbox, rows } = input
+  // A paused mailbox (e.g. a domain resting after a reputation hit) must not
+  // send, even for campaigns queued before it was paused. Its rows stay
+  // pending and can be moved to another mailbox via the mailbox pool.
+  if (supabase) {
+    const { data: mb } = await supabase.from('mailboxes').select('status').eq('email', mailbox).maybeSingle()
+    if (mb?.status === 'paused') {
+      console.warn(`[blast-worker] ${mailbox} is paused; leaving its ${rows.length} queued rows pending.`)
+      return { sent: 0, failed: 0, blocked: rows.length }
+    }
+  }
   const warmupCheck = await checkWarmupAllowed(mailbox, rows.length)
-  const rowsToSend = rows.slice(0, warmupCheck.allowed)
+  await refreshLinkDomains()
+  // Pace today's cap across the send window (US weekdays, 16:00 IST to 15:00
+  // Pacific) rather than sending it all at the UTC rollover. The 5-minute
+  // resume job sends whatever has come due since the last tick.
+  const windowAllowed = sendWindowAllowance({
+    cap: warmupCheck.cap,
+    sentToday: warmupCheck.sentToday,
+    bypassSendWindow: throttling?.bypassSendWindow,
+  })
+  const rowsToSend = rows.slice(0, Math.min(warmupCheck.allowed, windowAllowed))
   let sent = 0
   let failed = 0
 
   for (const row of rowsToSend) {
     if (!(await isCampaignRunning(campaignId))) break
+    // Re-checked per send: the up-front allowance was computed before the
+    // domain's other mailboxes (draining in parallel) used their share.
+    if ((await checkWarmupAllowed(mailbox, 1)).allowed < 1) break
+
+    // Outlook.com/Hotmail silently drop mail from this server's network; see send-policy.ts.
+    if (skipMicrosoftConsumer() && isMicrosoftConsumerAddress(row.recipient_email)) {
+      await dropPendingRow(campaignId, row.recipient_email, 'Microsoft consumer mailbox (silently dropped from this network)')
+      continue
+    }
 
     // Campaigns drip over days or weeks under warmup caps, so someone can
     // unsubscribe or hard-bounce after being queued. Checked per send; a
@@ -225,9 +251,33 @@ async function drainMailbox(input: {
       break
     }
     if (suppressedReason) {
-      await dropSuppressedRow(campaignId, row.recipient_email, suppressedReason)
+      await dropPendingRow(campaignId, row.recipient_email, `suppressed (${suppressedReason})`)
       continue
     }
+
+    // The mailbox check happens here, not on the whole upload: see send-time-verify.ts.
+    const verdict = await sendTimeVerdict(row.recipient_email)
+    if (verdict?.stopDrain) {
+      // No verifier answer at all (not configured / outage): keep this and
+      // later rows pending rather than sending unverified or dropping them.
+      console.warn(`[blast-worker] Pausing ${mailbox} drain: ${verdict.reason}`)
+      break
+    }
+    if (verdict) {
+      if (verdict.suppress) {
+        // A mailbox that doesn't exist would hard-bounce; suppressing it
+        // keeps every later campaign from trying it again.
+        await insertSuppressionItem({
+          domain: input.domain,
+          email: row.recipient_email,
+          reason: 'hard_bounce',
+          campaign_id: isValidUuid(campaignId) ? campaignId : null,
+        })
+      }
+      await dropPendingRow(campaignId, row.recipient_email, `failed the send-time mailbox check (${verdict.reason})`)
+      continue
+    }
+
     const outcome = await sendOneTrackedEmail({
       campaignId,
       domain: input.domain,
@@ -242,10 +292,119 @@ async function drainMailbox(input: {
     else failed += 1
 
     await updateCampaignCounts(campaignId)
+    await refreshTodaySendStats(input.domain)
     await new Promise((resolve) => setTimeout(resolve, jitterDelayMs(throttling)))
   }
 
   return { sent, failed, blocked: rows.length - sent - failed }
+}
+
+export interface MailboxPersona {
+  sender_name: string
+  sender_first_name: string
+  sender_title: string
+  sender_email: string
+  signature: string
+  sender_signature: string
+}
+
+const personaCache = new Map<string, { persona: MailboxPersona; expiresAt: number }>()
+
+/**
+ * Resolves the persona (Dot name, title, signature) assigned to a given mailbox.
+ * Uses cached fleet_agents / mailboxes records or falls back to standard user-part formatting.
+ */
+export async function getPersonaForMailbox(sendingMailbox: string): Promise<MailboxPersona> {
+  const mbClean = (sendingMailbox || '').trim().toLowerCase()
+  const cached = personaCache.get(mbClean)
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.persona
+  }
+
+  let persona: MailboxPersona | null = null
+
+  if (supabase) {
+    try {
+      const { data: mb } = await supabase
+        .from('mailboxes')
+        .select('id, email')
+        .ilike('email', mbClean)
+        .maybeSingle()
+
+      if (mb?.id) {
+        const { data: agent } = await supabase
+          .from('fleet_agents')
+          .select('dot_id, display_name, title, signature_html')
+          .eq('mailbox_id', mb.id)
+          .maybeSingle()
+
+        if (agent) {
+          const displayName = agent.display_name || mbClean.split('@')[0]
+          const title = agent.title || ''
+          const signature =
+            agent.signature_html ||
+            `<br>Best regards,<br><b>${displayName}</b>${title ? `<br><i>${title}</i>` : ''}`
+          persona = {
+            sender_name: displayName,
+            sender_first_name: displayName.split(/\s+/)[0] || displayName,
+            sender_title: title,
+            sender_email: mbClean,
+            signature,
+            sender_signature: signature,
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`[blast-worker] Failed to load persona for ${mbClean}:`, err)
+    }
+  }
+
+  if (!persona) {
+    const userPart = mbClean.split('@')[0] || 'Outreach'
+    const displayName = userPart
+      .replace(/[._-]/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+    const signature = `<br>Best regards,<br><b>${displayName}</b>`
+    persona = {
+      sender_name: displayName,
+      sender_first_name: displayName.split(/\s+/)[0] || displayName,
+      sender_title: '',
+      sender_email: mbClean,
+      signature,
+      sender_signature: signature,
+    }
+  }
+
+  personaCache.set(mbClean, { persona, expiresAt: Date.now() + 5 * 60 * 1000 })
+  return persona
+}
+
+/**
+ * Ensures that mergeData includes signature and sender_name, falling back to
+ * the mailbox persona so that every email sent through a Dot/mailbox always signs cleanly.
+ */
+export async function ensurePersonaMergeData(
+  mergeData: Record<string, string> = {},
+  sendingMailbox: string
+): Promise<Record<string, string>> {
+  const hasSignature = Boolean(mergeData.signature || mergeData.sender_signature)
+  const hasSenderName = Boolean(mergeData.sender_name)
+
+  if (hasSignature && hasSenderName) {
+    return mergeData
+  }
+
+  const persona = await getPersonaForMailbox(sendingMailbox)
+  return {
+    ...persona,
+    ...mergeData,
+    signature: mergeData.signature || mergeData.sender_signature || persona.signature,
+    sender_signature: mergeData.sender_signature || mergeData.signature || persona.sender_signature,
+    sender_name: mergeData.sender_name || persona.sender_name,
+    sender_first_name: mergeData.sender_first_name || persona.sender_first_name,
+    sender_title: mergeData.sender_title || persona.sender_title,
+    sender_email: mergeData.sender_email || persona.sender_email,
+  }
 }
 
 /**
@@ -264,12 +423,87 @@ async function sendOneTrackedEmail(input: {
   /** Open-tracking pixel. Off unless the campaign opted in -- the pixel is a known spam-filter signal. */
   trackOpens?: boolean
 }): Promise<'sent' | 'failed'> {
-  const { campaignId, subject, bodyTemplate, recipientEmail, sendingMailbox, trackOpens = false } = input
+  const { campaignId, recipientEmail, sendingMailbox } = input
+  try {
+    const enrichedMergeData = await ensurePersonaMergeData(input.mergeData, sendingMailbox)
+    await sendMail({ to: recipientEmail, from: sendingMailbox, ...renderCampaignEmail({ ...input, mergeData: enrichedMergeData }) })
+    await recordBlastResult(campaignId, recipientEmail, 'sent')
+    await recordWarmupSent(sendingMailbox, 1)
+    return 'sent'
+  } catch (err) {
+    await recordBlastResult(campaignId, recipientEmail, 'failed', err instanceof Error ? err.message : String(err))
+    return 'failed'
+  }
+}
+
+/**
+ * Public export for sending an individual email for a recipient with automatic persona signature fallback.
+ */
+export async function sendEmailForRecipient(input: {
+  campaignId: string
+  domain: string
+  subject: string
+  bodyTemplate: string
+  recipientEmail: string
+  mergeData: Record<string, string>
+  sendingMailbox: string
+  trackOpens?: boolean
+}): Promise<'sent' | 'failed'> {
+  return sendOneTrackedEmail(input)
+}
+
+/** Real text/plain alternative: a template written as HTML must not put tags in the text part. */
+export function htmlToPlainText(body: string): string {
+  if (!body.includes('<')) return body
+  return body
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/gi, '\n')
+    .replace(/<a\s[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, url, label) => (label.trim() === url ? url : `${label.trim()} (${url})`))
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/**
+ * Builds the exact message a recipient gets: spintax, merge fields, signed
+ * unsubscribe link + one-click headers, click tracking, optional open pixel.
+ * Shared with the inbox placement probes so they test what leads receive.
+ */
+export function renderCampaignEmail(input: {
+  campaignId: string
+  subject: string
+  bodyTemplate: string
+  recipientEmail: string
+  mergeData: Record<string, string>
+  sendingMailbox: string
+  trackOpens?: boolean
+  /** Off by default: redirect-wrapped links are a spam signal for cold mail. */
+  trackClicks?: boolean
+}): { subject: string; html: string; text: string; headers: Record<string, string> } {
+  const { campaignId, subject, bodyTemplate, recipientEmail, sendingMailbox, trackOpens = false, trackClicks = false } = input
 
   // Templates reference the opt-out link via {{UnsubscribeURL}} (see the
   // preflight compliance check); give every recipient their own signed link.
   const unsubscribeUrl = buildUnsubscribeUrl(recipientEmail, campaignId, sendingMailbox)
-  const mergeData = { ...input.mergeData, UnsubscribeURL: unsubscribeUrl, unsubscribe_url: unsubscribeUrl }
+
+  const fallbackName = (input.mergeData?.sender_name || sendingMailbox.split('@')[0] || 'Outreach')
+    .replace(/[._-]/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+  const fallbackSig =
+    input.mergeData?.signature ||
+    input.mergeData?.sender_signature ||
+    `<br>Best regards,<br><b>${fallbackName}</b>`
+
+  const mergeData = {
+    sender_name: fallbackName,
+    sender_first_name: fallbackName.split(/\s+/)[0] || fallbackName,
+    signature: fallbackSig,
+    sender_signature: fallbackSig,
+    ...input.mergeData,
+    UnsubscribeURL: unsubscribeUrl,
+    unsubscribe_url: unsubscribeUrl,
+  }
 
   const resolvedSubject = interpolateVariables(resolveSpintax(subject), mergeData)
   const resolvedBody = interpolateVariables(resolveSpintax(bodyTemplate), mergeData)
@@ -283,7 +517,7 @@ async function sendOneTrackedEmail(input: {
         .map((p) => (p.trim() ? `<p style="margin: 0 0 12px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.5; color: #1e293b;">${p}</p>` : '<br/>'))
         .join('')
 
-  formattedHtml = formattedHtml.replace(
+  if (trackClicks) formattedHtml = formattedHtml.replace(
     /href="(https?:\/\/[^"]+)"/gi,
     (match, destUrl) => {
       if (destUrl.includes('/api/track/') || destUrl.includes('/api/unsubscribe')) return match
@@ -297,21 +531,27 @@ async function sendOneTrackedEmail(input: {
     formattedHtml += `<img src="${openPixelUrl}" width="1" height="1" alt="" style="display:none !important; width:1px !important; height:1px !important;" />`
   }
 
-  try {
-    await sendMail({
-      to: recipientEmail,
-      subject: resolvedSubject,
-      html: formattedHtml,
-      text: resolvedBody,
-      from: sendingMailbox,
-      headers: buildListUnsubscribeHeaders(recipientEmail, campaignId, sendingMailbox),
-    })
-    await recordBlastResult(campaignId, recipientEmail, 'sent')
-    await recordWarmupSent(sendingMailbox, 1)
-    return 'sent'
-  } catch (err) {
-    await recordBlastResult(campaignId, recipientEmail, 'failed', err instanceof Error ? err.message : String(err))
-    return 'failed'
+  let plainText = htmlToPlainText(resolvedBody)
+  if (!formattedHtml.includes('/api/unsubscribe')) {
+    const unsubFooterHtml = `<p style="margin: 24px 0 0 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 12px; line-height: 1.4; color: #64748b;">If you prefer not to receive future emails, you can <a href="${unsubscribeUrl}" style="color: #64748b; text-decoration: underline;">Unsubscribe</a>.</p>`
+    if (/<\/body>/i.test(formattedHtml)) {
+      formattedHtml = formattedHtml.replace(/<\/body>/i, `${unsubFooterHtml}</body>`)
+    } else {
+      formattedHtml += unsubFooterHtml
+    }
+  }
+  if (!plainText.includes('/api/unsubscribe')) {
+    plainText = `${plainText}\n\nUnsubscribe: ${unsubscribeUrl}`.trim()
+  }
+
+  return {
+    subject: resolvedSubject,
+    html: formattedHtml,
+    text: plainText,
+    headers: {
+      ...buildListUnsubscribeHeaders(recipientEmail, campaignId, sendingMailbox),
+      'Feedback-ID': feedbackIdHeader(campaignId, sendingMailbox),
+    },
   }
 }
 
@@ -347,15 +587,13 @@ export async function resumeStalledCampaigns(
 ): Promise<StalledCampaignResumeResult[]> {
   if (!supabase) return []
 
-  const { data: runningCampaigns, error } = await supabase
+  const { data: runningCampaigns, error } = await allRows(supabase
     .from('campaigns')
     .select('id, name, domain, subject, body_template, throttling, updated_at')
-    .eq('status', 'running')
+    .eq('status', 'running'))
 
-  if (error || !runningCampaigns || runningCampaigns.length === 0) {
-    if (error) console.error('[blast-resume] Failed to list running campaigns:', error)
-    return []
-  }
+  if (error) throw new Error('Failed to list running campaigns: ' + error.message)
+  if (!runningCampaigns.length) return []
 
   const staleCutoff = Date.now() - staleMinutes * 60 * 1000
   const results: StalledCampaignResumeResult[] = []
@@ -375,12 +613,10 @@ export async function resumeStalledCampaigns(
       .eq('campaign_id', campaign.id)
       .eq('status', 'pending')
       .order('created_at', { ascending: true })
-      .limit(batchSize)
+      .order('id')
+      .limit(Math.max(1, Math.min(1000, batchSize)))
 
-    if (pendingErr) {
-      console.error(`[blast-resume] Failed to load pending queue for campaign ${campaign.id}:`, pendingErr)
-      continue
-    }
+    if (pendingErr) throw new Error('Failed to read pending queue: ' + pendingErr.message)
 
     if (!pendingRows || pendingRows.length === 0) {
       // Nothing left to send — the campaign just never got marked completed.
@@ -474,13 +710,14 @@ export async function redistributeMailboxPool(
     return { ok: false, reassigned: 0, perMailbox: {} }
   }
 
-  const { data: campaignRow } = await supabase
+  const { data: campaignRow, error: campaignError } = await supabase
     .from('campaigns')
     .select('throttling')
     .eq('id', campaignId)
     .single()
+  if (campaignError) throw campaignError
 
-  await supabase
+  const { error: updateError } = await supabase
     .from('campaigns')
     .update({
       throttling: { ...(campaignRow?.throttling || {}), selectedMailboxes: pool },
@@ -488,27 +725,11 @@ export async function redistributeMailboxPool(
     })
     .eq('id', campaignId)
 
-  // Page through all pending rows: a single select is capped at 1,000 rows,
-  // which left everything past the first 1,000 on the old mailbox.
-  const pendingRows: { id: string }[] = []
-  let error: unknown = null
-  for (let from = 0; ; from += 1000) {
-    const page = await supabase
-      .from('blast_queue')
-      .select('id')
-      .eq('campaign_id', campaignId)
-      .eq('status', 'pending')
-      .order('created_at', { ascending: true })
-      .range(from, from + 999)
-    if (page.error) {
-      error = page.error
-      break
-    }
-    pendingRows.push(...(page.data || []))
-    if (!page.data || page.data.length < 1000) break
-  }
-
-  if (error || pendingRows.length === 0) {
+  if (updateError) throw updateError
+  const { data: pendingRows, error } = await allRows(supabase.from('blast_queue')
+    .select('id').eq('campaign_id', campaignId).eq('status', 'pending').order('created_at'))
+  if (error) throw error
+  if (pendingRows.length === 0) {
     return { ok: true, reassigned: 0, perMailbox: Object.fromEntries(pool.map((m) => [m, 0])) }
   }
 
@@ -518,17 +739,19 @@ export async function redistributeMailboxPool(
   })
 
   const perMailbox: Record<string, number> = {}
-  const CHUNK_SIZE = 500
 
   for (const [mailbox, ids] of idsByMailbox) {
-    perMailbox[mailbox] = ids.length
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE)
-      await supabase.from('blast_queue').update({ assigned_mailbox: mailbox }).in('id', chunk)
+    perMailbox[mailbox] = 0
+    for (const chunk of inChunks(ids)) {
+      const { count, error } = await supabase.from('blast_queue')
+        .update({ assigned_mailbox: mailbox }, { count: 'exact' })
+        .eq('campaign_id', campaignId).eq('status', 'pending').in('id', chunk)
+      if (error) throw error
+      perMailbox[mailbox] += count ?? 0
     }
   }
 
-  return { ok: true, reassigned: pendingRows.length, perMailbox }
+  return { ok: true, reassigned: Object.values(perMailbox).reduce((total, count) => total + count, 0), perMailbox }
 }
 
 async function recordBlastResult(
@@ -561,47 +784,105 @@ async function recordBlastResult(
 
 async function updateCampaignCounts(campaignId: string): Promise<void> {
   if (!supabase || !isValidUuid(campaignId)) return
-  const countWhere = async (statuses: string[]) => {
-    const { count } = await supabase!
-      .from('blast_queue')
-      .select('id', { count: 'exact', head: true })
-      .eq('campaign_id', campaignId)
-      .in('status', statuses)
-    return count ?? 0
+  // Count errors throw: writing 0s over the real totals blinded bounce-guard.
+  const count = async (filter: (q: any) => any) => {
+    const { count, error } = await filter(
+      supabase!.from('blast_queue').select('id', { count: 'exact', head: true }).eq('campaign_id', campaignId)
+    )
+    if (error) throw error
+    return (count as number | null) ?? 0
   }
   try {
     // 'bounced' rows were accepted for delivery and later bounced (found by
     // bounce-scanner); 'failed' were rejected at submission. Both count as
-    // bounces. Previously only 'failed' was counted, and since this overwrites
-    // the column, it erased every bounce the scanner had recorded.
-    const [delivered, opened, bounced] = await Promise.all([
-      countWhere(['sent', 'opened', 'clicked']),
-      countWhere(['opened', 'clicked']),
-      countWhere(['bounced', 'failed']),
+    // bounces. Opens/clicks come from the tracking timestamps (unique
+    // recipients); 'opened'/'clicked' statuses are from older rows.
+    const [delivered, bounced, opened, clicked] = await Promise.all([
+      count((q) => q.in('status', ['sent', 'opened', 'clicked'])),
+      count((q) => q.in('status', ['bounced', 'failed'])),
+      count((q) => q.or('opened_at.not.is.null,status.in.(opened,clicked)')),
+      count((q) => q.or('clicked_at.not.is.null,status.eq.clicked')),
     ])
-    await supabase
+    const { error } = await supabase
       .from('campaigns')
       .update({
         sent_count: delivered + bounced,
         delivered_count: delivered,
         bounced_count: bounced,
         opened_count: opened,
+        clicked_count: clicked,
         updated_at: new Date().toISOString(),
       })
       .eq('id', campaignId)
+    if (error) throw error
   } catch (err) {
     console.error('[blast-worker] Failed to update campaign counts:', err)
   }
 }
 
-/** Removes a suppressed recipient's pending row so it's never sent or retried. */
-async function dropSuppressedRow(campaignId: string, recipientEmail: string, reason: string): Promise<void> {
+/**
+ * Recounts today's send_stats row from blast_queue. Nothing wrote send_stats
+ * before, so the dashboard's "Emails Sent" and performance chart never moved
+ * -- and since deleting a campaign deletes its queue rows, its history was
+ * lost. An exact recount (not an increment) stays correct with several
+ * mailboxes sending at once; runs are serialized so the day's row is only
+ * inserted once.
+ */
+let sendStatsChain: Promise<void> = Promise.resolve()
+function refreshTodaySendStats(domain: string): Promise<void> {
+  sendStatsChain = sendStatsChain.then(() => recountTodaySendStats(domain)).catch((err) => {
+    console.error('[blast-worker] Failed to refresh send_stats:', err)
+  })
+  return sendStatsChain
+}
+
+async function recountTodaySendStats(domain: string): Promise<void> {
+  if (!supabase) return
+  const dayStart = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`
+  const countSentToday = async (statuses: string[]) => {
+    const { count, error } = await supabase!
+      .from('blast_queue')
+      .select('id', { count: 'exact', head: true })
+      .in('status', statuses)
+      .gte('sent_at', dayStart)
+    if (error) throw error
+    return count ?? 0
+  }
+  const [delivered, bounced] = await Promise.all([
+    countSentToday(['sent', 'opened', 'clicked']),
+    countSentToday(['bounced', 'failed']),
+  ])
+
+  const { data: existing, error } = await supabase
+    .from('send_stats')
+    .select('id, sent_count, delivered_count, bounced_count')
+    .eq('domain', domain)
+    .gte('created_at', dayStart)
+    .order('created_at', { ascending: true })
+    .limit(1)
+  if (error) throw error
+  const row = existing?.[0]
+  // Never lower the day's numbers: deleting a campaign deletes its queue rows,
+  // which would otherwise erase what was already sent today.
+  const values = {
+    sent_count: Math.max(delivered + bounced, row?.sent_count ?? 0),
+    delivered_count: Math.max(delivered, row?.delivered_count ?? 0),
+    bounced_count: Math.max(bounced, row?.bounced_count ?? 0),
+  }
+  const { error: writeError } = row
+    ? await supabase.from('send_stats').update(values).eq('id', row.id)
+    : await supabase.from('send_stats').insert({ domain, ...values })
+  if (writeError) throw writeError
+}
+
+/** Removes a recipient's pending row (suppressed, or failed the mailbox check) so it's never sent or retried. */
+async function dropPendingRow(campaignId: string, recipientEmail: string, why: string): Promise<void> {
   if (!supabase) return
   let query = supabase.from('blast_queue').delete().eq('recipient_email', recipientEmail).eq('status', 'pending')
   if (isValidUuid(campaignId)) query = query.eq('campaign_id', campaignId)
   const { error } = await query
-  if (error) console.error('[blast-worker] Failed to drop suppressed row:', error)
-  else console.log(`[blast-worker] Skipped ${recipientEmail}: suppressed (${reason})`)
+  if (error) console.error('[blast-worker] Failed to drop pending row:', error)
+  else console.log(`[blast-worker] Skipped ${recipientEmail}: ${why}`)
 }
 
 async function markCampaignStatus(campaignId: string, status: 'completed' | 'paused' | 'running'): Promise<void> {
@@ -615,4 +896,3 @@ async function markCampaignStatus(campaignId: string, status: 'completed' | 'pau
     console.error('[blast-worker] Failed to mark campaign status:', err)
   }
 }
-

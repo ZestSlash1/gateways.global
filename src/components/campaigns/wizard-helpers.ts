@@ -222,3 +222,54 @@ export function resolveSendableLeads(
   return { sendableEmails, undeliverableCount, riskyCount, deliverableCount }
 }
 
+/**
+ * The address a parsed CSV row sends to: a known email column, else the
+ * first value that looks like an address.
+ */
+export function leadEmailOf(lead: Record<string, unknown>): string {
+  const raw =
+    lead.email ||
+    lead.Email ||
+    lead['Email Address'] ||
+    lead['email_address'] ||
+    lead['contact_email'] ||
+    Object.values(lead).find((v) => typeof v === 'string' && v.includes('@')) ||
+    ''
+  return String(raw || '').trim().toLowerCase()
+}
+
+/** Which uploaded rows a campaign uses: 1-based and inclusive; `to: null` means the last row. */
+export interface LeadRange {
+  from: number
+  to: number | null
+}
+
+export const ALL_LEADS: LeadRange = { from: 1, to: null }
+
+/** The range as concrete row numbers within a list of `total` rows. */
+export function clampLeadRange(range: LeadRange, total: number): { from: number; to: number } {
+  if (total <= 0) return { from: 1, to: 0 }
+  const from = Math.min(Math.max(1, Math.floor(range.from) || 1), total)
+  const to = range.to === null ? total : Math.min(Math.max(from, Math.floor(range.to) || from), total)
+  return { from, to }
+}
+
+/**
+ * Keeps the sendable addresses that sit in the chosen rows of the upload, so
+ * one list can be sent in slices (rows 1-1,000 now, 2,000-11,300 later).
+ */
+export function selectLeadRange(
+  leads: Array<Record<string, unknown>>,
+  sendableEmails: string[],
+  range: LeadRange
+): string[] {
+  const inRange = leadRangeEmails(leads, range)
+  return sendableEmails.filter((email) => inRange.has(email.trim().toLowerCase()))
+}
+
+/** Addresses (lowercased) on the chosen rows. */
+export function leadRangeEmails(leads: Array<Record<string, unknown>>, range: LeadRange): Set<string> {
+  const { from, to } = clampLeadRange(range, leads.length)
+  return new Set(leads.slice(from - 1, to).map(leadEmailOf))
+}
+

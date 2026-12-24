@@ -1,3 +1,4 @@
+import { promises as dns } from 'node:dns'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkBlacklists, clearBlacklistCache, MAJOR_RBL_PROVIDERS, DOMAIN_RBL_PROVIDERS } from '../../lib/blacklist-check'
@@ -9,27 +10,50 @@ const PASSING_NEW_LAYERS = {
   simulatedPtrValid: true,
   simulatedBounceRatePercent: 0.5,
   simulatedPlacementPercent: 95,
+  simulatedPostmasterReputation: 'HIGH' as const,
 }
 
-test('blacklist-check: checks IP lists per sending IP plus domain lists for a domain', async () => {
+test('blacklist-check: checks IP lists per sending IP plus domain lists for a domain', async (t) => {
   clearBlacklistCache()
-  const res = await checkBlacklists('gateways.global')
-  assert.equal(typeof res.listed, 'boolean')
-  assert.equal(typeof res.incomplete, 'boolean')
-  assert.equal(res.listed, false)
-  for (const provider of [...MAJOR_RBL_PROVIDERS, ...DOMAIN_RBL_PROVIDERS]) {
-    assert.ok(res.listings.some((l) => l.list === provider.name), `missing ${provider.name}`)
+  const prev = process.env.SENDING_IPS
+  const server = process.env.DNSBL_RESOLVER
+  delete process.env.DNSBL_RESOLVER
+  const hosts: string[] = []
+  t.mock.method(dns, 'resolve4', async (host: string) => {
+    hosts.push(host)
+    throw Object.assign(new Error('No record'), { code: 'ENOTFOUND' })
+  })
+  process.env.SENDING_IPS = '198.51.100.1'
+  try {
+    const res = await checkBlacklists('gateways.global')
+    assert.equal(typeof res.listed, 'boolean')
+    assert.equal(res.incomplete, false)
+    assert.deepEqual(hosts.sort(), [
+      ...MAJOR_RBL_PROVIDERS.map(p => '1.100.51.198.' + p.zone),
+      ...DOMAIN_RBL_PROVIDERS.map(p => 'gateways.global.' + p.zone),
+    ].sort())
+    assert.equal(res.listed, false)
+    for (const provider of [...MAJOR_RBL_PROVIDERS, ...DOMAIN_RBL_PROVIDERS]) {
+      assert.ok(res.listings.some((l) => l.list === provider.name), `missing ${provider.name}`)
+    }
+    // Domain lists are queried with the domain; IP lists never with the domain.
+    assert.ok(res.listings.filter((l) => l.list === 'Spamhaus DBL').every((l) => l.target === 'gateways.global'))
+    assert.ok(res.listings.filter((l) => l.list === 'Spamhaus ZEN').every((l) => l.target !== 'gateways.global'))
+    assert.ok(!res.listings.some((l) => l.list === 'MXToolbox RBL'))
+  } finally {
+    if (server !== undefined) process.env.DNSBL_RESOLVER = server
+    if (prev === undefined) delete process.env.SENDING_IPS
+    else process.env.SENDING_IPS = prev
   }
-  // Domain lists are queried with the domain; IP lists never with the domain.
-  assert.ok(res.listings.filter((l) => l.list === 'Spamhaus DBL').every((l) => l.target === 'gateways.global'))
-  assert.ok(res.listings.filter((l) => l.list === 'Spamhaus ZEN').every((l) => l.target !== 'gateways.global'))
-  assert.ok(!res.listings.some((l) => l.list === 'MXToolbox RBL'))
 })
 
-test('blacklist-check: a failed lookup is reported as error, never clean', async () => {
+test('blacklist-check: a failed lookup is reported as error, never clean', async (t) => {
   clearBlacklistCache()
   const prev = process.env.DNSBL_RESOLVER
-  process.env.DNSBL_RESOLVER = '192.0.2.1' // TEST-NET-1: nothing answers
+  delete process.env.DNSBL_RESOLVER
+  t.mock.method(dns, 'resolve4', async () => {
+    throw Object.assign(new Error('Timed out'), { code: 'ETIMEOUT' })
+  })
   try {
     const res = await checkBlacklists('198.51.100.7', { bypassCache: true })
     assert.equal(res.listed, false)
@@ -50,11 +74,11 @@ test('blacklist-check: accurately identifies simulated listed domain and lists',
 
 test('blacklist-check: caches results and respects bypassCache option', async () => {
   clearBlacklistCache()
-  const res1 = await checkBlacklists('test-domain.io')
-  const res2 = await checkBlacklists('test-domain.io')
+  const res1 = await checkBlacklists('blacklisted.com')
+  const res2 = await checkBlacklists('blacklisted.com')
   assert.deepEqual(res1, res2)
 
-  const res3 = await checkBlacklists('test-domain.io', {
+  const res3 = await checkBlacklists('blacklisted.com', {
     bypassCache: true,
     simulatedListedList: ['Spamhaus ZEN'],
   })
@@ -251,4 +275,20 @@ test('send-readiness: no seed inboxes is a warning, not a pass', async () => {
   const placement = result.items.find((i) => i.id === 'placement')!
   assert.equal(placement.status, 'yellow')
   assert.equal(result.status, 'yellow')
+})
+
+test('send-readiness: Google Postmaster Bad reputation blocks sending with red status', async () => {
+  const result = await evaluateSendReadiness('gateways.global', {
+    simulatedDnsValid: true,
+    ...PASSING_NEW_LAYERS,
+    simulatedPostmasterReputation: 'BAD',
+    simulatedBlacklistListed: false,
+    simulatedDailyCap: 2500,
+    simulatedSentToday: 0,
+    simulatedSuppressionSyncAgeHours: 1,
+  })
+  const postmasterItem = result.items.find((i) => i.id === 'postmaster')!
+  assert.equal(postmasterItem.status, 'red')
+  assert.equal(result.status, 'red')
+  assert.match(postmasterItem.headline, /Bad reputation/i)
 })

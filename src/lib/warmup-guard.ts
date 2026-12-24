@@ -1,4 +1,6 @@
+import { allRows } from '@/lib/postgrest'
 import { supabase } from './supabase'
+import { domainSendGate, type SendingDomainRecord } from './domain-ramp'
 
 /**
  * Cold-outreach ramp. Sized per mailbox: to send more, add mailboxes (and
@@ -13,6 +15,30 @@ export const WARMUP_TARGET_CAP = 150
 export const WARMUP_FLOOR_CAP = 10
 const WARMUP_GROWTH = 1.2
 const WARMUP_MIN_STEP = 5
+
+// Domain state (resting, aging, ...) and the per-domain daily cap live in the
+// sending_domains table (see src/lib/domain-ramp.ts); they used to be the
+// hard-coded RESTING_DOMAINS / DOMAIN_MAX_DAILY_VOLUME here, and only the
+// campaign launch checked them -- the blast worker didn't.
+
+/** The cap after one more clean sending day (same rule as calculateAdaptiveRamp). */
+export function nextCleanDayCap(cap: number, targetCap: number = WARMUP_TARGET_CAP): number {
+  return Math.min(Math.max(Math.round(cap * WARMUP_GROWTH), cap + WARMUP_MIN_STEP), targetCap)
+}
+
+/**
+ * Daily caps a fresh mailbox moves through: index = clean sending days so far.
+ * ramp_day counts calendar days (it advances on days with no sends too), so
+ * the schedule position has to come from the cap, not from ramp_day.
+ */
+export function warmupScheduleCaps(
+  startCap: number = WARMUP_START_CAP,
+  targetCap: number = WARMUP_TARGET_CAP
+): number[] {
+  const caps = [startCap]
+  while (caps[caps.length - 1] < targetCap) caps.push(nextCleanDayCap(caps[caps.length - 1], targetCap))
+  return caps
+}
 
 export interface WarmupCapResult {
   cap: number
@@ -35,6 +61,10 @@ export interface CheckWarmupAllowedResult {
   cap: number
   rampDay: number
   sentToday: number
+  /** True when the domain itself may not send cold mail (resting, aging, unregistered, ...). */
+  domainBlocked?: boolean
+  /** What's left of the domain's daily cap across all its mailboxes, when a domain cap applies. */
+  domainRemaining?: number
 }
 
 export interface MailboxWarmupRecord {
@@ -81,7 +111,7 @@ export interface AdvanceWarmupResult {
   new_cap: number
   ramp_day: number
   is_rollback: boolean
-  action: 'warmup_advance' | 'warmup_rollback' | 'warmup_hold'
+  action: 'warmup_advance' | 'warmup_rollback' | 'warmup_hold' | 'already_advanced'
   reason?: string
   detail: Record<string, unknown>
 }
@@ -184,7 +214,7 @@ export function calculateAdaptiveRamp(state: AdaptiveRampInput): AdaptiveRampRes
     new_consecutive_clean_days += 1
     // Slow, steady growth: +20% per clean day (at least +5), capped at target.
     growth_factor = WARMUP_GROWTH
-    new_cap = Math.min(Math.max(Math.round(daily_cap * WARMUP_GROWTH), daily_cap + WARMUP_MIN_STEP), target_cap)
+    new_cap = nextCleanDayCap(daily_cap, target_cap)
   }
 
   const new_ramp_day = ramp_day + 1
@@ -222,6 +252,45 @@ export function _resetWarmupStateForTesting(initialRecords?: MailboxWarmupRecord
       fallbackStore.set(r.mailbox.toLowerCase().trim(), Object.assign({}, defaults, r) as MailboxWarmupRecord)
     }
   }
+}
+
+// Sending-domain rows for tests / dev without Supabase. Empty = no domain gate
+// (only when Supabase isn't configured -- in production a missing row blocks).
+const fallbackDomains = new Map<string, SendingDomainRecord>()
+
+export function _setSendingDomainsForTesting(rows: SendingDomainRecord[] = []) {
+  fallbackDomains.clear()
+  for (const r of rows) fallbackDomains.set(r.domain.toLowerCase().trim(), { ...r })
+}
+
+/**
+ * The domain's sending_domains row.
+ *   record     the row
+ *   null       not registered, or the lookup failed -> callers fail closed
+ *   undefined  no domain registry at all (dev/tests without Supabase)
+ */
+export async function loadSendingDomain(domain: string): Promise<SendingDomainRecord | null | undefined> {
+  const clean = (domain || '').toLowerCase().trim()
+  if (supabase) {
+    const { data, error } = await supabase.from('sending_domains').select('*').eq('domain', clean).limit(1)
+    if (error) {
+      console.error('[warmup-guard] sending_domains read failed, blocking sends:', error.message)
+      return null
+    }
+    return (data?.[0] as SendingDomainRecord | undefined) ?? null
+  }
+  if (fallbackDomains.size === 0) return undefined
+  return fallbackDomains.get(clean) ?? null
+}
+
+/** Every registered sending domain except retired ones. Throws when the registry can't be read. */
+export async function listSendingDomains(): Promise<SendingDomainRecord[]> {
+  if (supabase) {
+    const { data, error } = await allRows(supabase.from('sending_domains').select('*').neq('state', 'burned'), 'domain')
+    if (error) throw new Error(`sending_domains read failed: ${error.message}`)
+    return (data || []) as SendingDomainRecord[]
+  }
+  return [...fallbackDomains.values()].filter((d) => d.state !== 'burned')
 }
 
 export function _getWarmupStateForTesting(mailbox: string): MailboxWarmupRecord | undefined {
@@ -398,27 +467,106 @@ export async function getTodaysWarmupCap(
   }
 }
 
+export async function getDomainDailySent(domain: string, overrideDate?: string): Promise<number> {
+  const normDomain = (domain || '').toLowerCase().trim()
+  if (!normDomain) return 0
+  const todayIso = getTodayIso(overrideDate)
+  let total = 0
+
+  if (supabase) {
+    // Throws on a read error: a domain total that silently reads as 0 would
+    // hand out the domain's whole cap again.
+    const { data, error } = await allRows(supabase
+      .from('mailbox_warmup')
+      .select('mailbox, sent_today, last_sent_date')
+      .ilike('mailbox', `%@${normDomain}`), 'mailbox')
+    if (error) throw new Error(`mailbox_warmup read failed for ${normDomain}: ${error.message}`)
+    for (const row of data || []) {
+      if (!row.last_sent_date || row.last_sent_date === todayIso) {
+        total += row.sent_today || 0
+      }
+    }
+    return total
+  }
+
+  for (const [mb, rec] of fallbackStore.entries()) {
+    if (mb.toLowerCase().endsWith(`@${normDomain}`)) {
+      if (!rec.last_sent_date || rec.last_sent_date === todayIso) {
+        total += rec.sent_today
+      }
+    }
+  }
+
+  return total
+}
+
+export interface CheckWarmupOptions {
+  /** Extra domain ceiling on top of the sending_domains cap (the lower one wins). */
+  domainMaxDaily?: number
+  /**
+   * 'campaign' (default) is cold mail: the domain must be approved and
+   * ramping/active, and its daily cap applies. 'probe' (placement probes to
+   * our own seeds) and 'test' (operator test sends) only use the mailbox cap,
+   * so a domain can be measured while it ages or rests.
+   */
+  purpose?: 'campaign' | 'probe' | 'test'
+}
+
 /**
- * Checks whether requested email send count is permitted under today's mailbox warmup cap.
- * allowed = min(requestedCount, cap - sent_today). Never returns more than remaining cap.
+ * Checks whether requested email send count is permitted under today's mailbox warmup cap
+ * and the domain's state and daily cap (sending_domains).
+ * allowed = min(requestedCount, cap - sent_today, domainRemaining).
  */
 export async function checkWarmupAllowed(
   mailbox: string,
   requestedCount: number,
-  overrideDate?: string
+  overrideDate?: string,
+  options?: CheckWarmupOptions
 ): Promise<CheckWarmupAllowedResult> {
   const normalizedMailbox = (mailbox || 'dispatch@gateways.global').toLowerCase().trim()
   const safeRequested = Math.max(0, Math.floor(requestedCount || 0))
+  const domain = normalizedMailbox.split('@')[1] || ''
+  const purpose = options?.purpose ?? 'campaign'
 
   const { cap, rampDay, sentToday } = await getTodaysWarmupCap(normalizedMailbox, overrideDate)
-
   const remainingCap = Math.max(0, cap - sentToday)
-  const allowed = Math.min(safeRequested, remainingCap)
+
+  // 1. Domain gate: cold mail only leaves approved, ramping/active domains.
+  let domainCeiling = options?.domainMaxDaily
+  if (purpose === 'campaign') {
+    const row = await loadSendingDomain(domain)
+    if (row !== undefined) {
+      const gate = row ? domainSendGate(row) : { ok: false as const, reason: `${domain} is not a registered sending domain.` }
+      if (!gate.ok) {
+        return { allowed: 0, blocked: safeRequested, remaining: 0, reason: gate.reason, cap, rampDay, sentToday, domainBlocked: true }
+      }
+      domainCeiling = Math.min(domainCeiling ?? Infinity, row!.daily_cap)
+    }
+  }
+
+  // 2. Domain-level cap across all of the domain's mailboxes
+  let effectiveCap = remainingCap
+  let domainRemaining: number | undefined
+  if (domainCeiling !== undefined) {
+    let domainSent: number
+    try {
+      domainSent = await getDomainDailySent(domain, overrideDate)
+    } catch (err) {
+      const reason = `Couldn't read today's sends for ${domain}; holding sends. ${err instanceof Error ? err.message : String(err)}`
+      return { allowed: 0, blocked: safeRequested, remaining: 0, reason, cap, rampDay, sentToday, domainRemaining: 0 }
+    }
+    domainRemaining = Math.max(0, domainCeiling - domainSent)
+    effectiveCap = Math.min(effectiveCap, domainRemaining)
+  }
+
+  const allowed = Math.min(safeRequested, effectiveCap)
   const blocked = Math.max(0, safeRequested - allowed)
 
   let reason: string | undefined
   if (blocked > 0) {
-    if (remainingCap === 0) {
+    if (effectiveCap === 0 && domainCeiling !== undefined && remainingCap > 0) {
+      reason = `Daily domain ceiling of ${domainCeiling} for ${domain} reached across all mailboxes.`
+    } else if (remainingCap === 0) {
       reason = `Today's warmup cap of ${cap} for ${normalizedMailbox} (Day ${rampDay}) is completely exhausted (${sentToday} sent today).`
     } else {
       reason = `Only ${allowed} of ${safeRequested} can send today (Day ${rampDay} warmup cap ${cap}, ${sentToday} already sent) — remainder of ${blocked} queued for tomorrow.`
@@ -428,11 +576,12 @@ export async function checkWarmupAllowed(
   return {
     allowed,
     blocked,
-    remaining: remainingCap,
+    remaining: effectiveCap,
     reason,
     cap,
     rampDay,
     sentToday,
+    domainRemaining,
   }
 }
 
@@ -583,6 +732,62 @@ export async function recordBounceOrComplaint(
 }
 
 /**
+ * The finished day's counters for the nightly advance.
+ *
+ * Normally the *_today counters hold the day that just ended -- all zero if
+ * the mailbox didn't send. If the row was already rolled today (the read
+ * path does that on the first send check of a new day), the finished day is
+ * in *_yesterday and the *_today counters belong to today.
+ *
+ * This used to fall back to the previous *_yesterday values whenever a
+ * mailbox sent nothing, so one clean day kept raising the cap every night
+ * without further sending, and one bad day (e.g. a paused, resting mailbox)
+ * cut the cap again every night.
+ */
+export function finishedDayCounts(
+  row: Pick<
+    MailboxWarmupRecord,
+    'sent_today' | 'bounces_today' | 'complaints_today' | 'sent_yesterday' | 'bounces_yesterday' | 'complaints_yesterday' | 'last_sent_date'
+  >,
+  todayIso: string
+): { sent: number; bounces: number; complaints: number; alreadyRolled: boolean } {
+  if (row.last_sent_date === todayIso) {
+    return {
+      sent: row.sent_yesterday ?? 0,
+      bounces: row.bounces_yesterday ?? 0,
+      complaints: row.complaints_yesterday ?? 0,
+      alreadyRolled: true,
+    }
+  }
+  return {
+    sent: row.sent_today ?? 0,
+    bounces: row.bounces_today ?? 0,
+    complaints: row.complaints_today ?? 0,
+    alreadyRolled: false,
+  }
+}
+
+/** Mailboxes the nightly job already evaluated on this UTC day (from its audit_log entries). */
+async function mailboxesAdvancedOn(dayIso: string): Promise<Set<string>> {
+  if (!supabase) return new Set()
+  const next = new Date(`${dayIso}T00:00:00.000Z`)
+  next.setUTCDate(next.getUTCDate() + 1)
+  const { data, error } = await allRows(supabase
+    .from('audit_log')
+    .select('detail')
+    .eq('actor', 'warmup_system')
+    .in('action', ['warmup_advance', 'warmup_rollback', 'warmup_hold'])
+    .gte('created_at', `${dayIso}T00:00:00.000Z`)
+    .lt('created_at', next.toISOString()))
+  if (error) throw new Error(`audit_log read failed: ${error.message}`)
+  return new Set(
+    (data || [])
+      .map((r) => String((r.detail as Record<string, unknown> | null)?.mailbox || '').toLowerCase())
+      .filter(Boolean)
+  )
+}
+
+/**
  * Runs the B.1a adaptive ramp algorithm for all mailboxes (or a specific mailbox).
  * Called once per day right after rollover (by systemd timer conduit-warmup-advance.timer).
  * - Rolls today's metrics to yesterday if not rolled yet
@@ -598,103 +803,112 @@ export async function advanceDailyWarmup(
   const results: AdvanceWarmupResult[] = []
 
   if (supabase) {
-    try {
-      let query = supabase.from('mailbox_warmup').select('*')
-      if (specificMailbox) {
-        query = query.eq('mailbox', specificMailbox.toLowerCase().trim())
-      }
-
-      const { data, error } = await query
-      if (!error && data && data.length > 0) {
-        for (const rawRow of data) {
-          const row = rawRow as MailboxWarmupRecord
-
-          // Roll current day to yesterday if not rolled
-          let sentYesterday = row.sent_yesterday ?? 0
-          let bouncesYesterday = row.bounces_yesterday ?? 0
-          let complaintsYesterday = row.complaints_yesterday ?? 0
-
-          if (row.sent_today > 0 || row.bounces_today > 0 || row.complaints_today > 0) {
-            sentYesterday = row.sent_today
-            bouncesYesterday = row.bounces_today
-            complaintsYesterday = row.complaints_today
-          }
-
-          const rampResult = calculateAdaptiveRamp({
-            daily_cap: row.daily_cap ?? WARMUP_START_CAP,
-            target_cap: row.target_cap ?? WARMUP_TARGET_CAP,
-            sent_yesterday: sentYesterday,
-            bounces_yesterday: bouncesYesterday,
-            complaints_yesterday: complaintsYesterday,
-            consecutive_clean_days: row.consecutive_clean_days ?? 0,
-            ramp_day: row.ramp_day ?? 1,
-          })
-
-          const action = rampResult.is_rollback
-            ? 'warmup_rollback'
-            : sentYesterday === 0
-            ? 'warmup_hold'
-            : 'warmup_advance'
-
-          // Update database row
-          await supabase
-            .from('mailbox_warmup')
-            .update({
-              daily_cap: rampResult.new_cap,
-              ramp_day: rampResult.new_ramp_day,
-              consecutive_clean_days: rampResult.new_consecutive_clean_days,
-              sent_yesterday: sentYesterday,
-              bounces_yesterday: bouncesYesterday,
-              complaints_yesterday: complaintsYesterday,
-              sent_today: 0,
-              bounces_today: 0,
-              complaints_today: 0,
-              last_sent_date: todayIso,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('mailbox', row.mailbox)
-
-          // Write audit log entry
-          const auditDetail = {
-            mailbox: row.mailbox,
-            old_cap: row.daily_cap,
-            new_cap: rampResult.new_cap,
-            ramp_day: rampResult.new_ramp_day,
-            sent_yesterday: sentYesterday,
-            bounces_yesterday: bouncesYesterday,
-            complaints_yesterday: complaintsYesterday,
-            bounce_rate: rampResult.bounce_rate,
-            complaint_rate: rampResult.complaint_rate,
-            growth_factor: rampResult.growth_factor,
-            reason: rampResult.rollback_reason,
-          }
-
-          await supabase.from('audit_log').insert([
-            {
-              actor: 'warmup_system',
-              action,
-              detail: auditDetail,
-              created_at: new Date().toISOString(),
-            },
-          ])
-
-          results.push({
-            mailbox: row.mailbox,
-            old_cap: row.daily_cap,
-            new_cap: rampResult.new_cap,
-            ramp_day: rampResult.new_ramp_day,
-            is_rollback: rampResult.is_rollback,
-            action,
-            reason: rampResult.rollback_reason,
-            detail: auditDetail,
-          })
-        }
-
-        return results
-      }
-    } catch (err) {
-      console.error('[warmup-guard] Supabase error during advanceDailyWarmup:', err)
+    let query = supabase.from('mailbox_warmup').select('*')
+    if (specificMailbox) {
+      query = query.eq('mailbox', specificMailbox.toLowerCase().trim())
     }
+
+    // Errors throw: this used to fall through to the in-memory test store and
+    // report an advance that never reached the database.
+    const { data, error } = await allRows(query, 'mailbox')
+    if (error) throw new Error(`mailbox_warmup read failed: ${error.message}`)
+    const advancedToday = await mailboxesAdvancedOn(todayIso)
+
+    for (const rawRow of data || []) {
+      const row = rawRow as MailboxWarmupRecord
+
+      // Once per mailbox per UTC day. A second run (manual trigger, timer
+      // retry) evaluated the same finished day again and grew the cap twice.
+      if (advancedToday.has(row.mailbox.toLowerCase())) {
+        results.push({
+          mailbox: row.mailbox,
+          old_cap: row.daily_cap,
+          new_cap: row.daily_cap,
+          ramp_day: row.ramp_day,
+          is_rollback: false,
+          action: 'already_advanced',
+          detail: { mailbox: row.mailbox, date: todayIso },
+        })
+        continue
+      }
+
+      const finished = finishedDayCounts(row, todayIso)
+      const sentYesterday = finished.sent
+      const bouncesYesterday = finished.bounces
+      const complaintsYesterday = finished.complaints
+
+      const rampResult = calculateAdaptiveRamp({
+        daily_cap: row.daily_cap ?? WARMUP_START_CAP,
+        target_cap: row.target_cap ?? WARMUP_TARGET_CAP,
+        sent_yesterday: sentYesterday,
+        bounces_yesterday: bouncesYesterday,
+        complaints_yesterday: complaintsYesterday,
+        consecutive_clean_days: row.consecutive_clean_days ?? 0,
+        ramp_day: row.ramp_day ?? 1,
+      })
+
+      const action = rampResult.is_rollback
+        ? 'warmup_rollback'
+        : sentYesterday === 0
+        ? 'warmup_hold'
+        : 'warmup_advance'
+
+      // Update database row
+      const { error: updateError } = await supabase
+        .from('mailbox_warmup')
+        .update({
+          daily_cap: rampResult.new_cap,
+          ramp_day: rampResult.new_ramp_day,
+          consecutive_clean_days: rampResult.new_consecutive_clean_days,
+          sent_yesterday: sentYesterday,
+          bounces_yesterday: bouncesYesterday,
+          complaints_yesterday: complaintsYesterday,
+          // Already rolled today: the *_today counters are today's sends, keep them.
+          ...(finished.alreadyRolled ? {} : { sent_today: 0, bounces_today: 0, complaints_today: 0 }),
+          last_sent_date: todayIso,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('mailbox', row.mailbox)
+      if (updateError) throw new Error(`mailbox_warmup update failed for ${row.mailbox}: ${updateError.message}`)
+
+      // Audit entry; also the once-a-day marker read by mailboxesAdvancedOn.
+      const auditDetail = {
+        mailbox: row.mailbox,
+        old_cap: row.daily_cap,
+        new_cap: rampResult.new_cap,
+        ramp_day: rampResult.new_ramp_day,
+        sent_yesterday: sentYesterday,
+        bounces_yesterday: bouncesYesterday,
+        complaints_yesterday: complaintsYesterday,
+        bounce_rate: rampResult.bounce_rate,
+        complaint_rate: rampResult.complaint_rate,
+        growth_factor: rampResult.growth_factor,
+        reason: rampResult.rollback_reason,
+      }
+
+      const { error: auditError } = await supabase.from('audit_log').insert([
+        {
+          actor: 'warmup_system',
+          action,
+          detail: auditDetail,
+          created_at: new Date().toISOString(),
+        },
+      ])
+      if (auditError) console.error('[warmup-guard] audit_log insert failed:', auditError)
+
+      results.push({
+        mailbox: row.mailbox,
+        old_cap: row.daily_cap,
+        new_cap: rampResult.new_cap,
+        ramp_day: rampResult.new_ramp_day,
+        is_rollback: rampResult.is_rollback,
+        action,
+        reason: rampResult.rollback_reason,
+        detail: auditDetail,
+      })
+    }
+
+    return results
   }
 
   // Fallback in-memory logic
@@ -703,15 +917,10 @@ export async function advanceDailyWarmup(
     : Array.from(fallbackStore.values())
 
   for (const record of recordsToProcess) {
-    let sentYesterday = record.sent_yesterday
-    let bouncesYesterday = record.bounces_yesterday
-    let complaintsYesterday = record.complaints_yesterday
-
-    if (record.sent_today > 0 || record.bounces_today > 0 || record.complaints_today > 0) {
-      sentYesterday = record.sent_today
-      bouncesYesterday = record.bounces_today
-      complaintsYesterday = record.complaints_today
-    }
+    const finished = finishedDayCounts(record, todayIso)
+    const sentYesterday = finished.sent
+    const bouncesYesterday = finished.bounces
+    const complaintsYesterday = finished.complaints
 
     const rampResult = calculateAdaptiveRamp({
       daily_cap: record.daily_cap,
@@ -736,9 +945,11 @@ export async function advanceDailyWarmup(
     record.sent_yesterday = sentYesterday
     record.bounces_yesterday = bouncesYesterday
     record.complaints_yesterday = complaintsYesterday
-    record.sent_today = 0
-    record.bounces_today = 0
-    record.complaints_today = 0
+    if (!finished.alreadyRolled) {
+      record.sent_today = 0
+      record.bounces_today = 0
+      record.complaints_today = 0
+    }
     record.last_sent_date = todayIso
     record.updated_at = new Date().toISOString()
 
@@ -796,7 +1007,7 @@ export async function stepBackDailyWarmup(
         query = query.eq('mailbox', specificMailbox.toLowerCase().trim())
       }
 
-      const { data, error } = await query
+      const { data, error } = await allRows(query, 'mailbox')
       if (!error && data && data.length > 0) {
         for (const rawRow of data) {
           const row = rawRow as MailboxWarmupRecord
@@ -812,20 +1023,20 @@ export async function stepBackDailyWarmup(
           const cleanDaysReduction = Math.max(0, oldRampDay - stepBackResult.new_ramp_day)
           const newCleanDays = Math.max(0, (row.consecutive_clean_days ?? 1) - cleanDaysReduction)
 
-          // Update mailbox_warmup
-          await supabase
+          // Only the cap moves. Today's counters stay: zeroing sent_today let a
+          // mailbox send a full cap again the same day and dropped today's
+          // bounces from tonight's ramp decision. (It also used to overwrite
+          // every campaign's ramp_day with this mailbox's.)
+          const { error: updateError } = await supabase
             .from('mailbox_warmup')
             .update({
               daily_cap: stepBackResult.new_cap,
               ramp_day: stepBackResult.new_ramp_day,
               consecutive_clean_days: newCleanDays,
-              sent_today: 0,
-              bounces_today: 0,
-              complaints_today: 0,
-              last_sent_date: todayIso,
               updated_at: new Date().toISOString(),
             })
             .eq('mailbox', row.mailbox)
+          if (updateError) throw new Error(`mailbox_warmup update failed for ${row.mailbox}: ${updateError.message}`)
 
           // Sync mailboxes table
           await supabase
@@ -835,16 +1046,6 @@ export async function stepBackDailyWarmup(
               daily_limit: stepBackResult.new_cap,
             })
             .eq('email', row.mailbox)
-
-          // Sync active/paused campaigns ramp_day and daily_target
-          await supabase
-            .from('campaigns')
-            .update({
-              ramp_day: stepBackResult.new_ramp_day,
-              daily_target: stepBackResult.new_cap,
-              updated_at: new Date().toISOString(),
-            })
-            .in('status', ['running', 'paused', 'draft'])
 
           const auditDetail = {
             mailbox: row.mailbox,
@@ -935,4 +1136,3 @@ export async function stepBackDailyWarmup(
 
   return results
 }
-

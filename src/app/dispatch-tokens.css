@@ -1,0 +1,64 @@
+/*
+ * Dispatch brand tokens (logo system v1.0).
+ * Adds --dispatch-* variables only. It does not change the app's existing theme.
+ * Dark mode follows the `.dark` class (shadcn/ui + next-themes default) and [data-theme="dark"].
+ */
+:root {
+  --dispatch-ink: #0A041A;            /* Black Russian: base, wordmark ink on light, app-icon ground */
+  --dispatch-primary: #3382F9;        /* Bleu de France: the symbol */
+  --dispatch-surface-dark: #0B0F1C;   /* dark UI ground */
+  --dispatch-surface-light: #F6F8FC;  /* light UI ground */
+
+  --dispatch-signal-green: #6DC786;   /* status only (healthy, landed), never in the logo */
+  --dispatch-signal-amber: #F79009;   /* status only (paused, guardrail), never in the logo */
+
+  --dispatch-glow-indigo: #4F46E5;
+  --dispatch-glow-violet: #7C3AED;
+  --dispatch-glow-fuchsia: #A21CAF;
+  /* bottom-left → top-right. App icon, OG image and login hero only, always on --dispatch-ink */
+  --dispatch-glow: linear-gradient(45deg, #4F46E5 0%, #7C3AED 50%, #A21CAF 100%);
+
+  /* Used by DispatchLogo.tsx */
+  --dispatch-wordmark: #0A041A;
+  --dispatch-tagline: #5B6478;        /* 5.6:1 on #F6F8FC */
+
+  /*
+   * Status tokens, three roles per status. Tailwind exposes them through
+   * globals.css @theme as bg-success, bg-success-subtle, text-success-strong, and so on.
+   *   --status-X         fill: dots, beacons, solid chips, chart marks. No text on it.
+   *   --status-X-subtle  tinted background behind status text
+   *   --status-X-strong  status-colored text, at least 4.5:1 on #FFFFFF, #F6F8FC and its own -subtle
+   * dispatch-tokens.test.ts enforces the contrast rule.
+   */
+  --status-success: #6DC786;
+  --status-warning: #F79009;
+  --status-danger: #E11D48;
+  --status-info: #3382F9;
+
+  --status-success-subtle: #E8F8EE;
+  --status-warning-subtle: #FEF4E6;
+  --status-danger-subtle: #FFE4E6;
+  --status-info-subtle: #EBF3FE;
+
+  --status-danger-strong: #BE123C;    /* #E11D48 is only 4.4:1 on #F6F8FC */
+  --status-info-strong: #2563EB;      /* brand #3382F9 is 3.7:1, fill-only */
+  --status-success-strong: #1E723D;   /* #2E8B57 is 3.9:1 on #F6F8FC */
+  --status-warning-strong: #B45309;   /* #D97706 is 3.0:1 on #F6F8FC */
+}
+
+.dark,
+[data-theme="dark"] {
+  --dispatch-wordmark: #F6F8FC;
+  --dispatch-tagline: #8B93A7;        /* 6.2:1 on #0B0F1C */
+
+  /* Same values dark.css gives the hex classes these tokens replace (bg-[#E8F8EE], text-[#2E8B57], ...). */
+  --status-success-subtle: color-mix(in oklab, #22C55E 16%, oklch(19% 0.035 270));
+  --status-warning-subtle: color-mix(in oklab, #F59E0B 16%, oklch(19% 0.035 270));
+  --status-danger-subtle: color-mix(in oklab, #F43F5E 16%, oklch(19% 0.035 270));
+  --status-info-subtle: color-mix(in oklab, #3382F9 16%, oklch(19% 0.035 270));
+
+  --status-success-strong: #4ADE80;
+  --status-warning-strong: #FBBF24;
+  --status-danger-strong: #FB7185;
+  --status-info-strong: #6EA8FF;
+}

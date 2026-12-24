@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { advanceDailyWarmup, stepBackDailyWarmup } from '@/lib/warmup-guard'
 import { requireRole } from '@/lib/server/auth'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
+import { advanceSendingDomains } from '@/lib/server/domain-ramp-job'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -70,6 +72,10 @@ export async function POST(req: NextRequest) {
     return auth.response
   }
 
+  return withAutomationLock('warmup-advance', () => advancePost(req))
+}
+
+async function advancePost(req: NextRequest) {
   const rawBody = await req.json().catch(() => ({}))
   const mailbox = rawBody?.mailbox ? String(rawBody.mailbox).trim() : undefined
   const overrideDate = rawBody?.overrideDate ? String(rawBody.overrideDate).trim() : undefined
@@ -92,12 +98,21 @@ export async function POST(req: NextRequest) {
     }
 
     const results = await advanceDailyWarmup(mailbox, overrideDate)
+    // Domain caps run last: they set each mailbox's share of its domain's cap.
+    const domains = mailbox ? [] : await advanceSendingDomains(overrideDate)
+    await recordAutomationRun('warmup-advance', 'Adaptive warmup ramp', 'ok', {
+      mailboxesProcessed: results.length,
+      domainsProcessed: domains.length,
+      action: 'advance',
+    }).catch((err) => console.error('[warmup-advance] Failed to record automation run:', err))
+
     return NextResponse.json({
       ok: true,
       action: 'advance',
       timestamp: new Date().toISOString(),
       mailboxesProcessed: results.length,
       results,
+      domains,
     })
   } catch (err) {
     console.error('[warmup-advance] Error during daily warmup advance:', err)
@@ -117,6 +132,10 @@ export async function GET(req: NextRequest) {
     return auth.response
   }
 
+  return withAutomationLock('warmup-advance', () => advanceGet(req))
+}
+
+async function advanceGet(req: NextRequest) {
   const url = new URL(req.url)
   const mailbox = url.searchParams.get('mailbox') || undefined
   const overrideDate = url.searchParams.get('overrideDate') || undefined
@@ -137,12 +156,21 @@ export async function GET(req: NextRequest) {
     }
 
     const results = await advanceDailyWarmup(mailbox, overrideDate)
+    // Domain caps run last: they set each mailbox's share of its domain's cap.
+    const domains = mailbox ? [] : await advanceSendingDomains(overrideDate)
+    await recordAutomationRun('warmup-advance', 'Adaptive warmup ramp', 'ok', {
+      mailboxesProcessed: results.length,
+      domainsProcessed: domains.length,
+      action: 'advance',
+    }).catch((err) => console.error('[warmup-advance] Failed to record automation run:', err))
+
     return NextResponse.json({
       ok: true,
       action: 'advance',
       timestamp: new Date().toISOString(),
       mailboxesProcessed: results.length,
       results,
+      domains,
     })
   } catch (err) {
     console.error('[warmup-advance] Error during daily warmup advance:', err)

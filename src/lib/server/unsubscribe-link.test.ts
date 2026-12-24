@@ -138,3 +138,41 @@ test('filterSuppressed uses the recorded suppression list, not Listmonk', async 
   assert.deepEqual(result.sendable, ['fine@example.com'])
   assert.deepEqual(result.suppressed, [{ email: 'Gone@example.com', reason: 'unsubscribe' }])
 })
+
+test('registry domains with a proven link host get their own links, alongside LINK_DOMAINS', async () => {
+  const { _setRegistryLinkDomainsForTesting, getLinkDomains, getPublicBaseUrl } = await import('./unsubscribe-link')
+  const orig = process.env.LINK_DOMAINS
+  process.env.LINK_DOMAINS = 'getgatewaysglobal.com'
+  try {
+    _setRegistryLinkDomainsForTesting(['Fresh-Domain.com', 'getgatewaysglobal.com'])
+    assert.deepEqual(getLinkDomains().sort(), ['fresh-domain.com', 'getgatewaysglobal.com'])
+    assert.equal(getPublicBaseUrl('hello@fresh-domain.com'), 'https://links.fresh-domain.com')
+    _setRegistryLinkDomainsForTesting([])
+    assert.notEqual(getPublicBaseUrl('hello@fresh-domain.com'), 'https://links.fresh-domain.com', 'not ready: falls back to the main app')
+  } finally {
+    _setRegistryLinkDomainsForTesting([])
+    if (orig === undefined) delete process.env.LINK_DOMAINS
+    else process.env.LINK_DOMAINS = orig
+  }
+})
+
+
+test('buildUnsubscribeUrl embeds sending domain (d) and /api/unsubscribe records that domain', async () => {
+  const { POST } = await import('@/app/api/unsubscribe/route')
+  const rawUrl = buildUnsubscribeUrl('domain-optout@example.com', 'camp-2', 'alex@getgatewaysglobal.net')
+  const parsed = new URL(rawUrl)
+  assert.equal(parsed.searchParams.get('d'), 'getgatewaysglobal.net')
+
+  const localUrl = rawUrl.replace(/^https:\/\/[^/]+/, 'http://localhost:3000')
+  const res = await POST(
+    new NextRequest(localUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    })
+  )
+  assert.equal(res.status, 200)
+  const json = await res.json()
+  assert.equal(json.ok, true)
+  assert.equal(json.domain, 'getgatewaysglobal.net')
+})

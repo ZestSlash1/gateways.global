@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useCampaignStore } from '@/lib/campaign-store'
 import { useBlastDraftStore } from '@/lib/blast-draft-store'
 import { insertAuditLog, insertLeadRows } from '@/lib/supabase'
+import { composeBodyTemplate } from '@/lib/compose-email'
 import {
   Step1CampaignType,
 } from '@/components/campaigns/wizard/Step1CampaignType'
@@ -33,23 +34,28 @@ import type {
 import type { ParsedLeadsResult } from '@/lib/blast-utils'
 import type { SuppressedRecipient } from '@/lib/suppression'
 import {
+  ALL_LEADS,
+  clampLeadRange,
+  leadEmailOf,
+  type LeadRange,
+} from '@/components/campaigns/wizard-helpers'
+import {
   PhoneCall,
   Users,
   Mail,
-  Rocket,
+  ShieldCheck,
   ChevronRight,
   ChevronLeft,
   ArrowLeft,
   RotateCcw,
   CheckCircle2,
-  Sparkles,
 } from 'lucide-react'
 
 const STEP_DEFINITIONS = [
-  { step: 1, title: 'Campaign Type', icon: PhoneCall, desc: 'Strategy & Direct Goal' },
-  { step: 2, title: 'Audience Setup', icon: Users, desc: 'Segments & CSV Fleet' },
-  { step: 3, title: 'Content Studio', icon: Mail, desc: 'Callback Phone Copy & AI' },
-  { step: 4, title: 'Review & Schedule', icon: Rocket, desc: 'Jitter Throttling & Launch' },
+  { step: 1, title: 'Campaign', icon: PhoneCall, desc: 'Name and goal' },
+  { step: 2, title: 'Audience', icon: Users, desc: 'Upload and check the list' },
+  { step: 3, title: 'Content', icon: Mail, desc: 'Subject and email' },
+  { step: 4, title: 'Review', icon: ShieldCheck, desc: 'Mailboxes, pacing, test send' },
 ] as const
 
 // The wizard previously lived only in React state, with no persistence at
@@ -66,6 +72,7 @@ interface WizardDraft {
   campaignGoal?: string
   targetSegment?: string
   rawCsv?: string
+  leadRange?: LeadRange
   subject?: string
   blocks?: EmailBlock[]
   rawHtml?: string
@@ -98,7 +105,7 @@ function clearWizardDraft() {
 
 export default function NewCampaignPage() {
   const router = useRouter()
-  const { domain, createCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
+  const { domain, createCampaign, saveCampaign, fireBlast, mailboxes, sendTestEmail, loadRealData } =
     useCampaignStore()
   const activeDomain = domain || 'gateways.global'
   const draftStore = useBlastDraftStore()
@@ -111,12 +118,15 @@ export default function NewCampaignPage() {
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1)
   const [stepError, setStepError] = useState<string | null>(null)
   const [isLaunching, setIsLaunching] = useState(false)
+  const [mailboxError, setMailboxError] = useState<string | null>(null)
+  const [launchUnknown, setLaunchUnknown] = useState(false)
+  const [launchNotice, setLaunchNotice] = useState<string | null>(null)
 
   // Replace the store's mock mailbox/stats defaults with real data from
   // Supabase, since this wizard is reachable directly without visiting the
   // dashboard home page first (the only other place that calls this).
   useEffect(() => {
-    loadRealData()
+    loadRealData().catch(() => setMailboxError("Could not load sending mailboxes. Reload before you launch."))
   }, [loadRealData])
 
   // Step 1 State: Campaign Type & Objective
@@ -129,6 +139,16 @@ export default function NewCampaignPage() {
   // Step 2 State: Audience Setup
   const [targetSegment, setTargetSegment] = useState(draft.targetSegment ?? '')
   const [rawCsv, setRawCsv] = useState(draft.rawCsv ?? '')
+  // Which uploaded rows this campaign sends to. Kept here rather than in
+  // Step 2, which unmounts on every step change, so it survives navigating
+  // back and forth and a reload.
+  const [leadRange, setLeadRange] = useState<LeadRange>(draft.leadRange ?? ALL_LEADS)
+  // A different list makes the old row numbers meaningless.
+  const changeRawCsv = useCallback((csv: string) => {
+    setSendableEmails([])
+    setRawCsv(csv)
+    setLeadRange(ALL_LEADS)
+  }, [])
   const [parsedData, setParsedData] = useState<ParsedLeadsResult>({
     headers: [],
     leads: [],
@@ -188,7 +208,9 @@ export default function NewCampaignPage() {
   useEffect(() => {
     if (mailboxes.length === 0) return
     setThrottling((prev) => {
-      const validEmails = new Set(mailboxes.map((m) => m.email))
+      // Paused mailboxes don't send, so a saved draft that still selects
+      // one (e.g. the resting gateways.global set) must drop it.
+      const validEmails = new Set(mailboxes.filter((m) => m.status !== 'paused').map((m) => m.email))
       const stillValid = prev.selectedMailboxes.filter((email) => validEmails.has(email))
 
       if (stillValid.length > 0) {
@@ -218,6 +240,7 @@ export default function NewCampaignPage() {
         campaignGoal,
         targetSegment,
         rawCsv,
+        leadRange,
         subject,
         blocks,
         rawHtml,
@@ -242,6 +265,7 @@ export default function NewCampaignPage() {
     campaignGoal,
     targetSegment,
     rawCsv,
+    leadRange,
     subject,
     blocks,
     rawHtml,
@@ -266,6 +290,9 @@ export default function NewCampaignPage() {
       if (!parsedData?.leads || parsedData.leads.length === 0) {
         return { isValid: false, error: 'Please upload or paste at least one valid lead.' }
       }
+      if (sendableEmails.length === 0) {
+        return { isValid: false, error: 'Wait for checks to finish. At least one verified, unsuppressed mailbox is required.' }
+      }
       return { isValid: true }
     }
 
@@ -285,6 +312,7 @@ export default function NewCampaignPage() {
     }
 
     if (step === 4) {
+      if (mailboxError) return { isValid: false, error: mailboxError }
       if (!throttling?.selectedMailboxes || throttling.selectedMailboxes.length === 0) {
         return { isValid: false, error: 'Please select at least one sender mailbox.' }
       }
@@ -337,159 +365,149 @@ export default function NewCampaignPage() {
     setCurrentStep(targetStep)
   }
 
-  // Compose the final email body: raw HTML (Raw Code & Upload tab) takes
-  // priority when present, since that's what the live preview renders too.
-  // Otherwise fall back to the plain-text synthesis from the visual blocks.
-  const isRealCallbackNumber = (raw: string): boolean => {
-    const digits = raw.replace(/\D/g, '')
-    if (digits.length < 10) return false
-    // Exchange 555 is reserved for fictional numbers (the studio's placeholder).
-    return digits.slice(-7, -4) !== '555'
-  }
-
-  const composeBodyTemplate = () => {
-    const cleanRawHtml = String(rawHtml || '').trim()
-    if (cleanRawHtml.length > 0) {
-      return rawHtml
-    }
-
-    return (blocks || [])
-      .filter((b) => b && b.enabled)
-      .map((b) => {
-        if (b.type === 'callback-phone') {
-          // Only ever emit a hotline the operator actually configured. The
-          // studio ships a fictional 555 placeholder; sending that (or any
-          // hardcoded fallback) in real mail would give recipients a number
-          // that isn't ours.
-          const number = callbackPhoneSettings?.phoneNumber || ''
-          if (!isRealCallbackNumber(number)) return ''
-          return `
----
-📞 Direct Callback Hotline: ${callbackPhoneSettings?.displayFormattedNumber || number}
-🟢 ${callbackPhoneSettings?.hoursText || ''}
-Click to call: tel:${number}
----`
-        }
-        return String(b.content || '')
-      })
-      .join('\n\n')
-  }
+  // The body that is sent: raw HTML when supplied, else the blocks as text
+  // (shared with the studio preview, see lib/compose-email.ts).
+  const composeBody = () => composeBodyTemplate(blocks || [], String(rawHtml || ''), callbackPhoneSettings)
 
   // Final Launch Action
   const handleLaunchCampaign = async () => {
+    if (launchUnknown || launchNotice || isLaunching) return
     const val = validateCurrentStep(4)
     if (!val.isValid) {
       setStepError(val.error || 'Please check review parameters.')
       return
     }
 
+    // Only Step 2's sendable list is sent. The launch used to queue every
+    // parsed row, so leads shown as undeliverable, typo-domain, risky or
+    // unverifiable were mailed anyway.
+    const sendable = new Set(sendableEmails.map((e) => e.trim().toLowerCase()))
+    if (sendable.size === 0) {
+      setStepError('No sendable leads: every uploaded address was excluded by the checks in step 2.')
+      return
+    }
+
     setIsLaunching(true)
     setStepError(null)
+    setLaunchNotice(null)
 
-    try {
-      // 1. Synthesize the email body, preferring raw HTML when supplied
-      const bodyTemplate = composeBodyTemplate()
-
-      const eligibleCount =
-        sendableEmails.length > 0 ? sendableEmails.length : parsedData.leads.length
-
-      // 2. Create campaign in campaign store
-      const newCampaign = createCampaign({
-        name: campaignName,
-        domain: activeDomain,
-        subject,
-        bodyTemplate,
-        status: scheduleType === 'now' ? 'running' : 'draft',
-        totalLeads: eligibleCount,
-        throttling: {
-          minDelaySeconds: throttling.minDelaySeconds,
-          maxDelaySeconds: throttling.maxDelaySeconds,
-          maxPerHour: throttling.maxPerHour,
-          selectedMailboxes: throttling.selectedMailboxes,
-          trackOpens: throttling.trackOpens ?? false,
-        },
+    const KNOWN = new Set(['email', 'firstname', 'first name', 'first_name', 'lastname', 'last name', 'last_name', 'company', 'company name', 'phone', 'phone number'])
+    const leadsPayload = (parsedData?.leads || [])
+      .map((l: Record<string, unknown>) => {
+        const email = leadEmailOf(l)
+        // Every other CSV column becomes a merge field ({{title}}, {{city}}...);
+        // they used to be dropped (the code read a customFields key that
+        // parsed rows never have), so those tags sent blank.
+        const metadata: Record<string, string> = {}
+        for (const [key, value] of Object.entries(l)) {
+          if (KNOWN.has(key.trim().toLowerCase()) || value === null || value === undefined) continue
+          if (typeof value === 'string' && value.includes('@') && value.trim().toLowerCase() === email) continue
+          metadata[key] = String(value)
+        }
+        return {
+          email,
+          firstName: String(l.firstName || l.FirstName || l['First Name'] || '').trim(),
+          lastName: String(l.lastName || l.LastName || l['Last Name'] || '').trim(),
+          company: String(l.company || l.Company || l['Company Name'] || '').trim(),
+          phone: String(l.phone || l.Phone || l['Phone Number'] || '').trim(),
+          metadata,
+        }
       })
+      .filter((l) => sendable.has(l.email))
+    // One row per address.
+    const seen = new Set<string>()
+    const uniqueLeads = leadsPayload.filter((l) => (seen.has(l.email) ? false : (seen.add(l.email), true)))
 
-      // 3. Record Supabase Audit Log
-      await insertAuditLog({
+    let campaignId: string | null = null
+    try {
+      const bodyTemplate = composeBody()
+
+      // Saved as a draft first (and waited for): the start request needs the
+      // row, and a failed start must not leave a "running" campaign behind.
+      const newCampaign = createCampaign(
+        {
+          name: campaignName,
+          domain: activeDomain,
+          subject,
+          bodyTemplate,
+          status: 'draft',
+          totalLeads: uniqueLeads.length,
+          throttling: {
+            minDelaySeconds: throttling.minDelaySeconds,
+            maxDelaySeconds: throttling.maxDelaySeconds,
+            maxPerHour: throttling.maxPerHour,
+            selectedMailboxes: throttling.selectedMailboxes,
+            trackOpens: throttling.trackOpens ?? false,
+          },
+        },
+        { persist: false }
+      )
+      await saveCampaign(newCampaign)
+      campaignId = newCampaign.id
+
+      // New addresses are added to the lead list; existing leads are left
+      // as they are (this used to reset them to 'active', score 50).
+      const leadRows = uniqueLeads.map((l) => ({
+        id: crypto.randomUUID(),
+        domain: activeDomain,
+        email: l.email,
+        first_name: l.firstName,
+        last_name: l.lastName,
+        company: l.company,
+        phone: l.phone,
+        status: 'active' as const,
+        tags: ['wizard-upload', campaignName],
+        score: 0,
+        custom_fields: l.metadata,
+      }))
+      const { error: leadsError } = await insertLeadRows(leadRows)
+      if (leadsError) throw new Error('Could not save all contacts. Check the Leads page before retrying.')
+
+      const result = await fireBlast(newCampaign.id, { leads: uniqueLeads })
+
+      const { error: auditError } = await insertAuditLog({
         actor: 'user',
-        action: 'campaign_created_callback_studio',
+        action: 'campaign_launched',
         campaign_id: newCampaign.id,
         detail: {
-          campaignType,
           campaignName,
-          domain: activeDomain,
-          totalUploaded: parsedData.leads.length,
-          eligibleCount,
-          callbackPhone: callbackPhoneSettings.displayFormattedNumber,
-          scheduleType,
+          uploaded: parsedData.leads.length,
+          rows: clampLeadRange(leadRange, parsedData.leads.length),
+          queued: uniqueLeads.length,
+          allowedToday: result.allowed,
           selectedMailboxes: throttling.selectedMailboxes,
-          timestamp: new Date().toISOString(),
         },
       })
 
-      // 4. If Launch Now, trigger blast sequence
-      if (scheduleType === 'now') {
-        const leadsPayload = (parsedData?.leads || [])
-          .map((l: any) => {
-            const rawEmail =
-              l.email ||
-              l.Email ||
-              l['Email Address'] ||
-              l['email_address'] ||
-              l['contact_email'] ||
-              Object.values(l).find((v) => typeof v === 'string' && v.includes('@')) ||
-              ''
-            const email = String(rawEmail || '').trim().toLowerCase()
-            return {
-              email,
-              firstName: String(l.firstName || l.FirstName || l['First Name'] || '').trim(),
-              lastName: String(l.lastName || l.LastName || l['Last Name'] || '').trim(),
-              company: String(l.company || l.Company || l['Company Name'] || '').trim(),
-              phone: String(l.phone || l.Phone || l['Phone Number'] || '').trim(),
-              metadata: l.customFields || {},
-            }
-          })
-          .filter((l) => l.email.length > 0 && l.email.includes('@'))
-
-        if (leadsPayload.length > 0) {
-          const leadRows = leadsPayload.map((l) => ({
-            id: crypto.randomUUID(),
-            domain: activeDomain,
-            email: l.email,
-            first_name: l.firstName,
-            last_name: l.lastName,
-            company: l.company,
-            phone: l.phone,
-            status: 'active' as const,
-            tags: ['wizard-upload', campaignName],
-            score: 50,
-            custom_fields: l.metadata,
-          }))
-
-          insertLeadRows(leadRows).catch((err) => {
-            console.warn('[wizard] Non-blocking: failed to save leads to Supabase:', err)
-          })
-        }
-
-        await fireBlast(newCampaign.id, { leads: leadsPayload })
-      }
-
-      // 5. Clear draft and redirect to /campaigns
       draftStore.resetDraft()
       clearWizardDraft()
-      router.push('/campaigns')
-    } catch (err: any) {
-      setStepError(err.message || 'Failed to dispatch campaign. Please verify fleet and try again.')
+      if (auditError) {
+        setLaunchNotice('Could not record the launch in Audit. Check campaign status before retrying.')
+      } else if (result.warning) {
+        // Shown on this page before leaving, so the multi-day drip isn't a surprise.
+        setLaunchNotice(result.warning)
+        setTimeout(() => router.push('/campaigns'), 6000)
+      } else {
+        router.push('/campaigns')
+      }
+    } catch (err: unknown) {
+      // A lost response can follow a committed enqueue. Retain the campaign
+      // and its queue until the operator has reconciled the launch outcome.
+      if (campaignId) setLaunchUnknown(true)
+      setStepError(err instanceof Error ? err.message : 'Unable to confirm launch.')
     } finally {
       setIsLaunching(false)
     }
   }
 
   return (
-    <div className="space-y-6 pb-20">
+    <div className="ops-page">
+      {mailboxError && <p className="ops-notice" data-tone="danger" role="alert">{mailboxError}</p>}
+      {launchUnknown && <p className="ops-notice" data-tone="warning" role="alert">
+        Check <Link href="/campaigns" className="underline">campaign status</Link> before retrying. The draft and any queued recipients have been kept.
+      </p>}
       {/* Top Header Strip with Back Link, Domain Badge & Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="ops-heading">
         <div className="flex items-center gap-3">
           <Link
             href="/campaigns"
@@ -501,18 +519,11 @@ Click to call: tel:${number}
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
-                Create Outreach Campaign
+                New campaign
               </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#3382F9]/10 text-[#3382F9] border border-[#3382F9]/20">
-                {activeDomain}
-              </span>
-              <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#6DC786]/20 text-[#15803D] border border-[#6DC786]/30">
-                <PhoneCall className="w-2.5 h-2.5" />
-                <span>Callback Enabled</span>
-              </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              4-Step Callback-Centric Email Studio with Local AI Copilot.
+              Only verified recipients who pass suppression checks can be queued.
             </p>
           </div>
         </div>
@@ -524,7 +535,7 @@ Click to call: tel:${number}
               if (window.confirm('Reset all campaign wizard inputs back to defaults?')) {
                 setCampaignName('')
                 setCampaignGoal('')
-                setRawCsv('')
+                changeRawCsv('')
                 setParsedData({ headers: [], leads: [], invalidCount: 0 })
                 setSendableEmails([])
                 setSubject('')
@@ -535,7 +546,7 @@ Click to call: tel:${number}
                 clearWizardDraft()
               }
             }}
-            className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 hover:text-rose-600 border border-slate-200/80 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 hover:text-danger-strong border border-slate-200/80 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset</span>
@@ -543,63 +554,21 @@ Click to call: tel:${number}
         </div>
       </div>
 
-      {/* 4-Step Behance Glass Pill Stepper Navigation */}
-      <div className="p-3 rounded-3xl bg-white border border-slate-200/80 shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
-          {STEP_DEFINITIONS.map((s) => {
-            const Icon = s.icon
-            const isCurrent = currentStep === s.step
-            const isCompleted = currentStep > s.step
+      <nav aria-label="Campaign steps" className="ops-panel grid grid-cols-2 md:grid-cols-4 p-1 gap-1">
+        {STEP_DEFINITIONS.map(({ step, title, icon: Icon, desc }) => (
+          <button key={step} type="button" onClick={() => handleStepClick(step)}
+            disabled={isLaunching || launchUnknown || !!launchNotice}
+            aria-current={currentStep === step ? 'step' : undefined}
+            className="flex items-center gap-3 p-3 rounded-md text-left text-muted-foreground hover:bg-muted aria-[current=step]:bg-accent aria-[current=step]:text-primary">
+            {currentStep > step ? <CheckCircle2 size={18} /> : <Icon size={18} />}
+            <span className="text-sm font-semibold">{step}. {title}
+              <span className="hidden lg:block text-xs font-normal">{desc}</span>
+            </span>
+          </button>
+        ))}
+      </nav>
 
-            return (
-              <button
-                key={s.step}
-                type="button"
-                onClick={() => handleStepClick(s.step)}
-                className={`p-3 rounded-2xl text-left transition-all cursor-pointer flex items-center gap-3 ${
-                  isCurrent
-                    ? 'bg-[#0A041A] text-white shadow-lg shadow-indigo-950/20'
-                    : isCompleted
-                    ? 'bg-[#6DC786]/10 text-[#15803D] hover:bg-[#6DC786]/20 border border-[#6DC786]/30'
-                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200/60'
-                }`}
-              >
-                <div
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                    isCurrent
-                      ? 'bg-[#3382F9] text-white shadow-sm'
-                      : isCompleted
-                      ? 'bg-[#6DC786] text-white'
-                      : 'bg-slate-200 text-slate-600'
-                  }`}
-                >
-                  {isCompleted ? (
-                    <CheckCircle2 className="w-4 h-4" />
-                  ) : (
-                    <Icon className="w-4 h-4" />
-                  )}
-                </div>
-
-                <div className="min-w-0">
-                  <div className="text-xs font-extrabold truncate">
-                    Step {s.step}: {s.title}
-                  </div>
-                  <div
-                    className={`text-[10px] truncate ${
-                      isCurrent ? 'text-slate-300' : 'text-slate-400'
-                    }`}
-                  >
-                    {s.desc}
-                  </div>
-                </div>
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Main Wizard Content Card */}
-      <div className="p-6 sm:p-8 rounded-3xl bg-[#F6F8FC] border border-slate-200/80 shadow-sm">
+      <div>
         {currentStep === 1 && (
           <Step1CampaignType
             campaignType={campaignType}
@@ -617,7 +586,9 @@ Click to call: tel:${number}
             targetSegment={targetSegment}
             setTargetSegment={setTargetSegment}
             rawCsv={rawCsv}
-            setRawCsv={setRawCsv}
+            setRawCsv={changeRawCsv}
+            leadRange={leadRange}
+            setLeadRange={setLeadRange}
             parsedData={parsedData}
             setParsedData={setParsedData}
             sendableEmails={sendableEmails}
@@ -650,9 +621,7 @@ Click to call: tel:${number}
           <Step4ReviewSchedule
             campaignName={campaignName}
             campaignType={campaignType}
-            validLeadsCount={
-              sendableEmails.length > 0 ? sendableEmails.length : parsedData.leads.length
-            }
+            validLeadsCount={sendableEmails.length}
             subject={subject}
             throttling={throttling}
             setThrottling={setThrottling}
@@ -667,7 +636,7 @@ Click to call: tel:${number}
             onSendTestEmail={(email) =>
               sendTestEmail(email, {
                 subject,
-                bodyTemplate: composeBodyTemplate(),
+                bodyTemplate: composeBody(),
                 // Match the real launch (fireBlast passes the same first
                 // selected mailbox as from_email) so the test preview
                 // actually reflects which mailbox will send the campaign,
@@ -678,9 +647,26 @@ Click to call: tel:${number}
             }
             onLaunch={handleLaunchCampaign}
             isLaunching={isLaunching}
+            launchLocked={launchUnknown || !!launchNotice || !!mailboxError}
             domain={activeDomain}
             validationError={stepError || undefined}
+            spamCheckRequest={
+              throttling.selectedMailboxes[0]
+                ? {
+                    subject,
+                    bodyTemplate: composeBody(),
+                    fromMailbox: throttling.selectedMailboxes[0],
+                    trackOpens: throttling.trackOpens ?? false,
+                  }
+                : null
+            }
           />
+        )}
+
+        {launchNotice && (
+          <div className="mt-6 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
+            Campaign started. {launchNotice} <Link className="underline" href="/campaigns">View campaigns</Link>
+          </div>
         )}
 
         {/* Wizard Bottom Navigation Strip */}
@@ -688,8 +674,8 @@ Click to call: tel:${number}
           <button
             type="button"
             onClick={handleBack}
-            disabled={currentStep === 1}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-white hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-xs font-bold text-slate-700 transition-all cursor-pointer shadow-xs border border-slate-200"
+            disabled={currentStep === 1 || isLaunching || launchUnknown || !!launchNotice}
+            className="ops-button"
           >
             <ChevronLeft className="w-4 h-4" />
             <span>Back</span>
@@ -699,14 +685,14 @@ Click to call: tel:${number}
             <button
               type="button"
               onClick={handleNext}
-              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-2xl bg-[#3382F9] hover:bg-[#2563EB] text-white text-xs font-bold shadow-md shadow-[#3382F9]/25 transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
+              className="ops-button" data-variant="primary"
             >
               <span>Continue to Step {currentStep + 1}</span>
               <ChevronRight className="w-4 h-4" />
             </button>
           ) : (
             <span className="text-xs text-slate-400 font-medium">
-              Review final parameters above before dispatch
+              Review the checks above before launch
             </span>
           )}
         </div>

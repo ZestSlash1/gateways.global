@@ -1,6 +1,8 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { supabase } from '@/lib/supabase'
 
 /**
  * Public origin that recipients can actually reach. Tracking and unsubscribe
@@ -16,17 +18,46 @@ export function getPublicBaseUrl(sendingMailbox?: string): string {
   return (configured || 'https://mail.gateways.global').replace(/\/+$/, '')
 }
 
+// Registry domains whose https://links.<domain> host has been proven to work
+// (sending_domains.link_host_ready, set by the onboarding runner). Kept in
+// memory and refreshed at most every few minutes; a failed refresh keeps the
+// last good list, and a domain missing from it falls back to the main app's
+// links -- which still work, they're just tied to the brand domain.
+let registryLinkDomains: string[] = []
+let registryRefreshedAt = 0
+const LINK_DOMAIN_TTL_MS = 5 * 60_000
+
+/** Reloads link-host-ready domains from the registry if the cached list is stale. Never throws. */
+export async function refreshLinkDomains(force = false): Promise<void> {
+  if (!supabase || (!force && Date.now() - registryRefreshedAt < LINK_DOMAIN_TTL_MS)) return
+  try {
+    const { data, error } = await allRows(supabase.from('sending_domains').select('domain').eq('link_host_ready', true).neq('state', 'burned'), 'domain')
+    if (error) throw new Error(error.message)
+    registryLinkDomains = (data || []).map((r: { domain: string }) => r.domain.toLowerCase())
+    registryRefreshedAt = Date.now()
+  } catch (err) {
+    console.error('[unsubscribe-link] Could not refresh link domains; keeping the last list:', err)
+  }
+}
+
+export function _setRegistryLinkDomainsForTesting(domains: string[]) {
+  registryLinkDomains = domains.map((d) => d.toLowerCase())
+  registryRefreshedAt = Date.now()
+}
+
 /**
  * Sending domains that serve their own links.<domain> host (Caddy proxies
- * only /api/unsubscribe and /api/track/* there). Mail from these domains
- * links to its own domain instead of mail.gateways.global, so a sending
- * domain's reputation isn't tied to another domain's through its links.
+ * only /api/unsubscribe and /api/track/* there): LINK_DOMAINS plus registry
+ * domains whose link host is proven. Mail from these domains links to its
+ * own domain instead of mail.gateways.global, so a sending domain's
+ * reputation isn't tied to another domain's through its links.
  */
-function getLinkDomains(): string[] {
-  return (process.env.LINK_DOMAINS || '')
+export function getLinkDomains(): string[] {
+  const fromEnv = (process.env.LINK_DOMAINS || '')
     .split(',')
     .map((d) => d.trim().toLowerCase())
     .filter(Boolean)
+  return Array.from(new Set([...fromEnv, ...registryLinkDomains]))
 }
 
 function getSigningSecret(): string | null {
@@ -79,6 +110,8 @@ export function buildUnsubscribeUrl(email: string, campaignId?: string, sendingM
     url.searchParams.set('email', email.toLowerCase().trim())
   }
   if (campaignId) url.searchParams.set('c', campaignId)
+  const sendingDomain = sendingMailbox?.split('@')[1]?.toLowerCase().trim()
+  if (sendingDomain) url.searchParams.set('d', sendingDomain)
   return url.toString()
 }
 

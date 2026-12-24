@@ -18,6 +18,7 @@ export const WELL_KNOWN_PROVIDER_DOMAINS: readonly string[] = [
   'msn.com',
   'protonmail.com',
   'comcast.net',
+  'proton.me', 'fastmail.com', 'zoho.com', 'gmx.com', 'googlemail.com', 'ymail.com', 'me.com', 'mac.com', 'mail.com',
 ]
 
 const TYPO_DISTANCE_THRESHOLD = 2
@@ -75,7 +76,7 @@ export function damerauLevenshteinDistance(a: string, b: string): number {
  */
 export function checkTypoDomain(domain: string): TypoDomainResult {
   const normalized = (domain || '').toLowerCase().trim()
-  if (!normalized) return { isTypo: false }
+  if (!normalized || WELL_KNOWN_PROVIDER_DOMAINS.includes(normalized)) return { isTypo: false }
 
   let best: { reference: string; distance: number } | null = null
 
@@ -85,6 +86,7 @@ export function checkTypoDomain(domain: string): TypoDomainResult {
       // short-circuit so it can never be flagged against a different entry.
       return { isTypo: false }
     }
+    if (reference.length < 8 || Math.abs(normalized.length - reference.length) > TYPO_DISTANCE_THRESHOLD) continue
     const distance = damerauLevenshteinDistance(normalized, reference)
     if (distance <= TYPO_DISTANCE_THRESHOLD && (!best || distance < best.distance)) {
       best = { reference, distance }

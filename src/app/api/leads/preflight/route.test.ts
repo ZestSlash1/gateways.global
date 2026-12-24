@@ -12,11 +12,14 @@ try {
   // Ignore
 }
 
+import dns from 'node:dns'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { NextRequest } from 'next/server'
 
 test('POST /api/leads/preflight: returns domain results and reacher mailbox verifications when configured', async (t) => {
+  // example.com publishes Null MX. This test needs a positive DNS fixture.
+  t.mock.method(dns.promises, 'resolveMx', async () => [{ exchange: 'mx.example.test', priority: 10 }])
   const originalEnv = process.env.REACHER_API_URL
   const originalFetch = globalThis.fetch
   t.after(() => {
@@ -68,4 +71,39 @@ test('POST /api/leads/preflight: returns domain results and reacher mailbox veri
   assert.equal(json.mailboxVerifications.length, 1)
   assert.equal(json.mailboxVerifications[0].email, 'test@example.com')
   assert.equal(json.mailboxVerifications[0].reachability, 'safe')
+})
+
+test('POST /api/leads/preflight: rejects when emails exceed 50000 limit', async () => {
+  const { POST } = await import('./route')
+
+  const emails = Array.from({ length: 50001 }, (_, i) => `user${i}@example.com`)
+
+  const req = new NextRequest('http://localhost:3000/api/leads/preflight', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-role': 'viewer' },
+    body: JSON.stringify({ emails }),
+  })
+
+  const res = await POST(req)
+  assert.equal(res.status, 400)
+  const json = await res.json()
+  assert.match(json.error, /Too many emails in a single request \(max 50000\)/)
+})
+
+test('POST /api/leads/preflight: accepts 20001 emails (exceeding old 20000 limit)', async () => {
+  const { POST } = await import('./route')
+
+  const emails = Array.from({ length: 20001 }, (_, i) => `user${i}@example.com`)
+
+  const req = new NextRequest('http://localhost:3000/api/leads/preflight', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-role': 'viewer' },
+    body: JSON.stringify({ emails }),
+  })
+
+  const res = await POST(req)
+  const json = await res.json()
+  if (res.status === 400 && json?.error?.includes('Too many emails')) {
+    assert.fail(`Request rejected due to email limit: ${json.error}`)
+  }
 })

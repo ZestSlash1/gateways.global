@@ -8,6 +8,10 @@ import {
   calculateDeliverabilityConfidence,
   simulateMessagePreview,
   resolveSendableLeads,
+  leadEmailOf,
+  clampLeadRange,
+  selectLeadRange,
+  ALL_LEADS,
 } from './wizard-helpers'
 
 test('validateAudienceStep validates campaign name and parsed leads', () => {
@@ -114,3 +118,29 @@ test('resolveSendableLeads strictly includes deliverable leads and conditionally
   assert.deepEqual(withRisky.sendableEmails, ['safe@test.com', 'catchall@test.com'])
 })
 
+
+test('leadEmailOf reads the email column, or the first value that looks like an address', () => {
+  assert.equal(leadEmailOf({ email: ' Alex@Acme.io ' }), 'alex@acme.io')
+  assert.equal(leadEmailOf({ name: 'Kim', mail: 'kim@att.net' }), 'kim@att.net')
+  assert.equal(leadEmailOf({ name: 'nobody' }), '')
+})
+
+test('clampLeadRange keeps the range inside the list', () => {
+  assert.deepEqual(clampLeadRange(ALL_LEADS, 21_648), { from: 1, to: 21_648 })
+  assert.deepEqual(clampLeadRange({ from: 2000, to: 11_300 }, 21_648), { from: 2000, to: 11_300 })
+  assert.deepEqual(clampLeadRange({ from: 0, to: 1000 }, 21_648), { from: 1, to: 1000 })
+  assert.deepEqual(clampLeadRange({ from: 500, to: 50_000 }, 1000), { from: 500, to: 1000 })
+  assert.deepEqual(clampLeadRange({ from: 900, to: 100 }, 1000), { from: 900, to: 900 })
+  assert.deepEqual(clampLeadRange(ALL_LEADS, 0), { from: 1, to: 0 })
+})
+
+test('selectLeadRange keeps only sendable addresses in the chosen rows', () => {
+  const leads = Array.from({ length: 10 }, (_, i) => ({ email: `lead${i + 1}@example.com` }))
+  // lead3 was excluded by the checks (suppressed, no MX...).
+  const sendable = leads.map((l) => l.email).filter((e) => e !== 'lead3@example.com')
+
+  assert.deepEqual(selectLeadRange(leads, sendable, { from: 2, to: 4 }), ['lead2@example.com', 'lead4@example.com'])
+  assert.equal(selectLeadRange(leads, sendable, ALL_LEADS).length, 9)
+  assert.deepEqual(selectLeadRange(leads, sendable, { from: 10, to: null }), ['lead10@example.com'])
+  assert.deepEqual(selectLeadRange([], sendable, ALL_LEADS), [])
+})

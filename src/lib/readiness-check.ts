@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 /**
  * Send Readiness Evaluation Engine
  *
@@ -14,7 +15,7 @@
  */
 
 import { checkBlacklists, resolveSendingIps, type BlacklistListing } from './blacklist-check'
-import { getTodaysCap } from './ramp-guard'
+import { getTodaysCap, getSendingMailboxUsage } from './ramp-guard'
 import { fetchSuppressionList, fetchSendStats, fetchMailboxes, fetchCampaigns, supabase } from './supabase'
 
 import type { ReadinessLayer } from './readiness-layers'
@@ -24,7 +25,7 @@ export { READINESS_LAYERS, type ReadinessLayer } from './readiness-layers'
 export type ReadinessColor = 'green' | 'yellow' | 'red'
 
 export interface ReadinessCheckItem {
-  id: 'dns' | 'blacklist' | 'ptr' | 'send_cap' | 'bounce_rate' | 'suppression_sync' | 'placement'
+  id: 'dns' | 'blacklist' | 'ptr' | 'send_cap' | 'bounce_rate' | 'suppression_sync' | 'placement' | 'postmaster'
   layer: ReadinessLayer
   title: string
   status: ReadinessColor
@@ -65,6 +66,8 @@ export interface ReadinessEvaluationOverrides {
   simulatedBounceRatePercent?: number | null
   /** Seed-inbox placement percent; `null` simulates "no seed inboxes configured". */
   simulatedPlacementPercent?: number | null
+  /** Google Postmaster Tools reputation override */
+  simulatedPostmasterReputation?: 'HIGH' | 'MEDIUM' | 'LOW' | 'BAD' | 'UNKNOWN'
 }
 
 // Green under 1.5%; red above the 2% at which /api/cron/bounce-guard
@@ -136,7 +139,24 @@ export async function evaluateDnsStatus(
  * back to the same IP. A missing or generic PTR (e.g. the hosting provider's
  * default) is one of the strongest spam signals for a self-hosted sender.
  */
-async function evaluatePtr(domain: string): Promise<{ valid: boolean; reason?: string; details: Record<string, any> }> {
+export type DnsPreflightCheckFn = (domain: string) => Promise<{
+  dnsValid: boolean
+  dnsReason?: string
+  ptrValid: boolean
+  ptrReason?: string
+}>
+
+let dnsPreflightOverride: DnsPreflightCheckFn | null = null
+
+export function _setDnsPreflightForTesting(fn: DnsPreflightCheckFn | null) {
+  dnsPreflightOverride = fn
+}
+
+export function getDnsPreflightOverride(): DnsPreflightCheckFn | null {
+  return dnsPreflightOverride
+}
+
+export async function evaluatePtr(domain: string): Promise<{ valid: boolean; reason?: string; details: Record<string, any> }> {
   const ips = await resolveSendingIps(domain)
   if (ips.length === 0) {
     return { valid: false, reason: `Could not determine the sending IP for ${domain}.`, details: { ips } }
@@ -210,23 +230,9 @@ async function getAlreadySentToday(domain: string): Promise<number> {
   const normalizedDomain = (domain || 'gateways.global').toLowerCase().trim()
   let alreadySentToday = 0
 
-  if (supabase) {
-    try {
-      const todayIso = new Date().toISOString().slice(0, 10)
-      const { data, error } = await supabase
-        .from('send_stats')
-        .select('sent_count')
-        .eq('domain', normalizedDomain)
-        .gte('created_at', `${todayIso}T00:00:00.000Z`)
-
-      if (!error && data) {
-        alreadySentToday = data.reduce((sum, row: any) => sum + (row.sent_count || 0), 0)
-        return alreadySentToday
-      }
-    } catch {
-      // Fallback
-    }
-  }
+  // The warmup counters are what the sender enforces the cap against.
+  const usage = await getSendingMailboxUsage()
+  if (usage) return usage.sentToday
 
   // Fallback calculation: mailboxes or send_stats or active campaign
   const mailboxes = await fetchMailboxes(normalizedDomain)
@@ -253,6 +259,26 @@ async function getAlreadySentToday(domain: string): Promise<number> {
 }
 
 /**
+ * Domains that mail actually goes out from: those of mailboxes that aren't
+ * paused. Readiness used to check only the workspace domain (gateways.global)
+ * even while it was resting and every send came from other domains.
+ */
+async function getActiveSendingDomains(fallback: string): Promise<string[]> {
+  if (!supabase) return [fallback]
+  const { data, error } = await allRows(supabase.from('mailboxes').select('email, status'))
+  if (error || !data) return [fallback]
+  const domains = Array.from(
+    new Set(
+      data
+        .filter((m: { status: string }) => m.status !== 'paused')
+        .map((m: { email: string }) => m.email.split('@')[1]?.toLowerCase())
+        .filter((d): d is string => Boolean(d))
+    )
+  ).sort()
+  return domains.length > 0 ? domains : [fallback]
+}
+
+/**
  * Evaluates the full 4-point send readiness for a domain.
  */
 export async function evaluateSendReadiness(
@@ -264,15 +290,25 @@ export async function evaluateSendReadiness(
   // ----------------------------------------------------
   // 1. DNS / DKIM / SPF check
   // ----------------------------------------------------
-  const dnsResult = await evaluateDnsStatus(normalizedDomain, overrides)
+  const sendingDomains = await getActiveSendingDomains(normalizedDomain)
+  const dnsResults = await Promise.all(
+    sendingDomains.map(async (d) => ({ domain: d, ...(await evaluateDnsStatus(d, overrides)) }))
+  )
+  const dnsFailures = dnsResults.filter((r) => !r.valid)
+  const dnsResult = {
+    valid: dnsFailures.length === 0,
+    reason: dnsFailures.length > 0 ? dnsFailures.map((r) => r.reason).join(' ') : undefined,
+  }
   const dnsItem: ReadinessCheckItem = {
     id: 'dns',
     layer: 'domain',
     title: 'SPF / DKIM / DMARC',
     status: dnsResult.valid ? 'green' : 'red',
-    headline: dnsResult.valid ? 'All three records published' : 'Authentication records missing',
+    headline: dnsResult.valid
+      ? `Published for ${sendingDomains.join(', ')}`
+      : 'Authentication records missing',
     reason: dnsResult.reason,
-    details: dnsResult.details,
+    details: { domains: dnsResults },
   }
 
   // ----------------------------------------------------
@@ -292,10 +328,19 @@ export async function evaluateSendReadiness(
       },
     ]
   } else {
-    const rblRes = await checkBlacklists(normalizedDomain)
-    blacklistListed = rblRes.listed
-    blacklistIncomplete = rblRes.incomplete
-    blacklistListings = rblRes.listings
+    const rblResults = await Promise.all(sendingDomains.map((d) => checkBlacklists(d)))
+    blacklistListed = rblResults.some((r) => r.listed)
+    blacklistIncomplete = rblResults.some((r) => r.incomplete)
+    // Every domain shares the sending IP; keep one row per list + target.
+    const seen = new Set<string>()
+    blacklistListings = rblResults
+      .flatMap((r) => r.listings)
+      .filter((l) => {
+        const key = `${l.list}|${l.target}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
   }
 
   const listedEntries = blacklistListings.filter((l) => l.status === 'listed')
@@ -317,12 +362,31 @@ export async function evaluateSendReadiness(
   }
 
   // ----------------------------------------------------
+  // Google Postmaster Tools Domain Reputation
+  // ----------------------------------------------------
+  const { evaluatePostmasterReadiness, postmasterLaunchIssue } = await import('./server/postmaster-service')
+  const postmasterEval = await evaluatePostmasterReadiness(
+    normalizedDomain,
+    overrides?.simulatedPostmasterReputation
+  )
+  const postmasterIssue = supabase && !overrides?.simulatedPostmasterReputation ? postmasterLaunchIssue(postmasterEval) : null
+  const postmasterItem: ReadinessCheckItem = {
+    id: 'postmaster',
+    layer: 'domain',
+    title: 'Google Postmaster Reputation',
+    status: postmasterIssue ? 'red' : postmasterEval.status,
+    headline: postmasterEval.headline,
+    reason: postmasterIssue || postmasterEval.reason,
+    details: postmasterEval.details,
+  }
+
+  // ----------------------------------------------------
   // Infrastructure: forward-confirmed reverse DNS
   // ----------------------------------------------------
   const ptrResult =
     overrides?.simulatedPtrValid !== undefined
       ? { valid: overrides.simulatedPtrValid, reason: overrides.simulatedPtrValid ? undefined : 'Simulated PTR mismatch.', details: {} }
-      : await evaluatePtr(normalizedDomain)
+      : await evaluatePtr(sendingDomains[0])
 
   const ptrItem: ReadinessCheckItem = {
     id: 'ptr',
@@ -384,61 +448,65 @@ export async function evaluateSendReadiness(
   }
 
   // ----------------------------------------------------
-  // 4. Suppression list sync within last 24h
+  // 4. Suppression list
   // ----------------------------------------------------
-  const suppressionRows = await fetchSuppressionList(normalizedDomain)
-  let lastSyncDate: Date | null = null
+  // Suppression lives in Supabase and is checked right before every send
+  // (fail closed), so what matters is that the list can be read -- not how
+  // long ago someone last unsubscribed. The old "sync age" rule turned red
+  // after any 24h without a new unsubscribe, and invented "synced 30m ago"
+  // for an empty list.
+  let suppressionCount = 0
+  let suppressionStatus: ReadinessColor = 'green'
+  let suppressionHeadline: string
+  let suppressionReason: string | undefined
+  let ageMinutes: number | null = null
+  const suppressionDetails: Record<string, any> = {}
 
   if (overrides?.simulatedSuppressionSyncAgeHours !== undefined) {
-    lastSyncDate = new Date(Date.now() - overrides.simulatedSuppressionSyncAgeHours * 3600 * 1000)
-  } else if (suppressionRows.length > 0) {
-    // Find newest timestamp in suppression list
-    const timestamps = suppressionRows
-      .map((r) => (r.created_at ? new Date(r.created_at).getTime() : 0))
-      .filter((t) => !isNaN(t) && t > 0)
-
-    if (timestamps.length > 0) {
-      lastSyncDate = new Date(Math.max(...timestamps))
+    // Test hook: keep the simulated stale-feed behaviour.
+    const ageHours = overrides.simulatedSuppressionSyncAgeHours
+    ageMinutes = Math.round(ageHours * 60)
+    suppressionHeadline = `Synced ${ageMinutes < 60 ? `${ageMinutes}m ago` : `${Math.round(ageHours)}h ago`}`
+    if (ageHours > 24) {
+      suppressionStatus = 'red'
+      suppressionHeadline = `Suppression Sync Stale (${Math.round(ageHours)}h ago)`
+      suppressionReason = `Suppression list was last updated ${Math.round(ageHours)} hours ago (>24h threshold). Bounce and complaint webhooks may be stalled. Unsubscribe protection is degraded.`
+    } else if (ageHours >= 18) {
+      suppressionStatus = 'yellow'
+      suppressionHeadline = `Suppression Sync Delayed (${Math.round(ageHours)}h ago)`
+      suppressionReason = `Suppression list last synced ${Math.round(ageHours)} hours ago (approaching 24h threshold). Verify bounce webhook health.`
     }
-  }
-
-  // If no suppression list entry exists yet, consider it recently initialized (< 1 hour ago)
-  if (!lastSyncDate) {
-    lastSyncDate = new Date(Date.now() - 30 * 60 * 1000) // 30 minutes ago default
-  }
-
-  const now = Date.now()
-  const ageMs = Math.max(0, now - lastSyncDate.getTime())
-  const ageHours = ageMs / (3600 * 1000)
-  const ageMinutes = Math.round(ageMs / (60 * 1000))
-
-  let suppressionStatus: ReadinessColor = 'green'
-  let suppressionHeadline = `Synced ${ageMinutes < 60 ? `${ageMinutes}m ago` : `${Math.round(ageHours)}h ago`}`
-  let suppressionReason: string | undefined
-
-  if (ageHours > 24) {
-    suppressionStatus = 'red'
-    suppressionHeadline = `Suppression Sync Stale (${Math.round(ageHours)}h ago)`
-    suppressionReason = `Suppression list was last updated ${Math.round(ageHours)} hours ago (>24h threshold). Bounce and complaint webhooks may be stalled. Unsubscribe protection is degraded.`
-  } else if (ageHours >= 18) {
-    suppressionStatus = 'yellow'
-    suppressionHeadline = `Suppression Sync Delayed (${Math.round(ageHours)}h ago)`
-    suppressionReason = `Suppression list last synced ${Math.round(ageHours)} hours ago (approaching 24h threshold). Verify bounce webhook health.`
+  } else if (supabase) {
+    const [countRes, newestRes] = await Promise.all([
+      supabase.from('suppression_list').select('id', { count: 'exact', head: true }),
+      supabase.from('suppression_list').select('created_at').order('created_at', { ascending: false }).limit(1),
+    ])
+    if (countRes.error) {
+      suppressionStatus = 'red'
+      suppressionHeadline = "Suppression list can't be read"
+      suppressionReason = `Sends stop while the suppression list is unreadable (${countRes.error.message}).`
+    } else {
+      suppressionCount = countRes.count || 0
+      const newest = newestRes.data?.[0]?.created_at as string | undefined
+      if (newest) {
+        ageMinutes = Math.round((Date.now() - new Date(newest).getTime()) / 60000)
+        suppressionDetails.newestIso = newest
+      }
+      suppressionHeadline = `${suppressionCount.toLocaleString()} suppressed, checked before every send`
+    }
+  } else {
+    suppressionCount = (await fetchSuppressionList(normalizedDomain)).length
+    suppressionHeadline = `${suppressionCount.toLocaleString()} suppressed`
   }
 
   const suppressionItem: ReadinessCheckItem = {
     id: 'suppression_sync',
     layer: 'sending',
-    title: 'Suppression List & Webhook Sync',
+    title: 'Suppression list',
     status: suppressionStatus,
     headline: suppressionHeadline,
     reason: suppressionReason,
-    details: {
-      count: suppressionRows.length,
-      lastSyncIso: lastSyncDate.toISOString(),
-      ageHours: Number(ageHours.toFixed(1)),
-      ageMinutes,
-    },
+    details: { count: suppressionCount, ...suppressionDetails },
   }
 
   // ----------------------------------------------------
@@ -515,7 +583,7 @@ export async function evaluateSendReadiness(
     details: placement,
   }
 
-  const items = [dnsItem, blacklistItem, ptrItem, sendCapItem, bounceItem, suppressionItem, placementItem]
+  const items = [dnsItem, blacklistItem, postmasterItem, ptrItem, sendCapItem, bounceItem, suppressionItem, placementItem]
 
   // Overall status resolution:
   // Red if ANY check is red.
@@ -548,7 +616,7 @@ export async function evaluateSendReadiness(
       alreadySentToday,
       remainingCap,
       usagePercent,
-      suppressionCount: suppressionRows.length,
+      suppressionCount,
       lastSuppressionSyncMinutesAgo: ageMinutes,
       blacklistsListed: listedEntries.length,
       dnsValid: dnsResult.valid,

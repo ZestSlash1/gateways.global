@@ -1,371 +1,181 @@
 'use client'
 
-import React, { useState } from 'react'
-import {
-  useSettingsStore,
-} from '@/lib/settings-store'
-import {
-  Sparkles,
-  Bot,
-  RefreshCw,
-  Sliders,
-  CheckCircle2,
-  XCircle,
-  Play,
-  Copy,
-  Check,
-  Zap,
-  PhoneCall,
-  Flame,
-} from 'lucide-react'
+import React, { useCallback, useEffect, useState } from 'react'
+import { Bot, RefreshCw, CheckCircle2, XCircle, Play, Copy, Check, AlertTriangle } from 'lucide-react'
 
+interface OllamaStatus {
+  ok: boolean
+  host: string
+  latencyMs?: number
+  defaultModel: string
+  models: string[]
+  error?: string
+}
+
+/**
+ * Settings → AI copilot. Status and sample generation both go through the
+ * server's /api/ai/ollama, which is what the campaign editor uses. The old
+ * tab always showed "connected" and "generated" one of three canned emails
+ * (with invented claims like "99.2% inbox placement").
+ */
 export function AiOllamaTab() {
-  const {
-    ollamaSettings,
-    setOllamaUrl,
-    setOllamaModel,
-    updateOllamaSettings,
-    testOllamaConnection,
-  } = useSettingsStore()
-
-  const [testingPing, setTestingPing] = useState(false)
-  const [testLeadCompany, setTestLeadCompany] = useState('Acme Logistics')
-  const [testInboundPhone, setTestInboundPhone] = useState('')
-  const [testLeadFirstName, setTestLeadFirstName] = useState('Jordan')
-  const [generatedOutput, setGeneratedOutput] = useState<string | null>(null)
+  const [status, setStatus] = useState<OllamaStatus | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [model, setModel] = useState('')
+  const [brief, setBrief] = useState('Short cold email to a logistics company asking for a quick call about their outbound email setup')
+  const [output, setOutput] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
+  const [genError, setGenError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
-  const handleTestPing = async () => {
-    setTestingPing(true)
-    await testOllamaConnection()
-    setTestingPing(false)
-  }
+  const check = useCallback(async () => {
+    setChecking(true)
+    try {
+      const res = await fetch('/api/ai/ollama', { cache: 'no-store' })
+      const body = (await res.json().catch(() => null)) as OllamaStatus | null
+      if (!body) throw new Error(`HTTP ${res.status}`)
+      setStatus(body)
+      setModel((current) => current || (body.models.includes(body.defaultModel) ? body.defaultModel : body.models[0] || body.defaultModel))
+    } catch (err) {
+      setStatus({ ok: false, host: '', defaultModel: '', models: [], error: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setChecking(false)
+    }
+  }, [])
 
-  const handleSimulateGeneration = async () => {
+  useEffect(() => {
+    check()
+  }, [check])
+
+  const generate = async () => {
     setGenerating(true)
-    setGeneratedOutput(null)
-
-    // Simulate AI LLM stream / inference delay
-    await new Promise((res) => setTimeout(res, 950))
-
-    const promptSamples = [
-      `Hi ${testLeadFirstName},\n\nNoticed ${testLeadCompany} expanded outbound routes this quarter. Our deliverability engine guarantees 99.2% inbox placement without landing in spam traps.\n\nCould we do a quick 3-minute check? Give our dedicated dispatch line a ring directly at ${testInboundPhone} (Alex is on standby).\n\nBest,\nAlex Falcon\nGateways Global`,
-      `Hey ${testLeadFirstName} — quick heads-up on ${testLeadCompany}'s deliverability:\n\nWe saw teams like yours drop ~18% of emails to promo folders due to DKIM 2048-bit rotation errors. We solved this with automated mailbox pooling.\n\nIf you have 60 seconds, call our priority routing desk at ${testInboundPhone} to test real-time phone bridge callback.\n\nCheers,\nDispatch Team`,
-      `${testLeadFirstName}, are inbound phone callbacks converting higher for ${testLeadCompany} than cold email replies?\n\nOur client benchmark shows an immediate phone callback CTA converts 4.2× higher than standard "book a link" buttons.\n\nTry dialing ${testInboundPhone} right now to experience the automated callback trigger workflow live.\n\nAlex`,
-    ]
-
-    const choice = promptSamples[Math.floor(Math.random() * promptSamples.length)]
-    setGeneratedOutput(choice)
-    setGenerating(false)
-  }
-
-  const handleCopy = () => {
-    if (!generatedOutput) return
-    navigator.clipboard.writeText(generatedOutput)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    setGenError(null)
+    setOutput(null)
+    try {
+      const res = await fetch('/api/ai/ollama', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: brief, mode: 'generate', model: model || undefined }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok || !body.success) throw new Error(body.offlineNotice || body.error || `HTTP ${res.status}`)
+      setOutput(body.text)
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setGenerating(false)
+    }
   }
 
   return (
     <div className="space-y-6">
-      {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
         <div>
           <h2 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
             <Bot className="w-4 h-4 text-purple-600" />
-            <span>Local AI Copilot & Ollama Neural Inference</span>
+            <span>AI Copilot (Ollama)</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Connect zero-data-leakage local Ollama instances for generating high-converting copy and inbound call hooks.
+            The campaign editor&apos;s write / rewrite / spintax buttons call a self-hosted Ollama model from the server.
           </p>
         </div>
-
         <button
           type="button"
-          disabled={testingPing}
-          onClick={handleTestPing}
+          disabled={checking}
+          onClick={check}
           className="px-4 py-2 rounded-full bg-[#0A041A] hover:bg-[#1A1230] text-white text-xs font-semibold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50 shrink-0"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${testingPing ? 'animate-spin' : ''}`} />
-          <span>Test Ollama Ping</span>
+          <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+          <span>Check connection</span>
         </button>
       </div>
 
-      {/* Ollama Host Configuration & Status Card */}
-      <div className="p-5 rounded-2xl bg-white border border-slate-200/80 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center">
-              <Zap className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Endpoint & Model Configuration</h3>
-              <p className="text-xs text-slate-500">Local or private remote Ollama cluster URL</p>
-            </div>
+      <div className="p-5 rounded-2xl bg-white border border-slate-200/80 shadow-xs space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-xs text-slate-600">
+            Server endpoint: <span className="font-mono text-slate-900">{status?.host || '…'}</span>
           </div>
-
-          <div className="flex items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
-                ollamaSettings.connectionStatus === 'connected'
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : ollamaSettings.connectionStatus === 'checking'
-                  ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                  : 'bg-rose-50 text-rose-700 border border-rose-200'
-              }`}
-            >
-              {ollamaSettings.connectionStatus === 'connected' ? (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Ollama Connected</span>
-                  {ollamaSettings.lastLatencyMs && (
-                    <span className="font-mono text-[10px] text-emerald-600 font-normal">
-                      ({ollamaSettings.lastLatencyMs}ms)
-                    </span>
-                  )}
-                </>
-              ) : ollamaSettings.connectionStatus === 'checking' ? (
-                <>
-                  <RefreshCw className="w-3 h-3 animate-spin text-blue-600" />
-                  <span>Pinging host...</span>
-                </>
-              ) : (
-                <>
-                  <XCircle className="w-3 h-3 text-rose-600" />
-                  <span>Disconnected</span>
-                </>
-              )}
-            </span>
-          </div>
+          {status &&
+            (status.ok ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Connected · {status.latencyMs} ms
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                <XCircle className="w-3.5 h-3.5" />
+                Not reachable
+              </span>
+            ))}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-800 block">
-              Ollama Server Endpoint URL
-            </label>
-            <input
-              type="text"
-              value={ollamaSettings.ollamaUrl}
-              onChange={(e) => setOllamaUrl(e.target.value)}
-              placeholder="http://localhost:11434"
-              className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-purple-600 font-mono"
-            />
-            <p className="text-[11px] text-slate-400">
-              Default is `http://localhost:11434` on your local workstation.
-            </p>
+        {status && !status.ok && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              The server can&apos;t reach Ollama ({status.error || 'no answer'}), so the AI buttons in the campaign editor are unavailable and copy
+              has to be written by hand. To enable them, run Ollama where the server can reach it and set <code className="font-mono">OLLAMA_HOST</code>{' '}
+              in the dashboard&apos;s environment.
+            </span>
           </div>
+        )}
 
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-800 block">
-              Active Neural Model
+        {status?.ok && (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+            <label htmlFor="ollama-model" className="font-semibold text-slate-700">
+              Model for the test below
             </label>
             <select
-              value={ollamaSettings.selectedModel}
-              onChange={(e) => setOllamaModel(e.target.value)}
-              className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-purple-600 bg-white font-mono"
+              id="ollama-model"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-xs"
             >
-              {ollamaSettings.availableModels.map((m) => (
+              {status.models.length === 0 && <option value={status.defaultModel}>{status.defaultModel} (not pulled)</option>}
+              {status.models.map((m) => (
                 <option key={m} value={m}>
-                  {m} {m === 'llama3.2' ? '(Recommended • 3B Fast)' : ''}
+                  {m}
                 </option>
               ))}
             </select>
-            <p className="text-[11px] text-slate-400">
-              Select any model pulled via `ollama run [model]`.
-            </p>
           </div>
-        </div>
-
-        {/* Hyperparameters Slider Controls */}
-        <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-slate-600 font-semibold">
-              <span>Temperature:</span>
-              <span className="font-mono text-purple-700 font-bold">{ollamaSettings.temperature}</span>
-            </div>
-            <input
-              type="range"
-              min={0.1}
-              max={1.2}
-              step={0.05}
-              value={ollamaSettings.temperature}
-              onChange={(e) => updateOllamaSettings({ temperature: Number(e.target.value) })}
-              className="w-full accent-purple-600 cursor-pointer"
-            />
-            <div className="flex justify-between text-[10px] text-slate-400">
-              <span>Precise (0.1)</span>
-              <span>Creative (1.0)</span>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-slate-600 font-semibold">
-              <span>Top-P Sampling:</span>
-              <span className="font-mono text-purple-700 font-bold">{ollamaSettings.topP}</span>
-            </div>
-            <input
-              type="range"
-              min={0.1}
-              max={1.0}
-              step={0.05}
-              value={ollamaSettings.topP}
-              onChange={(e) => updateOllamaSettings({ topP: Number(e.target.value) })}
-              className="w-full accent-purple-600 cursor-pointer"
-            />
-            <div className="flex justify-between text-[10px] text-slate-400">
-              <span>Focused (0.5)</span>
-              <span>Diverse (0.95)</span>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-slate-600 font-semibold">
-              <span>Max Tokens:</span>
-              <span className="font-mono text-purple-700 font-bold">{ollamaSettings.maxTokens}</span>
-            </div>
-            <input
-              type="range"
-              min={128}
-              max={1024}
-              step={64}
-              value={ollamaSettings.maxTokens}
-              onChange={(e) => updateOllamaSettings({ maxTokens: Number(e.target.value) })}
-              className="w-full accent-purple-600 cursor-pointer"
-            />
-            <div className="flex justify-between text-[10px] text-slate-400">
-              <span>Short (128)</span>
-              <span>Full (1024)</span>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* System Prompt Template */}
       <div className="p-5 rounded-2xl bg-white border border-slate-200/80 shadow-xs space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              System Instruction Prompt Template
-            </h3>
-            <p className="text-xs text-slate-500">
-              Directs Ollama how to format callbacks, subject lines, and personalizations.
-            </p>
-          </div>
-          <span className="text-[11px] font-mono text-slate-400">
-            Available: {'{{company}}'}, {'{{inboundPhone}}'}, {'{{firstName}}'}
-          </span>
-        </div>
-
+        <h3 className="text-sm font-bold text-slate-900">Try a generation</h3>
         <textarea
+          value={brief}
+          onChange={(e) => setBrief(e.target.value)}
           rows={3}
-          value={ollamaSettings.systemPromptTemplate}
-          onChange={(e) => updateOllamaSettings({ systemPromptTemplate: e.target.value })}
-          className="w-full p-3 text-xs rounded-xl border border-slate-200 font-mono text-slate-800 focus:outline-none focus:border-purple-600 leading-relaxed"
+          className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-purple-400"
         />
-      </div>
-
-      {/* Interactive AI Inbound CTA Generator Playground */}
-      <div className="p-5 rounded-2xl bg-gradient-to-br from-purple-50/40 via-white to-indigo-50/40 border border-purple-100 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-purple-600 text-white flex items-center justify-center shadow-sm">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Inbound Phone Callback CTA Copilot Test
-              </h3>
-              <p className="text-xs text-slate-500">
-                Test Ollama generation on sample prospect parameters before dispatching blasts.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={generating}
-            onClick={handleSimulateGeneration}
-            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50"
-          >
-            {generating ? (
-              <>
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Generating Copy...</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-3.5 h-3.5" />
-                <span>Generate Test CTA</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* Input variables row */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-slate-700 block">Lead Company</label>
-            <input
-              type="text"
-              value={testLeadCompany}
-              onChange={(e) => setTestLeadCompany(e.target.value)}
-              className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-slate-700 block">Lead First Name</label>
-            <input
-              type="text"
-              value={testLeadFirstName}
-              onChange={(e) => setTestLeadFirstName(e.target.value)}
-              className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-slate-700 block">Direct Inbound Phone</label>
-            <input
-              type="text"
-              value={testInboundPhone}
-              onChange={(e) => setTestInboundPhone(e.target.value)}
-              className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white font-mono"
-            />
-          </div>
-        </div>
-
-        {/* Output display */}
-        {generatedOutput && (
-          <div className="p-4 rounded-xl bg-white border border-purple-200/80 shadow-xs space-y-3 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-purple-900 flex items-center gap-1.5">
-                <PhoneCall className="w-3.5 h-3.5 text-purple-600" />
-                Generated Cold Email with Inbound Phone CTA:
-              </span>
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold flex items-center gap-1 text-[11px] cursor-pointer"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3 h-3 text-emerald-600" />
-                    <span className="text-emerald-600 font-bold">Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3 text-slate-500" />
-                    <span>Copy</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <pre className="p-3.5 rounded-lg bg-slate-50 border border-slate-100 text-xs font-sans text-slate-800 whitespace-pre-wrap leading-relaxed">
-              {generatedOutput}
-            </pre>
+        <button
+          type="button"
+          onClick={generate}
+          disabled={generating || !brief.trim() || !status?.ok}
+          className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {generating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+          <span>{generating ? 'Generating…' : 'Generate'}</span>
+        </button>
+        {!status?.ok && <p className="text-[11px] text-slate-400">Available once Ollama is reachable.</p>}
+        {genError && <p className="text-[11px] text-rose-700">{genError}</p>}
+        {output && (
+          <div className="relative">
+            <pre className="whitespace-pre-wrap text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl p-3 pr-16">{output}</pre>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(output)
+                setCopied(true)
+                setTimeout(() => setCopied(false), 2000)
+              }}
+              className="absolute top-2 right-2 p-1.5 rounded-lg border border-slate-200 bg-white text-[11px] flex items-center gap-1 cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
           </div>
         )}
       </div>

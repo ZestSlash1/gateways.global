@@ -1,124 +1,111 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
-import { useCampaignStore } from '@/lib/campaign-store'
+import Link from 'next/link'
+import { useEffect, useState } from 'react'
+import { ArrowRight, Plus, RefreshCw, Upload } from 'lucide-react'
+import { STATS_WINDOW_DAYS, useCampaignStore } from '@/lib/campaign-store'
 import { useLeadsStore } from '@/lib/leads-store'
+import { useCampaignRefresh } from '@/lib/hooks/useOperationalData'
 import { shouldShowFirstRunChecklist } from '@/lib/first-run'
-import { QuickActions } from '@/components/dashboard/QuickActions'
-import { ActiveAutomationsCard } from '@/components/dashboard/ActiveAutomationsCard'
-import { ReputationGauge } from '@/components/dashboard/ReputationGauge'
 import { IpReputationPanel } from '@/components/dashboard/IpReputationPanel'
-import { BehanceStatCards } from '@/components/dashboard/BehanceStatCards'
 import { CampaignPerformanceChart } from '@/components/dashboard/CampaignPerformanceChart'
 import { DeliverabilityCard } from '@/components/dashboard/DeliverabilityCard'
-import { ScheduleTimeline } from '@/components/dashboard/ScheduleTimeline'
 import { ExtendedAnalytics } from '@/components/dashboard/ExtendedAnalytics'
 import { CsvUploadModal } from '@/components/leads/CsvUploadModal'
 import { ActiveBlastBanner } from '@/components/dashboard/ActiveBlastBanner'
 import { FirstRunChecklist } from '@/components/dashboard/FirstRunChecklist'
+import { Operations } from '@/components/dashboard/Operations'
 
 export default function OverviewPage() {
   const {
-    stats,
-    loadRealData,
-    rampDay,
-    totalRampDays,
-    totalWarmupCap,
-    warmupSentToday,
-    warmupRemainingToday,
-    bounceRateYesterday,
-    complaintRateYesterday,
-    sentYesterday,
-    bouncesYesterday,
-    complaintsYesterday,
-    recentWarmupRollback,
-    campaigns,
-    firstRunPreviewMode,
+    stats, rampDay, totalWarmupCap, warmupSentToday, warmupRemainingToday,
+    bounceRateYesterday, complaintRateYesterday, sentYesterday, bouncesYesterday,
+    complaintsYesterday, recentWarmupRollback, restingYesterday, campaigns, mailboxes,
+    loaded, setActiveCampaignId,
   } = useCampaignStore()
-  const leadsCount = useLeadsStore((state) => state.leads.length)
-  const loadRealLeads = useLeadsStore((state) => state.loadRealData)
+  const loadRealLeads = useLeadsStore(state => state.loadRealData)
+  const leadError = useLeadsStore(state => state.loadError)
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false)
+  const health = useCampaignRefresh()
 
-  useEffect(() => {
-    loadRealData()
-    loadRealLeads()
+  useEffect(() => { void loadRealLeads() }, [loadRealLeads])
 
-    // Poll while the tab is visible so send counts/ramp status move on their own —
-    // this data used to only ever refresh on a manual page reload.
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        loadRealData()
-      }
-    }, 15000)
-
-    return () => clearInterval(interval)
-  }, [loadRealData, loadRealLeads])
-
-  const totalAudience = Math.max(
-    leadsCount,
-    campaigns.reduce((sum, c) => sum + (c.totalLeads || 0), 0)
-  )
-
-  const showFirstRun = shouldShowFirstRunChecklist(stats.totalSent, firstRunPreviewMode)
+  const showFirstRun = shouldShowFirstRunChecklist(campaigns.length, loaded)
+  const pool = mailboxes.filter(m => m.status !== 'paused')
+  const targetCap = Math.max(0, ...pool.map(m => m.targetCap || 0))
+  const sending = campaigns.filter(c => c.status === 'running')
+  const active = [...sending, ...campaigns.filter(c => c.status === 'paused')]
+  const format = (n: number) => loaded ? n.toLocaleString() : '—'
 
   return (
-    <div className="space-y-6 pb-12">
-      {/* Onboarding checklist for brand-new tenants, active blast status once sending has started */}
-      {showFirstRun ? <FirstRunChecklist /> : <ActiveBlastBanner />}
-
-      {/* Behance 3-Zone Architecture: Left Stack + Center/Right Stack */}
-      <div className="flex flex-col lg:flex-row gap-6 items-start">
-        {/* Left Stack: Quick Actions, Active Automations, Reputation Score, Sending IP Reputation */}
-        <aside className="w-full lg:w-[320px] shrink-0 space-y-5">
-          <QuickActions onImportClick={() => setIsCsvModalOpen(true)} />
-          <ActiveAutomationsCard />
-          <ReputationGauge score={stats.reputationScore} />
-          <IpReputationPanel />
-        </aside>
-
-        {/* Center & Right Area: Top 3 Stat Cards, Main Performance Curve, Deliverability & Schedule */}
-        <div className="flex-1 w-full space-y-5 min-w-0">
-          {/* Top 3 KPI Stat Cards */}
-          <BehanceStatCards
-            totalSent={stats.totalSent}
-            openRate={stats.openRate}
-            newSubscribers={totalAudience}
-          />
-
-          {/* Main Campaign Performance Multi-Line Chart */}
-          <CampaignPerformanceChart />
-
-          {/* Bottom Grid: Deliverability Score + Schedule Campaign Timeline */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <DeliverabilityCard
-              score={stats.deliverabilityScore}
-              spamRate={stats.spamRate}
-              bounceRate={stats.bounceRate}
-              rampDay={rampDay}
-              totalRampDays={totalRampDays}
-              dailyCap={totalWarmupCap}
-              sentToday={warmupSentToday}
-              remainingToday={warmupRemainingToday}
-              bounceRateYesterday={bounceRateYesterday}
-              complaintRateYesterday={complaintRateYesterday}
-              sentYesterday={sentYesterday}
-              bouncesYesterday={bouncesYesterday}
-              complaintsYesterday={complaintsYesterday}
-              recentRollback={recentWarmupRollback}
-            />
-            <ScheduleTimeline />
-          </div>
+    <div className="ops-page">
+      <header className="ops-heading">
+        <div>
+          <h1>Overview</h1>
+          <p>{health.at ? 'Campaigns updated ' + new Date(health.at).toLocaleTimeString() + ' · ' : ''}Refreshes every 15 seconds while open</p>
         </div>
-      </div>
-
-      {/* Deep Analytics Row: Device Breakdown, Top Locations Map, Click Rate Matrix */}
-      <ExtendedAnalytics />
-
-      {/* CSV Bulk Importer Modal */}
-      <CsvUploadModal
-        isOpen={isCsvModalOpen}
-        onClose={() => setIsCsvModalOpen(false)}
-      />
+        <div className="flex items-center gap-2 flex-wrap">
+          <button type="button" className="ops-button" onClick={() => setIsCsvModalOpen(true)}>
+            <Upload size={15} />Import leads
+          </button>
+          <Link href="/campaigns/new" className="ops-button" data-variant="primary"><Plus size={16} />New campaign</Link>
+        </div>
+      </header>
+      {health.error && (
+        <div role="alert" className="ops-notice flex items-center gap-2 justify-between flex-wrap" data-tone="danger">
+          <span>Campaign and mailbox data {loaded ? 'may be stale' : 'unavailable'}. {health.error}</span>
+          <button type="button" className="ops-link" onClick={health.refresh}><RefreshCw size={14} />Retry</button>
+        </div>
+      )}
+      {recentWarmupRollback?.occurred && (
+        <div className="ops-notice" data-tone="warning" role="alert">
+          A mailbox cap fell in the last 48 hours. {recentWarmupRollback.reason} <Link href="/audit" className="ops-link">Review changes <ArrowRight size={14} /></Link>
+        </div>
+      )}
+      <dl className="ops-metrics" aria-busy={!loaded && !health.error}>
+        <div><dt>Sending now</dt><dd>{format(sending.length)}</dd><small>{format(active.length - sending.length)} paused campaigns</small></div>
+        <div><dt>Sent today</dt><dd>{format(warmupSentToday)}</dd><small>Of {format(totalWarmupCap)} across the active pool</small></div>
+        <div><dt>Capacity left</dt><dd>{format(warmupRemainingToday)}</dd><small>Until midnight UTC</small></div>
+        <div><dt>Campaign sends</dt><dd>{format(stats.totalSent)}</dd><small>Last {STATS_WINDOW_DAYS} days · UTC</small></div>
+        <div><dt>Bounce rate</dt><dd>{loaded && stats.totalSent ? ((stats.bounced / stats.totalSent) * 100).toFixed(2) + '%' : '—'}</dd><small>{format(stats.bounced)} bounces in {STATS_WINDOW_DAYS} days</small></div>
+      </dl>
+      <Operations />
+      {loaded && (
+        <>
+          {showFirstRun && <FirstRunChecklist />}
+          {active.length > 1 && (
+            <section className="ops-panel">
+              <div className="ops-panel-head"><h2>Campaign activity</h2><Link className="ops-link" href="/campaigns">All campaigns <ArrowRight size={14} /></Link></div>
+              <div className="divide-y">
+                {active.map(c => (
+                  <div key={c.id} className="ops-body flex items-center flex-wrap justify-between gap-2 text-sm">
+                    <Link className="ops-link break-all" href={'/campaigns/' + c.id}>{c.name}</Link>
+                    <div className="flex items-center gap-3 text-xs">
+                      <span className="ops-status capitalize" data-tone={c.status === 'running' ? 'info' : 'warning'}>{c.status}</span>
+                      {c.sentCount.toLocaleString()} of {c.totalLeads.toLocaleString()} sent
+                      <button type="button" className="ops-button" onClick={() => setActiveCampaignId(c.id)}>Controls</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+          {active.length > 0 && <ActiveBlastBanner />}
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+            <CampaignPerformanceChart />
+            <DeliverabilityCard rampDay={rampDay} targetCap={targetCap || undefined}
+              mailboxCaps={pool.map(m => m.dailyLimit)} dailyCap={totalWarmupCap} sentToday={warmupSentToday}
+              remainingToday={warmupRemainingToday} bounceRateYesterday={bounceRateYesterday}
+              complaintRateYesterday={complaintRateYesterday} sentYesterday={sentYesterday}
+              bouncesYesterday={bouncesYesterday} complaintsYesterday={complaintsYesterday}
+              recentRollback={recentWarmupRollback} restingYesterday={restingYesterday} />
+          </div>
+        </>
+      )}
+      <IpReputationPanel />
+      {leadError && <p className="ops-notice" role="alert" data-tone="danger">Lead analytics unavailable. {leadError}</p>}
+      {loaded && !leadError && <ExtendedAnalytics />}
+      <CsvUploadModal isOpen={isCsvModalOpen} onClose={() => setIsCsvModalOpen(false)} />
     </div>
   )
 }

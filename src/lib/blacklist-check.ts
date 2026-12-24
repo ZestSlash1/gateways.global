@@ -152,7 +152,7 @@ export async function resolveSendingIps(domain: string): Promise<string[]> {
   try {
     const mx = await resolver.resolveMx(domain)
     const ips = await Promise.all(mx.map((m) => resolver.resolve4(m.exchange).catch(() => [] as string[])))
-    return Array.from(new Set(ips.flat()))
+    return Array.from(new Set(ips.flat())).sort()
   } catch {
     return []
   }

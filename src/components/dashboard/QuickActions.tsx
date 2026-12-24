@@ -5,20 +5,22 @@ import Link from 'next/link'
 import {
   CalendarPlus,
   ArrowDownToLine,
-  Palette,
+  Server,
   BarChart3,
-  MoreVertical,
 } from 'lucide-react'
 
 interface QuickActionsProps {
   onImportClick?: () => void
+  /** 'card': titled 2x2 card (narrow columns). 'strip': one full-width row of four. */
+  variant?: 'card' | 'strip'
 }
 
-export function QuickActions({ onImportClick }: QuickActionsProps) {
+export function QuickActions({ onImportClick, variant = 'card' }: QuickActionsProps) {
+  const strip = variant === 'strip'
   const actions = [
     {
       title: 'Create Campaign',
-      description: 'Start new blast',
+      description: 'Start a new send',
       icon: CalendarPlus,
       href: '/campaigns/new',
       bgClass: 'bg-[#EBF3FE] hover:bg-[#D8E8FE] text-[#3382F9]',
@@ -31,64 +33,57 @@ export function QuickActions({ onImportClick }: QuickActionsProps) {
       icon: ArrowDownToLine,
       href: onImportClick ? undefined : '/leads',
       onClick: onImportClick,
-      bgClass: 'bg-[#E8F8EE] hover:bg-[#D1F2DD] text-[#2E8B57]',
+      bgClass: 'bg-success-subtle hover:bg-[#D1F2DD] text-success-strong',
       borderClass: 'border-[#6DC786]/25',
-      iconBg: 'bg-[#6DC786]/15 text-[#1E723D]',
+      iconBg: 'bg-success/15 text-success-strong',
     },
     {
-      title: 'Design Template',
-      description: 'Custom layouts',
-      icon: Palette,
-      href: '/campaigns/new?step=content',
+      title: 'Mailboxes',
+      description: 'Caps, pause, test login',
+      icon: Server,
+      href: '/manage',
       bgClass: 'bg-[#F4EFFE] hover:bg-[#EAE0FD] text-[#7C3AED]',
       borderClass: 'border-[#7C3AED]/20',
       iconBg: 'bg-[#7C3AED]/10 text-[#7C3AED]',
     },
     {
       title: 'View Reports',
-      description: 'Deep telemetry',
+      description: 'Sends and results',
       icon: BarChart3,
       href: '/analytics',
-      bgClass: 'bg-[#FEF4E6] hover:bg-[#FEE9CC] text-[#D97706]',
+      bgClass: 'bg-warning-subtle hover:bg-[#FEE9CC] text-warning-strong',
       borderClass: 'border-[#F79009]/20',
-      iconBg: 'bg-[#F79009]/15 text-[#B45309]',
+      iconBg: 'bg-warning/15 text-warning-strong',
     },
   ]
 
   return (
-    <div className="dispatch-card p-5">
-      {/* Header */}
-      <div className="flex items-start justify-between mb-4">
-        <div>
-          <h3 className="font-bold text-sm text-slate-900 tracking-tight">
-            Quick actions
-          </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            You can take quick action at a time.
-          </p>
+    <div className={strip ? 'dispatch-card p-2.5' : 'dispatch-card p-5'}>
+      {!strip && (
+        <div className="flex items-start justify-between mb-4">
+          <div>
+            <h3 className="font-bold text-sm text-slate-900 tracking-tight">
+              Quick actions
+            </h3>
+          </div>
         </div>
-        <button
-          type="button"
-          className="p-1 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100 transition-colors"
-        >
-          <MoreVertical className="w-4 h-4" />
-        </button>
-      </div>
+      )}
 
-      {/* 2x2 Grid */}
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className={strip ? 'grid grid-cols-2 md:grid-cols-4 gap-2.5' : 'grid grid-cols-2 gap-2.5'}>
         {actions.map((act) => {
           const Icon = act.icon
           const content = (
             <div
-              className={`p-3 rounded-2xl border transition-all duration-150 flex flex-col justify-between h-24 ${act.bgClass} ${act.borderClass} group cursor-pointer`}
+              className={`p-3 rounded-2xl border transition-all duration-150 flex group cursor-pointer ${
+                strip ? 'items-center gap-3 h-full' : 'flex-col justify-between h-24'
+              } ${act.bgClass} ${act.borderClass}`}
             >
               <div
-                className={`w-7 h-7 rounded-xl flex items-center justify-center ${act.iconBg} transition-transform duration-200 group-hover:scale-110`}
+                className={`${strip ? 'w-9 h-9' : 'w-7 h-7'} shrink-0 rounded-xl flex items-center justify-center ${act.iconBg} transition-transform duration-200 group-hover:scale-110`}
               >
                 <Icon className="w-4 h-4" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="block font-bold text-xs leading-tight text-slate-900 group-hover:text-black">
                   {act.title}
                 </span>
@@ -101,7 +96,7 @@ export function QuickActions({ onImportClick }: QuickActionsProps) {
 
           if (act.href) {
             return (
-              <Link key={act.title} href={act.href}>
+              <Link key={act.title} href={act.href} className="block h-full">
                 {content}
               </Link>
             )
@@ -112,7 +107,7 @@ export function QuickActions({ onImportClick }: QuickActionsProps) {
               key={act.title}
               type="button"
               onClick={act.onClick}
-              className="text-left w-full"
+              className="text-left w-full h-full"
             >
               {content}
             </button>

@@ -1,0 +1,35 @@
+# Dispatch release and recovery
+
+Use the local Git repository at G:/gateways.global/conduit-live. Read [the production audit](production-audit.md), [query inventory](query-audit.md) and [RFC](dispatch-rfc.md). The public baseline records historical privileges and is a reference for recovery only. Do not apply it to the live database.
+
+## Release
+
+1. Verify the SSH host key against zebi-sg-01, compare the deployed file manifest, confirm no active send or verification job, check timers, then take a permission-restricted pg_dump -Fc of the public schema with data. Back up the previous application and environment separately. Keep secrets out of Git.
+2. Restore to a disposable database with Supabase roles. Restore default ACLs with supabase_admin. Run the three 20261220 SQL files in lexical order with psql -1 -v ON_ERROR_STOP=1 as postgres. Repeat, then check role grants, RLS, RPCs and row counts. The browser grants require a current authenticated session. Browser table reads use /api/data under that JWT. Never forward the service key.
+3. Use Node 22 or newer, npm ci, Next typegen, tsc --noEmit, npm run build. Run the TypeScript tests with NODE_ENV=test and npx tsx --conditions=react-server --test 'src/**/*.test.ts'. Run node --test 'tools/**/*.test.mjs' 'n8n/**/*.test.js'. Tests use fixtures. Do not point the test process at production. For an ARM staging tree export src, public, supabase, tools/runner, package*.json, components.json, next.config.ts, postcss.config.mjs, eslint.config.mjs and tsconfig.json directly from the approved Git revision.
+4. Keep the staging port loopback only. Verify /login, redirects, unauthorized requests and authenticated read-only API results. Recheck drift, backup and send counters immediately before switching. Apply migrations transactionally, exchange trees on the same volume and restart conduit-dashboard. Run sudo bash tools/runner/install.sh from /opt/conduit-dashboard. Confirm all timers, worker state and local/public probes. The initial daily job remains unreported until 00:05 UTC.
+5. If the release fails, use sudo bash tools/runner/rollback.sh while the new tools are available. Exchange the app and saved tree again and restart. The earlier browser used anonymous table access. Retain the role protection and bridge when falling back, or put the app into maintenance while repairing browser access. Avoid reverting the entire database or reopening anonymous access. The migrations are additive apart from scoped privileges and replacing the verification status check.
+
+## Monitoring
+
+The six scheduled units use flock and UTC slot records under /var/lib/conduit-runner. Inspect /automations and journalctl -u conduit-<job>.service. Only refused connections automatically retry. Check the ledger and upstream state before manually retrying an uncertain execution. Alerts appear in the app and journal. No external notification destination is configured.
+
+Postmaster readings come from the operator under Settings → Postmaster. Supply measured percentages. Missing readings, readings older than 14 days, poor reputation, spam of 0.3% or more, and DMARC alignment at or below 95% block campaign launch. These are Dispatch's local launch rules. A prior reply or suppression always takes priority over a cached positive result.
+
+[Checker operation](../tools/mailbox-checker/README.md) covers local journals and restart. Keep this workstation connected to Tailscale. A timer imports completed tasks independently of the UI. When a job has an ambiguous paid submission, check its status in the vendor dashboard before reconciling the provider task ID. Never resubmit automatically. A local operator can select the paid provider only after ZEROBOUNCE_API_KEY is set server-side. Each paid submission needs explicit confirmation and transmits only email addresses. No automatic paid fallback. See the provider's [upload](https://www.zerobounce.net/docs/email-validation-api-quickstart/v2-send-file), [status](https://www.zerobounce.net/docs/email-validation-api-quickstart/v2-file-status) and [download](https://www.zerobounce.net/docs/email-validation-api-quickstart/v2-get-file) contracts.
+
+## Mailcow IMAP
+
+The bounce and reply scanners connect to the loopback listener with BOUNCE_IMAP_SERVERNAME=mx.gateways.global and BOUNCE_IMAP_CA_FILE=/etc/conduit/mailcow-imap.pem in the service environment file. This file holds only Mailcow's public certificate. A private issuer is scoped to these two IMAP clients. Leave TLS peer and hostname verification on. A normal public certificate needs no custom CA file.
+
+At certificate renewal compare the SHA-256 fingerprint of the certificate mounted into Dovecot at /opt/mailcow-dockerized/data/assets/ssl/cert.pem on the host with the one served on loopback port 993 using the configured server name. Extract only the public leaf using openssl x509 if it is still self-signed. After authenticating the source, replace the root-owned public PEM, verify TLS and IMAP login and check both error counts on the next process-bounces run. The scanners read the PEM on connection. The initial certificate expires 13 December 2027. A stale certificate produces a visible failure and requires operator intervention.
+
+## Free list review
+
+Fast review is the default on /validator. It reads DNS routes, prior complaints, bounces, replies, suppressions and cached checks. It neither uploads contacts to a paid service nor starts SMTP verification. Review now reads the stored job addresses and runs the same checks. Reupload the original sheet if names and other columns are needed. Only confirmed results qualify for clean exports. DNS timeouts stay inconclusive. An MX label describes the inbound gateway and cannot identify the actual mailbox owner.
+
+The optional Google job runs on the workstation. The checker retains its existing pace, cool-down and journal. Dashboard syncs import up to 1,000 finished rows per poll, in journal order. Imports resume from the saved cursor and flush smaller remainders at completion. Keep the operator page open for more frequent syncs. The timer runs every five minutes otherwise. The full mailbox estimate excludes future deferrals and can increase.
+
+The disposable list refreshes on first use each day from https://github.com/disposable-email-domains/disposable-email-domains with a built-in fallback. No upload data is sent. Check the journal for update failures. Review typo reference domains in src/lib/typo-domain-check.ts on each release and test real business domains before widening matches.
+
+Only create an owner link on request. Give it privately to the interested person. The recipient must enter their own address and request one message. The invitation is valid for one day and the single-use code expires in 15 minutes. Creation of another invitation cleans up older records. A successful confirmation records control of the mailbox without granting marketing permission. Suppressions take precedence. Mailcow STARTTLS uses the same loopback certificate and server name as the IMAP scanners. Rotate both together.

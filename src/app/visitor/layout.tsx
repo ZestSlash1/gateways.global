@@ -2,7 +2,8 @@
 
 import React, { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Radio, LogOut, User as UserIcon } from 'lucide-react'
+import { LogOut, User as UserIcon } from 'lucide-react'
+import { DispatchNavChip } from '@/components/brand/DispatchLogo'
 
 export default function VisitorLayout({
   children,
@@ -45,9 +46,7 @@ export default function VisitorLayout({
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
           {/* Logo & Portal Badge */}
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center text-white font-bold shadow-xs">
-              <Radio className="w-4 h-4" />
-            </div>
+            <DispatchNavChip size={32} />
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-bold tracking-tight text-slate-900 text-sm">
@@ -68,7 +67,7 @@ export default function VisitorLayout({
             <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200/60 text-xs text-slate-700">
               <UserIcon className="w-3.5 h-3.5 text-slate-400" />
               <span className="font-medium text-[11px] truncate max-w-[160px] sm:max-w-[240px]">
-                {currentUser?.email || 'viewer@gateways.global'}
+                {currentUser?.email || ''}
               </span>
             </div>
 

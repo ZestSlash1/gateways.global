@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useId, useMemo, useRef } from 'react'
+import React, { useState, useEffect, useId, useMemo } from 'react'
 import {
   Users,
   Upload,
@@ -19,7 +19,8 @@ import {
 } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { parseCsvLeads, type ParsedLeadsResult } from '@/lib/blast-utils'
-import { filterSuppressed } from '@/lib/suppression-client'
+import Link from 'next/link'
+import { lookupHistory, applyVerifiedAudience } from '@/lib/verification-history'
 import type { SuppressedRecipient } from '@/lib/suppression'
 import {
   parseAndValidateContacts,
@@ -29,7 +30,21 @@ import {
   type ParseResult,
   type ContactRecord,
 } from '@/lib/csv-importer'
-import { resolveSendableLeads } from '../wizard-helpers'
+import {
+  resolveSendableLeads,
+  leadEmailOf,
+  clampLeadRange,
+  leadRangeEmails,
+  ALL_LEADS,
+  type LeadRange,
+} from '../wizard-helpers'
+
+const AUDIT_BATCH_SIZE = 1000
+
+function parseRowNumber(text: string): number | null {
+  const n = parseInt(text.replace(/[^\d]/g, ''), 10)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
 
 function formatRemainingTime(seconds: number | null): string {
   if (seconds === null) return 'Estimating time...'
@@ -45,6 +60,9 @@ export interface Step2AudienceSetupProps {
   setTargetSegment: (segment: string) => void
   rawCsv: string
   setRawCsv: (csv: string) => void
+  /** Which uploaded rows the campaign sends to; sendableEmails only covers these rows. */
+  leadRange: LeadRange
+  setLeadRange: (range: LeadRange) => void
   parsedData: ParsedLeadsResult
   setParsedData: (data: ParsedLeadsResult) => void
   sendableEmails: string[]
@@ -59,6 +77,8 @@ export function Step2AudienceSetup({
   setTargetSegment,
   rawCsv,
   setRawCsv,
+  leadRange,
+  setLeadRange,
   parsedData,
   setParsedData,
   sendableEmails,
@@ -72,19 +92,46 @@ export function Step2AudienceSetup({
   const [auditProgress, setAuditProgress] = useState<AuditProgress | null>(null)
   const [auditError, setAuditError] = useState<string | null>(null)
   const [auditResult, setAuditResult] = useState<ParseResult | null>(null)
-  const [includeRisky, setIncludeRisky] = useState(false)
+  const [revision, setRevision] = useState(0)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  // Results for the whole upload; the parent only gets the chosen rows.
+  const [checked, setChecked] = useState<{ sendable: string[]; suppressed: SuppressedRecipient[] } | null>(null)
   const fileInputId = useId()
-  const includeRiskyRef = useRef(includeRisky)
-  includeRiskyRef.current = includeRisky
+  const rowsInRange = useMemo(() => leadRangeEmails(parsedData.leads, leadRange), [parsedData.leads, leadRange])
+  const clampedRange = clampLeadRange(leadRange, parsedData.leads.length)
+
+  useEffect(() => {
+    if (!checked || isAuditing) return
+    setSuppressionResults(
+      checked.sendable.filter((email) => rowsInRange.has(email.trim().toLowerCase())),
+      checked.suppressed.filter((s) => rowsInRange.has(s.email.trim().toLowerCase()))
+    )
+  }, [checked, rowsInRange, setSuppressionResults, isAuditing])
+
+  // Row inputs keep their own text so a field can be cleared while typing,
+  // and follow the range when it changes elsewhere (a new upload resets it).
+  const [fromText, setFromText] = useState(String(leadRange.from))
+  const [toText, setToText] = useState(leadRange.to === null ? '' : String(leadRange.to))
+  const [shownRange, setShownRange] = useState(leadRange)
+  if (shownRange.from !== leadRange.from || shownRange.to !== leadRange.to) {
+    setShownRange(leadRange)
+    setFromText(String(leadRange.from))
+    setToText(leadRange.to === null ? '' : String(leadRange.to))
+  }
 
   // Re-run parser and deliverability preflight audit whenever rawCsv changes
   useEffect(() => {
     let isCurrent = true
+    const controller = new AbortController()
     async function processLeads() {
+      setAuditError(null)
+      setChecked(null)
+      setAuditResult(null)
+      setSuppressionResults([], [])
+      setIsAuditing(false)
       if (!rawCsv || !String(rawCsv).trim()) {
         setParsedData({ headers: [], leads: [], invalidCount: 0 })
-        setSuppressionResults([], [])
+        setChecked({ sendable: [], suppressed: [] })
         setAuditResult(null)
         setAuditProgress(null)
         setIsAuditing(false)
@@ -102,7 +149,7 @@ export function Step2AudienceSetup({
       if (localResult.valid === 0) {
         if (!isCurrent) return
         setAuditResult(localResult)
-        setSuppressionResults([], [])
+        setChecked({ sendable: [], suppressed: [] })
         setIsProcessing(false)
         return
       }
@@ -113,57 +160,60 @@ export function Step2AudienceSetup({
       setAuditError(null)
 
       try {
-        const audited = await applyDomainAudit(
+        const hygiene = await applyDomainAudit(
           localResult,
           domain,
           (progress) => {
             if (isCurrent) setAuditProgress(progress)
           },
-          50 // 50 items per batch for rapid progress streaming on bulk lists
+          AUDIT_BATCH_SIZE,
+          { verifyMailboxes: false }
         )
 
         if (!isCurrent) return
+        setAuditProgress(null)
+        const history = await lookupHistory(
+          hygiene.contacts.filter(row => row.status === 'valid').map(row => row.email),
+          controller.signal
+        )
+        if (!isCurrent) return
+        const audited = applyVerifiedAudience(hygiene, history)
         setAuditResult(audited)
 
-        const resolution = resolveSendableLeads(audited.contacts, includeRiskyRef.current)
+        const resolution = resolveSendableLeads(audited.contacts)
         const suppressed = audited.contacts
           .filter((c) => c.status === 'already-suppressed')
           .map((c) => ({ email: c.email, reason: c.bounceReason || 'Suppressed' }))
 
-        setSuppressionResults(resolution.sendableEmails, suppressed)
+        setChecked({ sendable: resolution.sendableEmails, suppressed })
       } catch (err) {
         if (!isCurrent) return
-        setAuditError(err instanceof Error ? err.message : 'Deliverability audit failed')
-        // Graceful fallback to basic suppression check if engine is unreachable
-        const fallbackEmails = parsed.leads.map((l) => l.email || Object.values(l)[0]).filter(Boolean)
-        try {
-          const suppressionResult = await filterSuppressed(domain, fallbackEmails)
-          if (!isCurrent) return
-          setSuppressionResults(suppressionResult.sendable, suppressionResult.suppressed)
-        } catch {
-          if (!isCurrent) return
-          setSuppressionResults(fallbackEmails, [])
-        }
+        const reason = err instanceof Error ? err.message : 'Deliverability audit failed'
+        setChecked({ sendable: [], suppressed: [] })
+        setAuditError(`Audience checks failed. ${reason}. No recipients selected.`)
       } finally {
         if (isCurrent) setIsAuditing(false)
       }
     }
 
-    processLeads()
+    setChecked(null)
+    setSuppressionResults([], [])
+    setAuditResult(null)
+    const timer = window.setTimeout(processLeads, 250)
     return () => {
       isCurrent = false
+      window.clearTimeout(timer)
+      controller.abort()
     }
-  }, [rawCsv, domain, setParsedData, setSuppressionResults])
+  }, [rawCsv, domain, setParsedData, revision, setSuppressionResults])
 
-  const handleToggleRisky = (checked: boolean) => {
-    setIncludeRisky(checked)
-    if (!auditResult) return
-    const resolution = resolveSendableLeads(auditResult.contacts, checked)
-    const suppressed = auditResult.contacts
-      .filter((c) => c.status === 'already-suppressed')
-      .map((c) => ({ email: c.email, reason: c.bounceReason || 'Suppressed' }))
-    setSuppressionResults(resolution.sendableEmails, suppressed)
+  const totalRows = parsedData.leads.length
+  const applyRange = (range: LeadRange) => {
+    setLeadRange(range)
+    setFromText(String(range.from))
+    setToText(range.to === null ? '' : String(range.to))
   }
+  const isAllRows = clampedRange.from === 1 && clampedRange.to === totalRows
 
   const contactsMap = useMemo(() => {
     if (!auditResult) return new Map<string, ContactRecord>()
@@ -211,7 +261,8 @@ export function Step2AudienceSetup({
   }
 
   const totalUploaded = parsedData.leads.length
-  const validSendable = sendableEmails.length > 0 ? sendableEmails.length : totalUploaded
+  // Exactly the list the launch sends to.
+  const validSendable = sendableEmails.length
 
   return (
     <div className="space-y-8">
@@ -224,7 +275,7 @@ export function Step2AudienceSetup({
           <span className="text-xs text-slate-400 font-medium">Audience & Data Hygiene</span>
         </div>
         <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 mt-2">
-          Configure Audience & Leads Fleet
+          Choose recipients
         </h2>
         <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl">
           Select your target segment and upload your recipient contact list. All contacts are screened
@@ -244,7 +295,7 @@ export function Step2AudienceSetup({
       <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">Upload Leads CSV</h3>
+            <h3 className="text-sm font-bold text-slate-900">Upload a CSV or Excel file</h3>
             <p className="text-xs text-slate-500">
               Columns like <code className="text-slate-800 font-mono">email</code>, <code className="text-slate-800 font-mono">firstName</code>, and <code className="text-slate-800 font-mono">company</code> are automatically mapped.
             </p>
@@ -270,7 +321,7 @@ export function Step2AudienceSetup({
                   setAuditResult(null)
                   setAuditProgress(null)
                 }}
-                className="px-3 py-1.5 rounded-xl hover:bg-rose-50 text-xs font-bold text-slate-500 hover:text-rose-600 transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl hover:bg-rose-50 text-xs font-bold text-slate-500 hover:text-danger-strong transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Clear</span>
@@ -323,8 +374,8 @@ export function Step2AudienceSetup({
               <span className="font-semibold text-slate-800 flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin text-[#3382F9]" />
                 {auditProgress && auditProgress.total > 0
-                  ? `Verifying inboxes (${auditProgress.completed.toLocaleString()} of ${auditProgress.total.toLocaleString()})`
-                  : 'Connecting to verification engine...'}
+                  ? `Checking leads (${auditProgress.completed.toLocaleString()} of ${auditProgress.total.toLocaleString()})`
+                  : 'Loading audience checks…'}
               </span>
               <div className="flex items-center gap-1.5 font-mono text-xs">
                 <span className="font-bold text-[#3382F9]">
@@ -356,8 +407,8 @@ export function Step2AudienceSetup({
             </div>
 
             <div className="flex justify-between items-center text-[11px] text-slate-500 font-medium">
-              <span>Checking MX records &amp; mailbox ping (RFC 5321)</span>
-              <span>Reacher zero-bounce active</span>
+              <span>Checking syntax, mail servers (MX) and the suppression list</span>
+              <span>Reading current mailbox verdicts</span>
             </div>
           </div>
         )}
@@ -365,30 +416,95 @@ export function Step2AudienceSetup({
         {auditError && (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-700 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-            <span>Deliverability engine notice ({auditError}) — showing suppression checked results only.</span>
+            <span>{auditError}</span>
           </div>
         )}
 
-        {/* Risky Override Checkbox */}
-        {auditResult && auditResult.risky > 0 && !isAuditing && (
-          <label className="flex items-center gap-2.5 text-xs text-slate-700 bg-amber-50/70 border border-amber-200/80 p-3 rounded-2xl cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeRisky}
-              onChange={(e) => handleToggleRisky(e.target.checked)}
-              className="rounded border-slate-300 text-[#3382F9] focus:ring-[#3382F9] w-4 h-4"
-            />
-            <span>
-              Include <strong>{auditResult.risky.toLocaleString()}</strong> risky / catch-all domain contacts in this campaign (unverified inboxes may have higher bounce risk).
-            </span>
-          </label>
+        {/* Row range: send one slice of a big list now, another later */}
+        {totalRows > 0 && (
+          <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+              <div className="flex items-end gap-2">
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-slate-600">From row</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={fromText}
+                    onChange={(e) => {
+                      setFromText(e.target.value)
+                      const n = parseRowNumber(e.target.value)
+                      if (n) setLeadRange({ ...leadRange, from: n })
+                    }}
+                    onBlur={() => setFromText(String(clampedRange.from))}
+                    className="w-28 px-3 py-1.5 rounded-xl text-xs font-mono border border-slate-200 bg-white focus:outline-none focus:border-[#3382F9]"
+                    aria-label="First row to send to"
+                  />
+                </label>
+                <span className="pb-2 text-xs text-slate-400">to</span>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-slate-600">To row</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={toText}
+                    placeholder={String(totalRows)}
+                    onChange={(e) => {
+                      setToText(e.target.value)
+                      const n = parseRowNumber(e.target.value)
+                      if (n) setLeadRange({ ...leadRange, to: n })
+                      else if (!e.target.value.trim()) setLeadRange({ ...leadRange, to: null })
+                    }}
+                    onBlur={() => setToText(leadRange.to === null ? '' : String(clampedRange.to))}
+                    className="w-28 px-3 py-1.5 rounded-xl text-xs font-mono border border-slate-200 bg-white focus:outline-none focus:border-[#3382F9]"
+                    aria-label="Last row to send to"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: 'All rows', range: ALL_LEADS },
+                  { label: '1–1,000', range: { from: 1, to: 1000 } },
+                  { label: '1–2,000', range: { from: 1, to: 2000 } },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => applyRange(preset.range)}
+                    className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-600 cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              {isAllRows
+                ? `Checking all ${totalRows.toLocaleString()} rows.`
+                : `Rows ${clampedRange.from.toLocaleString()}–${clampedRange.to.toLocaleString()} (${(clampedRange.to - clampedRange.from + 1).toLocaleString()} of ${totalRows.toLocaleString()} rows).`}{' '}
+              Row numbers match the # column below.
+              {!isAuditing && checked ? ` ${sendableEmails.length.toLocaleString()} of them pass the checks.` : ''}
+            </p>
+          </div>
+        )}
+
+        {rawCsv && !isAuditing && (
+          <div className="ops-notice flex flex-wrap gap-3 items-center justify-between" data-tone={auditError ? 'danger' : 'info'}>
+            <div>Only verified, unsuppressed mailboxes are eligible.
+              {auditResult && <> {auditResult.unverifiable.toLocaleString()} addresses have no confirmed verdict.</>}
+            </div>
+            <div className="flex flex-wrap gap-3 items-center">
+              <Link target="_blank" className="ops-link" href="/validator">Open Verification</Link>
+              <button type="button" className="ops-button" onClick={() => { setSuppressionResults([], []); setRevision(n => n + 1) }}>Check again</button>
+            </div>
+          </div>
         )}
 
         {/* 3. Lead Preview Table */}
         {totalUploaded > 0 && (
           <div className="space-y-3 pt-2">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap gap-2 items-center justify-between text-xs font-bold text-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
                 <span>Parsed Leads ({totalUploaded.toLocaleString()})</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200">
                   {validSendable.toLocaleString()} sendable
@@ -405,7 +521,7 @@ export function Step2AudienceSetup({
                 )}
               </div>
               <span className="text-[11px] text-slate-400 font-normal">
-                Showing top 5 contacts
+                {`Showing rows ${clampedRange.from.toLocaleString()}–${Math.min(clampedRange.from + 4, clampedRange.to).toLocaleString()}`}
               </span>
             </div>
 
@@ -421,8 +537,9 @@ export function Step2AudienceSetup({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {parsedData.leads.slice(0, 5).map((lead, idx) => {
-                    const email = lead.email || Object.values(lead)[0] || 'unknown'
+                  {parsedData.leads.slice(clampedRange.from - 1, Math.min(clampedRange.from + 4, clampedRange.to)).map((lead, i) => {
+                    const rowNumber = clampedRange.from + i
+                    const email = leadEmailOf(lead) || 'unknown'
                     const cleanEmail = email.toLowerCase().trim()
                     const isSuppressed = suppressedRecipients.some(
                       (s) => s.email.toLowerCase() === cleanEmail
@@ -430,53 +547,15 @@ export function Step2AudienceSetup({
                     const contact = contactsMap.get(cleanEmail)
 
                     return (
-                      <tr key={idx} className="hover:bg-slate-50/70">
-                        <td className="p-3 text-slate-400 font-mono text-[11px]">{idx + 1}</td>
+                      <tr key={rowNumber} className="hover:bg-slate-50/70">
+                        <td className="p-3 text-slate-400 font-mono text-[11px]">{rowNumber}</td>
                         <td className="p-3 font-semibold text-slate-800">{email}</td>
                         <td className="p-3 text-slate-600">{lead.firstName || '-'}</td>
                         <td className="p-3 text-slate-600">{lead.company || '-'}</td>
                         <td className="p-3">
-                          {isSuppressed ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full">
-                              Suppressed
-                            </span>
-                          ) : contact?.status === 'undeliverable' ? (
-                            <span
-                              className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full"
-                              title={contact.bounceReason || 'Mailbox invalid'}
-                            >
-                              Undeliverable ({contact.bounceReason || '550'})
-                            </span>
-                          ) : contact?.status === 'risky' ? (
-                            <span
-                              className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                includeRisky ? 'text-amber-800 bg-amber-100' : 'text-amber-700 bg-amber-50'
-                              }`}
-                              title={contact.bounceReason || 'Catch-all domain'}
-                            >
-                              {includeRisky ? 'Included (Risky Catch-all)' : 'Risky (Catch-all)'}
-                            </span>
-                          ) : contact?.status === 'no-mail-server' ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full">
-                              No Mail Server
-                            </span>
-                          ) : contact?.status === 'likely-typo-domain' ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
-                              Typo Domain
-                            </span>
-                          ) : contact?.status === 'deliverable' ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                              Ready to Blast (Deliverable)
-                            </span>
-                          ) : isAuditing ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-                              <Loader2 className="w-2.5 h-2.5 animate-spin" /> Verifying...
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                              Ready to Blast
-                            </span>
-                          )}
+                          <span className="ops-status" title={contact?.bounceReason} data-tone={isSuppressed ? 'danger' : contact?.status === 'deliverable' ? 'success' : contact?.status === 'risky' ? 'warning' : undefined}>
+                            {isAuditing ? 'Checking…' : isSuppressed ? 'Suppressed' : contact?.status === 'deliverable' ? 'Verified' : contact?.status === 'unverifiable' ? 'Unverified' : contact?.status || 'Unchecked'}
+                          </span>
                         </td>
                       </tr>
                     )
@@ -488,54 +567,12 @@ export function Step2AudienceSetup({
         )}
       </div>
 
-      {/* 4. Estimated Reach & Hygiene Summary Widget */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-5 rounded-3xl bg-[#0A041A] text-white border border-indigo-950/60 shadow-xl">
-        <div className="space-y-1">
-          <span className="text-[11px] text-slate-400 font-semibold">Total Uploaded</span>
-          <div className="text-2xl font-extrabold">{totalUploaded.toLocaleString()}</div>
-          <span className="text-[10px] text-slate-400">Raw contacts parsed</span>
-        </div>
-
-        <div className="space-y-1">
-          <span className="text-[11px] text-slate-400 font-semibold">Clean Deliverable</span>
-          <div className="text-2xl font-extrabold text-[#6DC786]">
-            {auditResult
-              ? (includeRisky
-                  ? auditResult.deliverable + auditResult.risky
-                  : auditResult.deliverable
-                ).toLocaleString()
-              : validSendable.toLocaleString()}
-          </div>
-          <span className="text-[10px] text-slate-400">
-            {auditResult?.reacherActive ? "Won't bounce (verified)" : '100% suppression cleared'}
-          </span>
-        </div>
-
-        <div className="space-y-1">
-          <span className="text-[11px] text-slate-400 font-semibold">Risky / Catch-All</span>
-          <div className="text-2xl font-extrabold text-[#F59E0B]">
-            {auditResult ? auditResult.risky.toLocaleString() : '0'}
-          </div>
-          <span className="text-[10px] text-slate-400">
-            {includeRisky ? 'Included in blast' : 'Excluded by default'}
-          </span>
-        </div>
-
-        <div className="space-y-1">
-          <span className="text-[11px] text-slate-400 font-semibold">Bounces Blocked</span>
-          <div className="text-2xl font-extrabold text-rose-400">
-            {auditResult
-              ? (
-                  auditResult.undeliverable +
-                  auditResult.noMailServer +
-                  auditResult.invalidSyntax +
-                  suppressedRecipients.length
-                ).toLocaleString()
-              : suppressedRecipients.length.toLocaleString()}
-          </div>
-          <span className="text-[10px] text-slate-400">Dead / suppressed addresses</span>
-        </div>
-      </div>
+      <dl className="ops-metrics">
+        <div><dt>Rows parsed</dt><dd>{totalUploaded.toLocaleString()}</dd></div>
+        <div><dt>Verified in range</dt><dd>{auditResult ? validSendable.toLocaleString() : '—'}</dd></div>
+        <div><dt>Suppressed in range</dt><dd>{auditResult ? suppressedRecipients.length.toLocaleString() : '—'}</dd></div>
+        <div><dt>Risky in upload</dt><dd>{auditResult?.risky.toLocaleString() ?? '—'}</dd></div>
+      </dl>
     </div>
   )
 }

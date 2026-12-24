@@ -4,6 +4,7 @@ import {
   clearAuthCookies,
   getSessionUser,
   DEV_MOCK_USER,
+  DEV_MOCK_TOKEN,
 } from '@/lib/server/auth'
 
 /**
@@ -41,7 +42,7 @@ export async function POST(request: NextRequest) {
         message: 'Dev mock admin session established',
       })
       setAuthCookies(response, {
-        accessToken: 'dev-user-mock-token',
+        accessToken: DEV_MOCK_TOKEN,
         maxAge: 60 * 60 * 24 * 7,
       })
       return response

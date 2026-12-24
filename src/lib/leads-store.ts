@@ -42,11 +42,19 @@ export interface LeadsState {
   searchQuery: string
   segments: Segment[]
 
-  // Actions
-  addLeads: (newLeads: Lead[]) => void
-  updateLead: (id: string, partial: Partial<Lead>) => void
-  deleteLead: (id: string) => void
-  deleteSelectedLeads: (ids?: string[]) => void
+  /** True once the leads table has been read successfully. */
+  loaded: boolean
+  /** Why the last load failed (the list shown is then what was loaded before). */
+  loadError: string | null
+
+  // Writes go to the leads table and resolve only once it answered; on
+  // failure they reload from the table and throw, so the list never shows a
+  // change that wasn't saved.
+  /** Inserts leads whose email isn't in the table yet; existing leads are left as they are. */
+  addLeads: (newLeads: Lead[]) => Promise<{ inserted: number; skipped: number }>
+  updateLead: (id: string, partial: Partial<Lead>) => Promise<void>
+  deleteLead: (id: string) => Promise<void>
+  deleteSelectedLeads: (ids?: string[]) => Promise<void>
   toggleSelectLead: (id: string) => void
   selectAllLeads: (select: boolean) => void
   clearSelection: () => void
@@ -101,33 +109,25 @@ export const initialSegments: Segment[] = [
     iconType: 'users',
   },
   {
+    id: 'active',
+    name: 'Active',
+    description: 'Status active (suppressed addresses are still skipped at send time)',
+    badgeColor: '#6DC786',
+    iconType: 'flame',
+    filterStatus: 'active',
+  },
+  {
     id: 'callback-priority',
-    name: 'Callback Priority',
-    description: 'Hot inbound leads requesting direct phone callbacks',
+    name: 'Callback Requested',
+    description: 'Marked by hand as wanting a call; these are not emailed',
     badgeColor: '#F79009',
     iconType: 'phone',
     filterStatus: 'callback-requested',
   },
   {
-    id: 'high-intent',
-    name: 'High Intent',
-    description: 'Key accounts with score >= 80 and enterprise signals',
-    badgeColor: '#6DC786',
-    iconType: 'flame',
-    minScore: 80,
-  },
-  {
-    id: 'warm-leads',
-    name: 'Warm Leads',
-    description: 'Active accounts demonstrating mid-funnel interest',
-    badgeColor: '#8B5CF6',
-    iconType: 'sparkles',
-    minScore: 50,
-  },
-  {
     id: 'bounced-risk',
-    name: 'Bounced / Risk',
-    description: 'Hard bounces, invalid inboxes, or unsubscribed leads',
+    name: 'Bounced / Unsubscribed',
+    description: 'Lead status set to bounced or unsubscribed',
     badgeColor: '#E11D48',
     iconType: 'alert',
   },
@@ -189,64 +189,61 @@ export const useLeadsStore = create<LeadsState>((set, get) => ({
   searchQuery: '',
   segments: initialSegments,
 
-  addLeads: (newLeads) => {
-    set((state) => {
-      // Deduplicate by email
-      const existingEmails = new Set(state.leads.map((l) => l.email.toLowerCase()))
-      const freshLeads = newLeads.filter((l) => !existingEmails.has(l.email.toLowerCase()))
-      if (isSupabaseConfigured && freshLeads.length > 0) {
-        void insertLeadRows(freshLeads.map(leadToRow))
-      }
-      return {
-        leads: [...freshLeads, ...state.leads],
-      }
+  loaded: false,
+  loadError: null,
+
+  addLeads: async (newLeads) => {
+    const seen = new Set<string>()
+    const unique = newLeads.filter((l) => {
+      const key = l.email.trim().toLowerCase()
+      if (!key || seen.has(key)) return false
+      seen.add(key)
+      return true
     })
+    const { count, error } = await insertLeadRows(unique.map(leadToRow))
+    await get().loadRealData()
+    if (error) throw new Error(`Saving leads failed: ${error.message || error}`)
+    return { inserted: count, skipped: newLeads.length - count }
   },
 
-  updateLead: (id, partial) => {
-    set((state) => ({
-      leads: state.leads.map((lead) =>
-        lead.id === id ? { ...lead, ...partial } : lead
-      ),
-    }))
-    if (isSupabaseConfigured) {
-      const dbPartial: Record<string, unknown> = {}
-      if (partial.email !== undefined) dbPartial.email = partial.email
-      if (partial.firstName !== undefined) dbPartial.first_name = partial.firstName
-      if (partial.lastName !== undefined) dbPartial.last_name = partial.lastName
-      if (partial.company !== undefined) dbPartial.company = partial.company
-      if (partial.phone !== undefined) dbPartial.phone = partial.phone
-      if (partial.status !== undefined) dbPartial.status = partial.status
-      if (partial.tags !== undefined) dbPartial.tags = partial.tags
-      if (partial.score !== undefined) dbPartial.score = partial.score
-      if (partial.customFields !== undefined) dbPartial.custom_fields = partial.customFields
-      if (Object.keys(dbPartial).length > 0) {
-        void updateLeadRow(id, dbPartial)
-      }
+  updateLead: async (id, partial) => {
+    const dbPartial: Record<string, unknown> = {}
+    if (partial.email !== undefined) dbPartial.email = partial.email
+    if (partial.firstName !== undefined) dbPartial.first_name = partial.firstName
+    if (partial.lastName !== undefined) dbPartial.last_name = partial.lastName
+    if (partial.company !== undefined) dbPartial.company = partial.company
+    if (partial.phone !== undefined) dbPartial.phone = partial.phone
+    if (partial.status !== undefined) dbPartial.status = partial.status
+    if (partial.tags !== undefined) dbPartial.tags = partial.tags
+    if (partial.score !== undefined) dbPartial.score = partial.score
+    if (partial.customFields !== undefined) dbPartial.custom_fields = partial.customFields
+    if (Object.keys(dbPartial).length === 0) return
+    const { ok } = await updateLeadRow(id, dbPartial)
+    if (!ok) {
+      await get().loadRealData()
+      throw new Error('Saving the contact failed; the list shows what is stored.')
     }
-  },
-
-  deleteLead: (id) => {
     set((state) => ({
-      leads: state.leads.filter((lead) => lead.id !== id),
-      selectedLeadIds: state.selectedLeadIds.filter((selId) => selId !== id),
+      leads: state.leads.map((lead) => (lead.id === id ? { ...lead, ...partial } : lead)),
     }))
-    if (isSupabaseConfigured) {
-      void deleteLeadRows([id])
-    }
   },
 
-  deleteSelectedLeads: (ids) => {
-    set((state) => {
-      const targets = new Set(ids || state.selectedLeadIds)
-      if (isSupabaseConfigured && targets.size > 0) {
-        void deleteLeadRows([...targets])
-      }
-      return {
-        leads: state.leads.filter((lead) => !targets.has(lead.id)),
-        selectedLeadIds: state.selectedLeadIds.filter((id) => !targets.has(id)),
-      }
-    })
+  deleteLead: async (id) => {
+    await get().deleteSelectedLeads([id])
+  },
+
+  deleteSelectedLeads: async (ids) => {
+    const targets = new Set(ids || get().selectedLeadIds)
+    if (targets.size === 0) return
+    const { ok } = await deleteLeadRows([...targets])
+    if (!ok) {
+      await get().loadRealData()
+      throw new Error('Deleting failed; the list shows what is stored.')
+    }
+    set((state) => ({
+      leads: state.leads.filter((lead) => !targets.has(lead.id)),
+      selectedLeadIds: state.selectedLeadIds.filter((id) => !targets.has(id)),
+    }))
   },
 
   toggleSelectLead: (id) => {
@@ -302,9 +299,15 @@ export const useLeadsStore = create<LeadsState>((set, get) => ({
     // local dev still looks populated.
     if (!isSupabaseConfigured) return
 
-    const rows = await fetchLeads(LEADS_DOMAIN)
-    // Sync even when empty — a real "no leads yet" beats stale mock leads.
-    set({ leads: rows.map(rowToLead) })
+    try {
+      const rows = await fetchLeads(LEADS_DOMAIN)
+      // Sync even when empty — a real "no leads yet" beats stale mock leads.
+      set({ leads: rows.map(rowToLead), loaded: true, loadError: null })
+    } catch (err) {
+      // Keep what's shown rather than replacing it with a partial list.
+      console.error('[leads] Failed to load all leads:', err)
+      set({ loadError: err instanceof Error ? err.message : String(err) })
+    }
   },
 }))
 
@@ -320,41 +323,8 @@ export function filterLeads(
   if (activeSegment !== 'all') {
     const segment = segments.find((s) => s.id === activeSegment)
 
-    if (activeSegment === 'callback-priority') {
-      list = list.filter(
-        (l) =>
-          l.status === 'callback-requested' ||
-          l.tags.some((t) => t.toLowerCase().includes('callback'))
-      )
-    } else if (activeSegment === 'high-intent') {
-      list = list.filter(
-        (l) =>
-          l.score >= 80 ||
-          l.tags.some(
-            (t) =>
-              t.toLowerCase().includes('intent') ||
-              t.toLowerCase().includes('enterprise')
-          )
-      )
-    } else if (activeSegment === 'warm-leads') {
-      list = list.filter(
-        (l) =>
-          (l.score >= 50 && l.score < 80) ||
-          l.tags.some(
-            (t) =>
-              t.toLowerCase().includes('warm') ||
-              t.toLowerCase().includes('saas') ||
-              t.toLowerCase().includes('fintech')
-          )
-      )
-    } else if (activeSegment === 'bounced-risk') {
-      list = list.filter(
-        (l) =>
-          l.status === 'bounced' ||
-          l.status === 'unsubscribed' ||
-          l.score < 40 ||
-          l.tags.some((t) => t.toLowerCase().includes('risk') || t.toLowerCase().includes('bounce'))
-      )
+    if (activeSegment === 'bounced-risk') {
+      list = list.filter((l) => l.status === 'bounced' || l.status === 'unsubscribed')
     } else if (segment) {
       if (segment.filterStatus) {
         list = list.filter((l) => l.status === segment.filterStatus)

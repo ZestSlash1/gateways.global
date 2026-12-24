@@ -2,30 +2,34 @@
 
 import React, { useEffect, useState } from 'react'
 import { BlastTelemetry, type BlastTelemetryData } from '@/components/dashboard/BlastTelemetry'
-import { VisitorReputationCard, type VisitorReputationData } from '@/components/dashboard/VisitorReputationCard'
+import { VisitorReputationCard } from '@/components/dashboard/VisitorReputationCard'
+import type { VisitorReputationSummary } from '@/lib/server/reputation-service'
 import { Radio, Sparkles, RefreshCw } from 'lucide-react'
 
 interface VisitorCampaignItem extends BlastTelemetryData {
-  reputation?: VisitorReputationData
+  reputation?: VisitorReputationSummary
 }
 
 export default function VisitorPage() {
   const [campaigns, setCampaigns] = useState<VisitorCampaignItem[]>([])
   const [loading, setLoading] = useState(true)
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null)
+  // A failed or unauthorized request used to look exactly like "No Blast Currently Running".
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   const fetchVisitorData = async () => {
     try {
       const res = await fetch('/api/visitor/campaigns')
-      if (res.ok) {
-        const data = await res.json()
-        if (Array.isArray(data.campaigns)) {
-          setCampaigns(data.campaigns)
-        }
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && Array.isArray(data.campaigns)) {
+        setCampaigns(data.campaigns)
+        setLoadError(null)
         setLastRefreshed(new Date().toLocaleTimeString())
+      } else {
+        setLoadError(data.error || `Couldn't load campaigns (HTTP ${res.status}).`)
       }
     } catch {
-      // ignore
+      setLoadError("Couldn't reach the server.")
     } finally {
       setLoading(false)
     }
@@ -51,7 +55,7 @@ export default function VisitorPage() {
             Live Telemetry Monitor
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Real-time outbound dispatch progress and infrastructure health for active blasts.
+            Progress and delivery health of running and paused campaigns (refreshes every few seconds).
           </p>
         </div>
 
@@ -71,8 +75,14 @@ export default function VisitorPage() {
         </div>
       )}
 
+      {loadError && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+          {loadError}
+        </div>
+      )}
+
       {/* Empty State: When No Blast Is Running */}
-      {!loading && campaigns.length === 0 && (
+      {!loading && !loadError && campaigns.length === 0 && (
         <div className="p-10 sm:p-16 rounded-2xl bg-white/80 border border-slate-200/80 shadow-xs flex flex-col items-center justify-center text-center space-y-3.5">
           <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-400 border border-slate-200/60">
             <Radio className="w-6 h-6 opacity-60" />
@@ -82,8 +92,7 @@ export default function VisitorPage() {
               No Blast Currently Running
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed">
-              There are no outbound campaigns broadcasting right now. Live dispatch progress,
-              delivery rates, and seed placement metrics will appear automatically as soon as a blast begins.
+              No campaign is running or paused right now. Progress and delivery numbers appear here once one starts.
             </p>
           </div>
         </div>

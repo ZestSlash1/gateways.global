@@ -3,6 +3,7 @@
 import React, { useState } from 'react'
 import {
   useLeadsStore,
+  filterLeads,
   type Segment,
   type LeadStatus,
 } from '@/lib/leads-store'
@@ -35,45 +36,10 @@ export function SegmentsManager() {
   const [newSegmentName, setNewSegmentName] = useState('')
   const [newSegmentDescription, setNewSegmentDescription] = useState('')
   const [newSegmentStatus, setNewSegmentStatus] = useState<LeadStatus | 'all'>('all')
-  const [newSegmentMinScore, setNewSegmentMinScore] = useState<number>(75)
   const [newSegmentTag, setNewSegmentTag] = useState('')
 
-  // Calculate segment counts
-  const getSegmentCount = (segmentId: string) => {
-    switch (segmentId) {
-      case 'all':
-        return leads.length
-      case 'callback-priority':
-        return leads.filter(
-          (l) =>
-            l.status === 'callback-requested' ||
-            l.tags.some((t) => t.toLowerCase().includes('callback'))
-        ).length
-      case 'high-intent':
-        return leads.filter(
-          (l) =>
-            l.score >= 80 ||
-            l.tags.some(
-              (t) => t.toLowerCase().includes('intent') || t.toLowerCase().includes('enterprise')
-            )
-        ).length
-      case 'warm-leads':
-        return leads.filter((l) => l.score >= 50 && l.score < 80).length
-      case 'bounced-risk':
-        return leads.filter((l) => l.status === 'bounced' || l.status === 'unsubscribed').length
-      default: {
-        const seg = segments.find((s) => s.id === segmentId)
-        if (!seg) return 0
-        return leads.filter((l) => {
-          if (seg.filterStatus && l.status !== seg.filterStatus) return false
-          if (seg.minScore && l.score < seg.minScore) return false
-          if (seg.filterTag && !l.tags.some((t) => t.toLowerCase() === seg.filterTag?.toLowerCase()))
-            return false
-          return true
-        }).length
-      }
-    }
-  }
+  // Same filter as the table, so a segment's count and its rows agree.
+  const getSegmentCount = (segmentId: string) => filterLeads(leads, segmentId, '', segments).length
 
   const handleCreateSegment = (e: React.FormEvent) => {
     e.preventDefault()
@@ -86,7 +52,6 @@ export function SegmentsManager() {
       badgeColor: '#3382F9',
       iconType: 'sparkles',
       filterStatus: newSegmentStatus === 'all' ? undefined : newSegmentStatus,
-      minScore: newSegmentMinScore > 0 ? newSegmentMinScore : undefined,
       filterTag: newSegmentTag.trim() || undefined,
     }
 
@@ -102,13 +67,13 @@ export function SegmentsManager() {
       case 'all':
         return <Users className="w-4 h-4 text-[#3382F9]" />
       case 'callback-priority':
-        return <PhoneCall className="w-4 h-4 text-[#F79009]" />
+        return <PhoneCall className="w-4 h-4 text-warning" />
       case 'high-intent':
-        return <Flame className="w-4 h-4 text-[#2E8B57]" />
+        return <Flame className="w-4 h-4 text-success-strong" />
       case 'warm-leads':
         return <Sparkles className="w-4 h-4 text-[#8B5CF6]" />
       case 'bounced-risk':
-        return <AlertTriangle className="w-4 h-4 text-[#E11D48]" />
+        return <AlertTriangle className="w-4 h-4 text-danger" />
       default:
         return <Layers className="w-4 h-4 text-[#3382F9]" />
     }
@@ -159,7 +124,7 @@ export function SegmentsManager() {
                   }`}
                 >
                   {isActive ? (
-                    <Check className="w-4 h-4 text-[#6DC786]" />
+                    <Check className="w-4 h-4 text-success" />
                   ) : (
                     getSegmentIcon(seg.id, seg.iconType)
                   )}
@@ -195,10 +160,10 @@ export function SegmentsManager() {
           <DialogHeader>
             <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-[#3382F9]" />
-              Create Custom Audience Segment
+              New filter
             </DialogTitle>
             <DialogDescription className="text-xs text-slate-500">
-              Define filter criteria, delivery rules, or engagement thresholds to partition your contact list.
+              Filters the table by status and/or tag. Kept until you reload the page; campaigns don&apos;t use these filters.
             </DialogDescription>
           </DialogHeader>
 
@@ -235,24 +200,13 @@ export function SegmentsManager() {
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:border-[#3382F9] focus:outline-none bg-white"
                 >
                   <option value="all">Any Status</option>
-                  <option value="active">Active (Verified)</option>
-                  <option value="callback-requested">Callback Ready</option>
+                  <option value="active">Active</option>
+                  <option value="callback-requested">Callback requested</option>
                   <option value="bounced">Bounced</option>
                   <option value="unsubscribed">Opted-Out</option>
                 </select>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-700">Min. Health Score</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={newSegmentMinScore}
-                  onChange={(e) => setNewSegmentMinScore(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:border-[#3382F9] focus:outline-none font-mono"
-                />
-              </div>
             </div>
 
             <div className="space-y-1">

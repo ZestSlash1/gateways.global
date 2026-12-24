@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { resumeStalledCampaigns } from '@/lib/server/blast-worker'
 import { requireRole } from '@/lib/server/auth'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -62,8 +63,16 @@ async function handle(req: NextRequest) {
     return auth.response
   }
 
+  return withAutomationLock('resume-blasts', resume)
+}
+
+async function resume() {
   try {
     const results = await resumeStalledCampaigns()
+    await recordAutomationRun('resume-blasts', 'Stalled blast resume', 'ok', {
+      campaignsResumed: results.length,
+    }).catch((err) => console.error('[resume-blasts] Failed to record automation run:', err))
+
     return NextResponse.json({
       ok: true,
       timestamp: new Date().toISOString(),

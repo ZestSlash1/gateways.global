@@ -86,32 +86,30 @@ const sampleEntries: AuditLogEntry[] = [
   },
 ]
 
-test('Audit Log filtering: tab filters isolate specific action categories', () => {
-  // 'all' returns everything
-  assert.equal(filterAuditByTab(sampleEntries, 'all').length, 6)
+test('Audit Log filtering: tabs match the actions the app writes', () => {
+  // The actions present in the live audit_log / written by the code.
+  const written: AuditLogEntry[] = [
+    'warmup_advance',
+    'warmup_hold',
+    'warmup_rollback',
+    'warmup_step_back',
+    'mailbox_create',
+    'mailbox_pause',
+    'mailbox_cap_set',
+    'sending_domain_add',
+    'reputation_blocklisted',
+    'reputation_scan_incomplete',
+    'campaign_created_callback_studio',
+    'leads_preflight_audit',
+  ].map((action, i) => ({ id: `a${i}`, actor: 'system', action }))
 
-  // 'blasts' returns blast_start and blast_pause, but excludes blast_start_rejected
-  const blasts = filterAuditByTab(sampleEntries, 'blasts')
-  assert.equal(blasts.length, 2)
-  assert.deepEqual(
-    blasts.map((b) => b.action),
-    ['blast_start', 'blast_pause']
-  )
-
-  // 'overrides' returns ramp_override
-  const overrides = filterAuditByTab(sampleEntries, 'overrides')
-  assert.equal(overrides.length, 1)
-  assert.equal(overrides[0].action, 'ramp_override')
-
-  // 'suppressions' returns suppression_added
-  const suppressions = filterAuditByTab(sampleEntries, 'suppressions')
-  assert.equal(suppressions.length, 1)
-  assert.equal(suppressions[0].action, 'suppression_added')
-
-  // 'rejections' returns blast_start_rejected
-  const rejections = filterAuditByTab(sampleEntries, 'rejections')
-  assert.equal(rejections.length, 1)
-  assert.equal(rejections[0].action, 'blast_start_rejected')
+  assert.equal(filterAuditByTab(written, 'all').length, 12)
+  const actions = (tab: Parameters<typeof filterAuditByTab>[1]) =>
+    filterAuditByTab(written, tab).map((e) => e.action)
+  assert.deepEqual(actions('warmup'), ['warmup_advance', 'warmup_hold', 'warmup_rollback', 'warmup_step_back'])
+  assert.deepEqual(actions('mailboxes'), ['mailbox_create', 'mailbox_pause', 'mailbox_cap_set', 'sending_domain_add'])
+  assert.deepEqual(actions('reputation'), ['reputation_blocklisted', 'reputation_scan_incomplete'])
+  assert.deepEqual(actions('campaigns'), ['campaign_created_callback_studio', 'leads_preflight_audit'])
 })
 
 test('Audit Log search: matches actor, action, campaign ID, and nested detail properties', () => {
@@ -200,7 +198,7 @@ test('Audit Log formatter: handles malformed or null details gracefully without 
 
   // Filter should not crash
   assert.equal(filterAuditByTab(edgeCaseEntries, 'all').length, 3)
-  assert.equal(filterAuditByTab(edgeCaseEntries, 'blasts').length, 0)
+  assert.equal(filterAuditByTab(edgeCaseEntries, 'warmup').length, 0)
 
   // Search should not crash
   assert.equal(searchAuditLog(edgeCaseEntries, 'test').length, 0)

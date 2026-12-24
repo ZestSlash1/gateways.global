@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useRef } from 'react'
+import React, { useState, useRef, useMemo } from 'react'
 import {
   Sparkles,
   Code,
@@ -8,7 +8,6 @@ import {
   Smartphone,
   Monitor,
   Upload,
-  Download,
   Plus,
   Trash2,
   ChevronUp,
@@ -22,8 +21,6 @@ import {
   Wand2,
   Copy,
   Check,
-  FileText,
-  HelpCircle,
   Cpu,
 } from 'lucide-react'
 import {
@@ -36,6 +33,8 @@ import type {
   CallbackPhoneSettings,
   AiCopilotResponse,
 } from '@/lib/types/campaign-types'
+import { composeBodyTemplate, isRealCallbackNumber } from '@/lib/compose-email'
+import { interpolateVariables, resolveSpintax } from '@/lib/blast-utils'
 
 export interface EmailContentStudioProps {
   blocks: EmailBlock[]
@@ -67,9 +66,9 @@ export function EmailContentStudio({
   onSubjectChange,
   rawHtml,
   onRawHtmlChange,
-  rawMarkdown = '',
+  rawMarkdown,
   onRawMarkdownChange,
-  callbackPhoneSettings,
+  callbackPhoneSettings = DEFAULT_CALLBACK_SETTINGS,
   onCallbackPhoneChange,
   companyName = 'gateways.global',
   sampleLead = {
@@ -82,7 +81,6 @@ export function EmailContentStudio({
 }: EmailContentStudioProps) {
   const [activeTab, setActiveTab] = useState<'blocks' | 'code' | 'ai'>('blocks')
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop')
-  const [codeMode, setCodeMode] = useState<'html' | 'markdown'>('html')
   const [isCopilotLoading, setIsCopilotLoading] = useState(false)
   const [copilotPrompt, setCopilotPrompt] = useState('')
   const [copilotModel, setCopilotModel] = useState('llama3.2')
@@ -92,16 +90,42 @@ export function EmailContentStudio({
   const [fileUploadError, setFileUploadError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Interpolation helper for preview
-  const interpolate = (text: string) => {
-    if (!text) return ''
-    return text
-      .replace(/\{\{firstName\|?[^}]*\}\}/gi, sampleLead.firstName || 'there')
-      .replace(/\{\{company\|?[^}]*\}\}/gi, sampleLead.company || 'your team')
-      .replace(/\{\{email\}\}/gi, sampleLead.email || 'lead@example.com')
-      .replace(/\{\{title\}\}/gi, sampleLead.title || 'Growth Leader')
-      .replace(/\{([^{}]+)\|([^{}]+)\}/g, '$1') // Resolve spintax to first option
-  }
+  // Merge data for interpolation (matches blast-worker.ts)
+  const mergeData = useMemo<Record<string, string>>(() => ({
+    firstName: sampleLead?.firstName || '',
+    lastName: sampleLead?.lastName || '',
+    company: sampleLead?.company || '',
+    email: sampleLead?.email || '',
+    title: sampleLead?.title || '',
+  }), [sampleLead])
+
+  // Composed email body template matching what is actually sent
+  const composedBody = useMemo(() => {
+    return composeBodyTemplate(blocks || [], String(rawHtml || ''), callbackPhoneSettings)
+  }, [blocks, rawHtml, callbackPhoneSettings])
+
+  // Resolved text with spintax and variables applied
+  const resolvedBody = useMemo(() => {
+    return interpolateVariables(resolveSpintax(composedBody), mergeData)
+  }, [composedBody, mergeData])
+
+  // Formatted HTML matching blast-worker.ts
+  const previewHtml = useMemo(() => {
+    if (!resolvedBody) return ''
+    if (resolvedBody.includes('<')) return resolvedBody
+    return resolvedBody
+      .split('\n')
+      .map((p) =>
+        p.trim()
+          ? `<p style="margin: 0 0 12px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.5; color: #1e293b;">${p}</p>`
+          : '<br/>'
+      )
+      .join('')
+  }, [resolvedBody])
+
+  const previewSubject = useMemo(() => {
+    return interpolateVariables(resolveSpintax(subject || 'Quick question regarding deliverability'), mergeData)
+  }, [subject, mergeData])
 
   // Block management
   const handleToggleBlock = (id: string) => {
@@ -140,7 +164,7 @@ export function EmailContentStudio({
           id: newId,
           type: 'headline',
           title: 'Headline',
-          content: 'New Key Announcement for {{company}}',
+          content: 'Announcement for {{company}}',
           enabled: true,
           order: blocks.length,
           settings: { fontSize: 'lg', fontWeight: 'bold' },
@@ -151,13 +175,13 @@ export function EmailContentStudio({
           id: newId,
           type: 'value-props',
           title: 'Value Points',
-          content: 'Key Reasons to Connect:',
+          content: 'Key Discussion Points:',
           enabled: true,
           order: blocks.length,
           settings: {
             valueProps: [
-              { title: 'Zero Latency', desc: 'Direct SIP phone routing' },
-              { title: 'Full Compliance', desc: 'Pre-registered carrier CNAM ID' },
+              { title: 'Reliability', desc: 'Direct infrastructure and low latency' },
+              { title: 'Integration', desc: 'Custom enterprise integration' },
             ],
           },
         }
@@ -167,12 +191,12 @@ export function EmailContentStudio({
           id: newId,
           type: 'button',
           title: 'Action Button',
-          content: 'Book 5-Min Live Audit',
+          content: 'Book 15-Min Meeting',
           enabled: true,
           order: blocks.length,
           settings: {
-            buttonUrl: `tel:${callbackPhoneSettings.phoneNumber}`,
-            buttonText: 'Dial Engineering Desk Now',
+            buttonUrl: 'https://',
+            buttonText: 'Schedule Meeting',
           },
         }
         break
@@ -182,6 +206,16 @@ export function EmailContentStudio({
           type: 'divider',
           title: 'Divider Line',
           content: '',
+          enabled: true,
+          order: blocks.length,
+        }
+        break
+      case 'callback-phone':
+        newBlock = {
+          id: newId,
+          type: 'callback-phone',
+          title: 'Callback Phone Line',
+          content: callbackPhoneSettings?.displayFormattedNumber || '',
           enabled: true,
           order: blocks.length,
         }
@@ -200,15 +234,15 @@ export function EmailContentStudio({
     onBlocksChange([...blocks, newBlock])
   }
 
-  // Handle file uploads (.html, .md, .txt)
+  // Handle file uploads (.html, .txt)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFileUploadError(null)
     const file = e.target.files?.[0]
     if (!file) return
 
     const name = file.name.toLowerCase()
-    if (!name.endsWith('.html') && !name.endsWith('.md') && !name.endsWith('.txt')) {
-      setFileUploadError('Please upload a valid .html, .md, or .txt email file.')
+    if (!name.endsWith('.html') && !name.endsWith('.txt')) {
+      setFileUploadError('Please upload a valid .html or .txt email template.')
       return
     }
 
@@ -216,18 +250,7 @@ export function EmailContentStudio({
     reader.onload = (event) => {
       const text = event.target?.result as string
       if (text) {
-        if (name.endsWith('.html')) {
-          onRawHtmlChange(text)
-          setCodeMode('html')
-        } else {
-          if (onRawMarkdownChange) onRawMarkdownChange(text)
-          setCodeMode('markdown')
-        }
-        // Also synthesize into a main text block for visual mode
-        const existingStory = blocks.find((b) => b.type === 'text')
-        if (existingStory) {
-          handleUpdateBlockContent(existingStory.id, text.slice(0, 1500))
-        }
+        onRawHtmlChange(text)
       }
     }
     reader.onerror = () => {
@@ -243,13 +266,13 @@ export function EmailContentStudio({
   ) => {
     setIsCopilotLoading(true)
     setCopilotResult(null)
+    setCopilotError(null)
 
     const promptToSend =
       overridePrompt ||
       copilotPrompt ||
-      `Cold outreach email targeting tech companies offering phone callback triage for deliverability`
+      `Cold outreach email targeting tech companies offering infrastructure review`
 
-    // Extract current copy
     const currentCopy = blocks
       .filter((b) => b.enabled && (b.type === 'text' || b.type === 'headline'))
       .map((b) => b.content)
@@ -264,7 +287,9 @@ export function EmailContentStudio({
           mode,
           model: copilotModel,
           currentCopy,
-          callbackNumber: callbackPhoneSettings.displayFormattedNumber,
+          callbackNumber: isRealCallbackNumber(callbackPhoneSettings?.phoneNumber)
+            ? callbackPhoneSettings?.displayFormattedNumber
+            : undefined,
         }),
       })
 
@@ -275,23 +300,21 @@ export function EmailContentStudio({
         setCopilotResult(data)
       }
     } catch {
-      setCopilotError('Could not reach the AI copilot.')
+      setCopilotError('Could not reach the AI copilot endpoint (http://localhost:11434).')
     } finally {
       setIsCopilotLoading(false)
     }
   }
 
-  // Apply AI result directly to visual studio blocks
   const applyCopilotResultToBlocks = () => {
     if (!copilotResult?.text) return
 
-    const lines = copilotResult.text.split('\n\n')
     const newBlocks: EmailBlock[] = [
       {
         id: 'b-headline',
         type: 'headline',
-        title: 'Executive Hook',
-        content: `Direct Technical Note for {{company}}`,
+        title: 'Opening Hook',
+        content: `Direct Note for {{company}}`,
         enabled: true,
         order: 0,
         settings: { fontSize: 'xl', fontWeight: 'bold' },
@@ -299,40 +322,41 @@ export function EmailContentStudio({
       {
         id: 'b-story',
         type: 'text',
-        title: 'AI Generated Pitch',
+        title: 'Body Copy',
         content: copilotResult.text,
         enabled: true,
         order: 1,
         settings: { fontSize: 'base' },
       },
-      {
-        id: 'b-callback',
-        type: 'callback-phone',
-        title: 'Priority Inbound Callback Desk',
-        content: callbackPhoneSettings.displayFormattedNumber,
-        enabled: true,
-        order: 2,
-      },
-      {
-        id: 'b-signoff',
-        type: 'sign-off',
-        title: 'Sign-off',
-        content: 'Best regards,',
-        enabled: true,
-        order: 3,
-      },
     ]
 
+    if (isRealCallbackNumber(callbackPhoneSettings?.phoneNumber)) {
+      newBlocks.push({
+        id: 'b-callback',
+        type: 'callback-phone',
+        title: 'Callback Phone Line',
+        content: callbackPhoneSettings?.displayFormattedNumber || '',
+        enabled: true,
+        order: 2,
+      })
+    }
+
+    newBlocks.push({
+      id: 'b-signoff',
+      type: 'sign-off',
+      title: 'Sign-off',
+      content: 'Best regards,\nYour Team',
+      enabled: true,
+      order: 3,
+    })
+
     onBlocksChange(newBlocks)
-    onRawHtmlChange(
-      `<div style="font-family:sans-serif;line-height:1.6;color:#1e293b;">\n` +
-        `<p>${copilotResult.text.replace(/\n\n/g, '</p><p>')}</p>\n` +
-        `<div style="margin:20px 0;padding:16px;background:#0A041A;color:#fff;border-radius:16px;text-align:center;">\n` +
-        `  <strong>Direct Dispatch Line:</strong> <a href="tel:${callbackPhoneSettings.phoneNumber}" style="color:#3382F9;font-size:20px;font-weight:bold;">${callbackPhoneSettings.displayFormattedNumber}</a>\n` +
-        `</div>\n</div>`
-    )
+    // Clear rawHtml so the visual blocks are used
+    onRawHtmlChange('')
     setActiveTab('blocks')
   }
+
+  const hasRawHtml = Boolean(rawHtml && rawHtml.trim().length > 0)
 
   return (
     <div className="space-y-6">
@@ -362,8 +386,11 @@ export function EmailContentStudio({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Code className="w-3.5 h-3.5 text-[#6DC786]" />
-            <span>Raw Code & Upload</span>
+            <Code className="w-3.5 h-3.5 text-success" />
+            <span>Raw HTML</span>
+            {hasRawHtml && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#3382F9]" />
+            )}
           </button>
 
           <button
@@ -375,20 +402,18 @@ export function EmailContentStudio({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-[#F79009]" />
-            <span>AI Copilot (Ollama)</span>
+            <Sparkles className="w-3.5 h-3.5 text-warning" />
+            <span>AI Copilot</span>
           </button>
         </div>
 
         {/* Right: Device Preview & Actions */}
         <div className="flex items-center gap-2">
-          {/* Sample lead switcher note */}
           <div className="hidden lg:flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] text-slate-500 font-medium">
             <span>Previewing as:</span>
-            <strong className="text-slate-800">{sampleLead.firstName} @ {sampleLead.company}</strong>
+            <strong className="text-slate-800">{sampleLead?.firstName} @ {sampleLead?.company}</strong>
           </div>
 
-          {/* Desktop / Mobile Preview Toggle */}
           <div className="inline-flex p-1 rounded-2xl bg-slate-100 border border-slate-200/60">
             <button
               type="button"
@@ -420,20 +445,35 @@ export function EmailContentStudio({
 
       {/* Main Grid: Builder Canvas on Left, Live Render Preview on Right */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* ================= LEFT COLUMN: WORKSPACE / TABS (7 COLS) ================= */}
+        {/* ================= LEFT COLUMN: WORKSPACE / TABS (6 COLS) ================= */}
         <div className="lg:col-span-6 space-y-4">
           {/* TAB 1: VISUAL BLOCKS */}
           {activeTab === 'blocks' && (
             <div className="space-y-4">
+              {hasRawHtml && (
+                <div className="p-3 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>Raw HTML is currently set and takes precedence. Clear Raw HTML to use blocks.</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRawHtmlChange('')}
+                    className="text-xs font-bold text-blue-700 underline hover:text-blue-900 cursor-pointer shrink-0 ml-2"
+                  >
+                    Clear Raw HTML
+                  </button>
+                </div>
+              )}
+
               <div className="flex items-center justify-between px-1">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Email Structure Blocks</h3>
                   <p className="text-xs text-slate-500">
-                    Arrange copy blocks. The Callback Phone Banner serves as the central inbound hook.
+                    Arrange copy blocks. Blocks are rendered into the email body upon dispatch.
                   </p>
                 </div>
 
-                {/* Add Block Dropdown */}
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -478,7 +518,6 @@ export function EmailContentStudio({
                           : 'bg-slate-50/70 border-dashed border-slate-300 opacity-60'
                       }`}
                     >
-                      {/* Block Header Strip */}
                       <div className="flex items-center justify-between gap-2 mb-3">
                         <div className="flex items-center gap-2">
                           <span className="w-6 h-6 rounded-lg bg-slate-100 text-slate-500 font-bold text-[11px] flex items-center justify-center">
@@ -491,12 +530,11 @@ export function EmailContentStudio({
                           {isCallbackBlock && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#3382F9] text-white flex items-center gap-1">
                               <PhoneCall className="w-2.5 h-2.5" />
-                              <span>CENTRAL CTA</span>
+                              <span>PHONE CTA</span>
                             </span>
                           )}
                         </div>
 
-                        {/* Block Reorder & Toggle Controls */}
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -523,21 +561,19 @@ export function EmailContentStudio({
                             title={block.enabled ? 'Disable block' : 'Enable block'}
                           >
                             {block.enabled ? (
-                              <Eye className="w-3.5 h-3.5 text-[#6DC786]" />
+                              <Eye className="w-3.5 h-3.5 text-success" />
                             ) : (
                               <EyeOff className="w-3.5 h-3.5" />
                             )}
                           </button>
-                          {!isCallbackBlock && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteBlock(block.id)}
-                              className="p-1 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer"
-                              title="Delete block"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBlock(block.id)}
+                            className="p-1 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-danger-strong cursor-pointer"
+                            title="Delete block"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -581,42 +617,19 @@ export function EmailContentStudio({
             </div>
           )}
 
-          {/* TAB 2: RAW CODE & FILE UPLOAD */}
+          {/* TAB 2: RAW HTML & FILE UPLOAD */}
           {activeTab === 'code' && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Direct Code & File Import</h3>
+                  <h3 className="text-sm font-bold text-slate-900">Direct HTML & Template Import</h3>
                   <p className="text-xs text-slate-500">
-                    Paste raw HTML/Markdown or upload existing templates (.html, .md, .txt).
+                    Paste raw HTML email copy or upload existing template files (.html, .txt).
                   </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setCodeMode('html')}
-                      className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                        codeMode === 'html' ? 'bg-white text-[#3382F9] shadow-xs' : 'text-slate-500'
-                      }`}
-                    >
-                      HTML
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCodeMode('markdown')}
-                      className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                        codeMode === 'markdown' ? 'bg-white text-[#3382F9] shadow-xs' : 'text-slate-500'
-                      }`}
-                    >
-                      Markdown
-                    </button>
-                  </div>
                 </div>
               </div>
 
-              {/* Drag and Drop / File Upload Zone */}
+              {/* File Upload Zone */}
               <div
                 onClick={() => fileInputRef.current?.click()}
                 className="p-6 rounded-3xl border-2 border-dashed border-slate-200 hover:border-[#3382F9] bg-slate-50/50 hover:bg-[#3382F9]/5 transition-all text-center cursor-pointer group"
@@ -624,16 +637,16 @@ export function EmailContentStudio({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".html,.md,.txt"
+                  accept=".html,.txt"
                   className="hidden"
                   onChange={handleFileUpload}
                 />
                 <Upload className="w-6 h-6 text-slate-400 group-hover:text-[#3382F9] mx-auto mb-2 transition-colors" />
                 <div className="text-xs font-bold text-slate-700">
-                  Click to upload template (.html, .md, .txt)
+                  Click to upload template (.html, .txt)
                 </div>
                 <div className="text-[11px] text-slate-400 mt-1">
-                  Upload existing email drafts to instantly parse and preview
+                  Upload an HTML template to populate raw HTML
                 </div>
               </div>
 
@@ -647,13 +660,12 @@ export function EmailContentStudio({
               {/* Code Editor Textarea */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-500 px-1">
-                  <span>{codeMode.toUpperCase()} Source</span>
+                  <span>HTML Source</span>
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
                       onClick={() => {
-                        const content = codeMode === 'html' ? rawHtml : rawMarkdown
-                        navigator.clipboard?.writeText(content)
+                        navigator.clipboard?.writeText(rawHtml)
                         setCopiedCode(true)
                         setTimeout(() => setCopiedCode(false), 2000)
                       }}
@@ -661,13 +673,13 @@ export function EmailContentStudio({
                     >
                       {copiedCode ? (
                         <>
-                          <Check className="w-3 h-3 text-[#6DC786]" />
+                          <Check className="w-3 h-3 text-success" />
                           <span>Copied</span>
                         </>
                       ) : (
                         <>
                           <Copy className="w-3 h-3" />
-                          <span>Copy Code</span>
+                          <span>Copy HTML</span>
                         </>
                       )}
                     </button>
@@ -676,29 +688,18 @@ export function EmailContentStudio({
 
                 <textarea
                   rows={14}
-                  value={codeMode === 'html' ? rawHtml : rawMarkdown}
-                  onChange={(e) => {
-                    if (codeMode === 'html') {
-                      onRawHtmlChange(e.target.value)
-                    } else if (onRawMarkdownChange) {
-                      onRawMarkdownChange(e.target.value)
-                    }
-                  }}
+                  value={rawHtml}
+                  onChange={(e) => onRawHtmlChange(e.target.value)}
                   className="w-full p-4 rounded-3xl bg-slate-900 text-emerald-400 font-mono text-xs border border-slate-800 focus:outline-none focus:ring-2 focus:ring-[#3382F9] leading-relaxed shadow-inner"
-                  placeholder={
-                    codeMode === 'html'
-                      ? '<div>Write your custom HTML email here...</div>'
-                      : '# Cold Outreach Note\n\nWrite markdown here...'
-                  }
+                  placeholder="<div>Write your custom HTML email here...</div>"
                 />
               </div>
             </div>
           )}
 
-          {/* TAB 3: AI COPILOT (LOCAL OLLAMA) */}
+          {/* TAB 3: AI COPILOT */}
           {activeTab === 'ai' && (
             <div className="p-5 rounded-3xl bg-[#0A041A] text-white border border-indigo-950/60 shadow-xl space-y-4">
-              {/* Ollama Status Header */}
               <div className="flex items-center justify-between pb-3 border-b border-white/10">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-xl bg-[#3382F9]/20 text-[#3382F9] flex items-center justify-center">
@@ -706,34 +707,29 @@ export function EmailContentStudio({
                   </div>
                   <div>
                     <div className="text-xs font-bold text-white flex items-center gap-2">
-                      <span>Local Ollama Copilot</span>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-[#6DC786]/20 text-[#6DC786] border border-[#6DC786]/30">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#6DC786] animate-pulse" />
-                        <span>Ready</span>
-                      </span>
+                      <span>Local AI Copilot (Ollama)</span>
                     </div>
                     <div className="text-[10px] text-slate-400">
-                      http://localhost:11434 • Zero cloud data leakage
+                      http://localhost:11434
                     </div>
                   </div>
                 </div>
 
-                {/* Model Selector */}
                 <select
                   value={copilotModel}
                   onChange={(e) => setCopilotModel(e.target.value)}
                   className="px-3 py-1.5 rounded-xl bg-white/10 text-xs text-white border border-white/20 focus:outline-none focus:border-[#3382F9] cursor-pointer"
                 >
-                  <option value="llama3.2" className="bg-slate-900 text-white">llama3.2 (Recommended)</option>
+                  <option value="llama3.2" className="bg-slate-900 text-white">llama3.2</option>
                   <option value="mistral:7b" className="bg-slate-900 text-white">mistral:7b</option>
                   <option value="qwen2.5" className="bg-slate-900 text-white">qwen2.5</option>
                   <option value="deepseek-r1" className="bg-slate-900 text-white">deepseek-r1</option>
                 </select>
               </div>
 
-              {/* Quick Preset Action Buttons */}
+              {/* AI Recipes */}
               <div className="space-y-1.5">
-                <span className="text-[11px] font-semibold text-slate-400">One-Click AI Recipes:</span>
+                <span className="text-[11px] font-semibold text-slate-400">AI Presets:</span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -742,11 +738,11 @@ export function EmailContentStudio({
                     className="p-2.5 rounded-2xl bg-white/5 hover:bg-[#3382F9]/20 border border-white/10 hover:border-[#3382F9]/50 text-left transition-all cursor-pointer disabled:opacity-50"
                   >
                     <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <PhoneCall className="w-3.5 h-3.5 text-[#3382F9]" />
-                      <span>Generate Callback Email</span>
+                      <Sparkles className="w-3.5 h-3.5 text-[#3382F9]" />
+                      <span>Generate Cold Outreach</span>
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      Writes complete telephone callback-centric cold outreach.
+                      Writes targeted outreach copy tailored to recipient.
                     </div>
                   </button>
 
@@ -761,7 +757,7 @@ export function EmailContentStudio({
                       <span>Rewrite with Spintax</span>
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      Injects &#123;A|B|C&#125; variants to bypass spam fingerprinters.
+                      Injects &#123;A|B|C&#125; variants for copy rotation.
                     </div>
                   </button>
 
@@ -773,10 +769,10 @@ export function EmailContentStudio({
                   >
                     <div className="text-xs font-bold text-white flex items-center gap-1.5">
                       <Wand2 className="w-3.5 h-3.5 text-[#F79009]" />
-                      <span>Make More Punchy</span>
+                      <span>Make More Concise</span>
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      Cuts word count by 40% with executive brevity.
+                      Trims excess length for executive brevity.
                     </div>
                   </button>
 
@@ -787,27 +783,27 @@ export function EmailContentStudio({
                     className="p-2.5 rounded-2xl bg-white/5 hover:bg-purple-500/20 border border-white/10 hover:border-purple-500/50 text-left transition-all cursor-pointer disabled:opacity-50"
                   >
                     <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                      <span>Callback CTA Variants</span>
+                      <PhoneCall className="w-3.5 h-3.5 text-purple-400" />
+                      <span>CTA Variants</span>
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      Generates 3 high-converting telephone urgency blocks.
+                      Generates 3 clear call-to-action proposals.
                     </div>
                   </button>
                 </div>
               </div>
 
-              {/* Custom Prompt Input */}
+              {/* Custom Prompt */}
               <div className="space-y-1.5 pt-2">
                 <label className="text-[11px] font-semibold text-slate-400">
-                  Custom Generation Prompt (Optional):
+                  Custom Prompt (Optional):
                 </label>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={copilotPrompt}
                     onChange={(e) => setCopilotPrompt(e.target.value)}
-                    placeholder="e.g. Target Series A CTOs needing high-deliverability infrastructure..."
+                    placeholder="e.g. Focus on deliverability improvements and infrastructure..."
                     className="flex-1 px-3 py-2 rounded-2xl bg-white/5 text-xs text-white border border-white/15 focus:outline-none focus:border-[#3382F9]"
                   />
                   <button
@@ -818,12 +814,12 @@ export function EmailContentStudio({
                   >
                     {isCopilotLoading ? (
                       <>
-                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                         <span>Thinking...</span>
                       </>
                     ) : (
                       <>
-                        <Sparkles className="w-3 h-3" />
+                        <Sparkles className="w-3.5 h-3.5" />
                         <span>Run</span>
                       </>
                     )}
@@ -837,13 +833,12 @@ export function EmailContentStudio({
                 </div>
               )}
 
-              {/* Result Preview Box */}
               {copilotResult && (
                 <div className="mt-4 p-4 rounded-2xl bg-white/5 border border-white/15 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="text-xs font-bold text-[#6DC786] flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>Copilot Output Generated</span>
+                      <span>Copilot Output</span>
                     </div>
                   </div>
 
@@ -869,7 +864,7 @@ export function EmailContentStudio({
                       className="px-4 py-2 rounded-xl bg-[#6DC786] hover:bg-[#5bb774] text-slate-950 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-md"
                     >
                       <Check className="w-3.5 h-3.5" />
-                      <span>Apply to Email Builder</span>
+                      <span>Apply to Visual Blocks</span>
                     </button>
                   </div>
                 </div>
@@ -878,37 +873,34 @@ export function EmailContentStudio({
           )}
         </div>
 
-        {/* ================= RIGHT COLUMN: LIVE DESKTOP / MOBILE PREVIEW (6 COLS) ================= */}
+        {/* ================= RIGHT COLUMN: LIVE RECIPIENT PREVIEW (PREVIEW == SENT) ================= */}
         <div className="lg:col-span-6 sticky top-6">
           <div className="p-4 rounded-3xl bg-white border border-slate-200 shadow-md">
-            {/* Preview Top Bar */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#6DC786] animate-pulse" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#6DC786]" />
                 <span className="text-xs font-bold text-slate-800">
-                  Live Recipient Preview ({previewDevice === 'desktop' ? 'Desktop' : 'Mobile 375px'})
+                  Recipient Preview ({previewDevice === 'desktop' ? 'Desktop' : 'Mobile 375px'})
                 </span>
               </div>
-              <span className="text-[10px] text-slate-400">
-                Variables interpolated in real-time
+              <span className="text-[10px] text-slate-400 font-mono">
+                Exact sent copy
               </span>
             </div>
 
-            {/* Device Wrapper */}
             <div className="flex justify-center bg-slate-100/70 p-4 rounded-2xl border border-slate-200/60 overflow-hidden">
               <div
                 className={`transition-all duration-300 bg-white shadow-xl ${
                   previewDevice === 'mobile'
-                    ? 'w-[375px] rounded-[36px] border-[6px] border-slate-800 p-4 min-h-[580px]'
-                    : 'w-full rounded-2xl border border-slate-200/90 p-6'
+                    ? 'w-[375px] rounded-[36px] border-[6px] border-slate-800 p-4 min-h-[520px]'
+                    : 'w-full rounded-2xl border border-slate-200/90 p-6 min-h-[420px]'
                 }`}
               >
-                {/* Mobile Status Bar Simulation */}
                 {previewDevice === 'mobile' && (
                   <div className="flex items-center justify-between text-[10px] text-slate-400 font-semibold px-2 pb-3 mb-3 border-b border-slate-100">
                     <span>9:41 AM</span>
                     <div className="w-16 h-3.5 rounded-full bg-slate-900 mx-auto" />
-                    <span>5G 100%</span>
+                    <span>100%</span>
                   </div>
                 )}
 
@@ -917,7 +909,7 @@ export function EmailContentStudio({
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400 font-medium">Subject:</span>
                     <span className="font-bold text-slate-900 truncate max-w-[260px]">
-                      {interpolate(subject) || 'Quick question regarding deliverability'}
+                      {previewSubject}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px]">
@@ -929,106 +921,21 @@ export function EmailContentStudio({
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-slate-400">To:</span>
                     <span className="text-slate-600 font-medium">
-                      {sampleLead.firstName} {sampleLead.lastName} &lt;{sampleLead.email}&gt;
+                      {sampleLead?.firstName} {sampleLead?.lastName} &lt;{sampleLead?.email}&gt;
                     </span>
                   </div>
                 </div>
 
-                {/* Email Body Rendering */}
-                {activeTab === 'code' && rawHtml ? (
-                  <div
-                    className="prose prose-sm text-xs text-slate-800 max-w-none space-y-3"
-                    dangerouslySetInnerHTML={{ __html: interpolate(rawHtml) }}
-                  />
-                ) : (
-                  <div className="space-y-4 text-xs text-slate-800 leading-relaxed">
-                    {blocks
-                      .filter((b) => b.enabled)
-                      .map((block) => {
-                        if (block.type === 'headline') {
-                          return (
-                            <h2
-                              key={block.id}
-                              className="text-base sm:text-lg font-bold text-slate-900 tracking-tight"
-                            >
-                              {interpolate(block.content)}
-                            </h2>
-                          )
-                        }
-
-                        if (block.type === 'callback-phone') {
-                          return (
-                            <div
-                              key={block.id}
-                              className="my-3 ring-2 ring-[#3382F9]/30 rounded-3xl"
-                            >
-                              <CallbackPhoneBlock
-                                settings={callbackPhoneSettings}
-                                isEditable={false}
-                                isMobilePreview={previewDevice === 'mobile'}
-                              />
-                            </div>
-                          )
-                        }
-
-                        if (block.type === 'value-props') {
-                          const props = block.settings?.valueProps || []
-                          return (
-                            <div key={block.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-150 space-y-2">
-                              {block.content && (
-                                <div className="font-bold text-slate-900 text-xs">
-                                  {interpolate(block.content)}
-                                </div>
-                              )}
-                              <div className="space-y-2">
-                                {props.map((p, idx) => (
-                                  <div key={idx} className="flex items-start gap-2">
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-[#6DC786] shrink-0 mt-0.5" />
-                                    <div>
-                                      <div className="font-semibold text-slate-800">{p.title}</div>
-                                      <div className="text-[11px] text-slate-500">{p.desc}</div>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )
-                        }
-
-                        if (block.type === 'button') {
-                          return (
-                            <div key={block.id} className="text-center py-2">
-                              <a
-                                href={block.settings?.buttonUrl || `tel:${callbackPhoneSettings.phoneNumber}`}
-                                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#3382F9] text-white font-bold text-xs shadow-md shadow-[#3382F9]/20"
-                              >
-                                <PhoneCall className="w-3.5 h-3.5" />
-                                <span>{block.settings?.buttonText || block.content}</span>
-                              </a>
-                            </div>
-                          )
-                        }
-
-                        if (block.type === 'divider') {
-                          return <hr key={block.id} className="border-slate-200 my-2" />
-                        }
-
-                        if (block.type === 'sign-off') {
-                          return (
-                            <div key={block.id} className="pt-2 text-slate-600 whitespace-pre-line text-xs">
-                              {interpolate(block.content)}
-                            </div>
-                          )
-                        }
-
-                        // Regular Text Block
-                        return (
-                          <p key={block.id} className="whitespace-pre-line text-slate-700">
-                            {interpolate(block.content)}
-                          </p>
-                        )
-                      })}
+                {/* Email Body Rendering (preview == sent) */}
+                {composedBody.trim().length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl my-4">
+                    No email copy yet. Add text blocks on the left or paste HTML in the Raw HTML tab.
                   </div>
+                ) : (
+                  <div
+                    className="prose prose-sm text-xs text-slate-800 max-w-none leading-relaxed"
+                    dangerouslySetInnerHTML={{ __html: previewHtml }}
+                  />
                 )}
               </div>
             </div>

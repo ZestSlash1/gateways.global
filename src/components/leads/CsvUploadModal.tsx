@@ -27,6 +27,14 @@ import {
   AuditProgress,
 } from '@/lib/csv-importer'
 import { useModalA11y } from '@/components/ui/modal-trap'
+import { useLeadsStore, type Lead } from '@/lib/leads-store'
+
+// Same audit as the campaign wizard and Mission drawer: MX, typo-domain and
+// suppression only. The per-address Reacher check runs at send time
+// (send-time-verify.ts); running it here probed every row at under 2/s and
+// spun up a headless Chromium per Outlook/Yahoo address, stalling a 1k list
+// at 0% for minutes. 250-row batches keep the progress bar moving.
+const AUDIT_BATCH_SIZE = 250
 
 function formatRemainingTime(seconds: number | null): string {
   if (seconds === null) return 'Estimating time...'
@@ -40,7 +48,8 @@ function formatRemainingTime(seconds: number | null): string {
 interface CsvUploadModalProps {
   isOpen: boolean
   onClose: () => void
-  onImportComplete?: (result: ParseResult) => void
+  /** Called after the contacts were saved to the leads table. */
+  onImportComplete?: (summary: { inserted: number; skipped: number }) => void
 }
 
 const OVERRIDABLE_STATUSES: ReadonlySet<ContactStatus> = new Set([
@@ -62,6 +71,10 @@ export function CsvUploadModal({
   const [auditProgress, setAuditProgress] = useState<AuditProgress | null>(null)
   const [auditError, setAuditError] = useState<string | null>(null)
   const [isSuccess, setIsSuccess] = useState(false)
+  const [isImporting, setIsImporting] = useState(false)
+  const [importMessage, setImportMessage] = useState<string | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
+  const addLeads = useLeadsStore((state) => state.addLeads)
   const [parseError, setParseError] = useState<string | null>(null)
   const [overriddenIncludes, setOverriddenIncludes] = useState<Set<string>>(new Set())
   const [expandedCategory, setExpandedCategory] = useState<ContactStatus | null>(null)
@@ -76,6 +89,8 @@ export function CsvUploadModal({
     setAuditProgress(null)
     setAuditError(null)
     setIsSuccess(false)
+    setImportMessage(null)
+    setImportError(null)
     setParseError(null)
     setOverriddenIncludes(new Set())
     setExpandedCategory(null)
@@ -121,7 +136,9 @@ export function CsvUploadModal({
             'gateways.global',
             (progress) => {
               setAuditProgress(progress)
-            }
+            },
+            AUDIT_BATCH_SIZE,
+            { verifyMailboxes: false }
           )
           setParseResult(audited)
           logPreflightAudit(selectedFile.name, audited)
@@ -189,24 +206,49 @@ export function CsvUploadModal({
     ? parseResult.contacts.filter(isContactImportable).length
     : 0
 
-  const handleConfirmImport = () => {
+  // Saves the importable rows to the leads table here, for every page that
+  // opens this modal. (The dashboard's "Import Contacts" passed no handler,
+  // so it showed "imported successfully" and saved nothing.)
+  const handleConfirmImport = async () => {
     if (!parseResult) return
-    setIsSuccess(true)
-
-    // Normalize any deliverable or explicitly-overridden row to 'valid' at hand-off time
-    // so the leads store's existing `status === 'valid'` import filter picks it up.
-    const finalResult: ParseResult = {
-      ...parseResult,
-      contacts: parseResult.contacts.map((c) =>
-        isContactImportable(c) ? { ...c, status: 'valid' as const } : c
-      ),
+    setIsImporting(true)
+    setImportError(null)
+    const stamp = Date.now()
+    const leads: Lead[] = parseResult.contacts.filter(isContactImportable).map((c, idx) => ({
+      id: `lead-import-${stamp}-${idx}`,
+      email: c.email,
+      firstName: c.firstName || '',
+      lastName: c.lastName || '',
+      // Only what the file provided -- no invented company, phone or score.
+      company: c.company || '',
+      phone: c.phone || '',
+      status: 'active',
+      tags: ['Imported'],
+      score: 0,
+      lastActivity: '',
+      customFields: {
+        source: file?.name ? `CSV: ${file.name}` : 'CSV Upload',
+        // What the pre-import check actually established for this address.
+        verification: parseResult.reacherActive ? c.status : `syntax/MX only (${c.status})`,
+      },
+    }))
+    try {
+      const summary = await addLeads(leads)
+      setIsSuccess(true)
+      setImportMessage(
+        `Saved ${summary.inserted.toLocaleString()} new contact${summary.inserted === 1 ? '' : 's'}.` +
+          (summary.skipped > 0
+            ? ` ${summary.skipped.toLocaleString()} were already in your list and were left unchanged.`
+            : '')
+      )
+      onImportComplete?.(summary)
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setIsImporting(false)
     }
-
-    setTimeout(() => {
-      onImportComplete?.(finalResult)
-      handleClose()
-    }, 1200)
   }
+
 
 
   return (
@@ -263,7 +305,7 @@ export function CsvUploadModal({
                 Click to browse or drag and drop file
               </p>
               <p className="text-xs text-slate-400 mt-0.5">
-                Supports .CSV, .XLSX, .TSV, .TXT up to 50MB
+                Supports .CSV, .XLSX, .TSV, .TXT
               </p>
             </div>
             <input
@@ -280,12 +322,12 @@ export function CsvUploadModal({
         {file && parseError && (
           <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 flex items-center justify-between">
             <div className="flex items-center gap-2.5 min-w-0">
-              <FileSpreadsheet className="w-6 h-6 text-[#E11D48] shrink-0" />
+              <FileSpreadsheet className="w-6 h-6 text-danger shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs font-bold text-slate-900 truncate max-w-[180px] sm:max-w-[240px]">
                   {file.name}
                 </div>
-                <div className="text-[10px] text-[#E11D48]">Couldn&apos;t read this file: {parseError}</div>
+                <div className="text-[10px] text-danger-strong">Couldn&apos;t read this file: {parseError}</div>
               </div>
             </div>
             <button
@@ -294,7 +336,7 @@ export function CsvUploadModal({
                 setFile(null)
                 setParseError(null)
               }}
-              className="text-xs font-semibold text-[#E11D48] hover:underline shrink-0 ml-2"
+              className="text-xs font-semibold text-danger-strong hover:underline shrink-0 ml-2"
             >
               Change
             </button>
@@ -322,7 +364,7 @@ export function CsvUploadModal({
                   setFile(null)
                   setParseResult(null)
                 }}
-                className="text-xs font-semibold text-[#E11D48] hover:underline shrink-0 ml-2"
+                className="text-xs font-semibold text-danger-strong hover:underline shrink-0 ml-2"
               >
                 Change
               </button>
@@ -331,19 +373,19 @@ export function CsvUploadModal({
             {/* Hygiene Metrics Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 text-center">
               <div className="p-3 rounded-xl bg-[#E8F8EE] border border-[#6DC786]/20">
-                <div className="text-base sm:text-lg font-bold text-[#2E8B57]">
+                <div className="text-base sm:text-lg font-bold text-success-strong">
                   {parseResult.reacherActive
                     ? parseResult.deliverable.toLocaleString()
                     : parseResult.valid.toLocaleString()}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
-                  {parseResult.reacherActive ? "Deliverable (Won't Bounce)" : 'Valid Leads'}
+                  {parseResult.reacherActive ? 'Deliverable (mailbox exists)' : 'Well-formed (mailbox not checked)'}
                 </div>
               </div>
 
               {parseResult.reacherActive ? (
                 <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
-                  <div className="text-base sm:text-lg font-bold text-[#D97706]">
+                  <div className="text-base sm:text-lg font-bold text-warning-strong">
                     {parseResult.risky}
                   </div>
                   <div className="text-[10px] font-semibold text-slate-600">
@@ -352,7 +394,7 @@ export function CsvUploadModal({
                 </div>
               ) : (
                 <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
-                  <div className="text-base sm:text-lg font-bold text-[#E11D48]">
+                  <div className="text-base sm:text-lg font-bold text-danger-strong">
                     {parseResult.invalidSyntax}
                   </div>
                   <div className="text-[10px] font-semibold text-slate-600">
@@ -363,7 +405,7 @@ export function CsvUploadModal({
 
               {parseResult.reacherActive ? (
                 <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
-                  <div className="text-base sm:text-lg font-bold text-[#E11D48]">
+                  <div className="text-base sm:text-lg font-bold text-danger-strong">
                     {parseResult.undeliverable + parseResult.noMailServer + parseResult.invalidSyntax}
                   </div>
                   <div className="text-[10px] font-semibold text-slate-600">
@@ -372,7 +414,7 @@ export function CsvUploadModal({
                 </div>
               ) : (
                 <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
-                  <div className="text-base sm:text-lg font-bold text-[#D97706]">
+                  <div className="text-base sm:text-lg font-bold text-warning-strong">
                     {parseResult.duplicates}
                   </div>
                   <div className="text-[10px] font-semibold text-slate-600">
@@ -382,7 +424,7 @@ export function CsvUploadModal({
               )}
 
               <div className="p-3 rounded-xl bg-[#FEF4E6] border border-[#F79009]/20">
-                <div className="text-base sm:text-lg font-bold text-[#D97706] flex items-center justify-center gap-1">
+                <div className="text-base sm:text-lg font-bold text-warning-strong flex items-center justify-center gap-1">
                   {isAuditing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : parseResult.likelyTypoDomain}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
@@ -391,7 +433,7 @@ export function CsvUploadModal({
               </div>
 
               <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
-                <div className="text-base sm:text-lg font-bold text-[#E11D48] flex items-center justify-center gap-1">
+                <div className="text-base sm:text-lg font-bold text-danger-strong flex items-center justify-center gap-1">
                   {isAuditing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : parseResult.noMailServer}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
@@ -400,7 +442,7 @@ export function CsvUploadModal({
               </div>
 
               <div className="p-3 rounded-xl bg-[#FFE4E6] border border-[#F43F5E]/20">
-                <div className="text-base sm:text-lg font-bold text-[#E11D48] flex items-center justify-center gap-1">
+                <div className="text-base sm:text-lg font-bold text-danger-strong flex items-center justify-center gap-1">
                   {isAuditing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : parseResult.alreadySuppressed}
                 </div>
                 <div className="text-[10px] font-semibold text-slate-600">
@@ -448,14 +490,14 @@ export function CsvUploadModal({
                 </div>
 
                 <div className="flex justify-between items-center text-[10px] text-slate-400 font-medium">
-                  <span>Checking MX records &amp; mailbox ping (RFC 5321)</span>
+                  <span>Checking syntax, MX records and suppression{parseResult?.reacherActive ? ', plus a mailbox ping (Reacher)' : ''}</span>
                   <span>Batch verification</span>
                 </div>
               </div>
             )}
 
             {auditError && (
-              <div className="p-2.5 rounded-xl bg-[#FEF4E6] border border-[#F79009]/30 flex items-center gap-2 text-[11px] text-[#D97706]">
+              <div className="p-2.5 rounded-xl bg-warning-subtle border border-warning/30 flex items-center gap-2 text-[11px] text-warning-strong">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>Domain audit couldn&apos;t complete ({auditError}) — showing syntax/duplicate results only.</span>
               </div>
@@ -550,8 +592,8 @@ export function CsvUploadModal({
                       className="p-2 rounded-lg bg-slate-50 text-[11px] flex items-center justify-between border border-slate-100"
                     >
                       <span className="font-medium text-slate-800 truncate mr-2">{c.email}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#E8F8EE] text-[#2E8B57] shrink-0">
-                        {c.engagementTier} Tier
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-success-subtle text-success-strong shrink-0">
+                        {c.status === 'deliverable' ? 'Mailbox verified' : 'Syntax + MX OK'}
                       </span>
                     </div>
                   ))}
@@ -561,10 +603,15 @@ export function CsvUploadModal({
         )}
 
         {/* Success Alert */}
-        {isSuccess && (
-          <div className="p-3 rounded-xl bg-[#E8F8EE] border border-[#6DC786]/30 flex items-center gap-2 text-xs font-bold text-[#2E8B57]">
+        {isSuccess && importMessage && (
+          <div className="p-3 rounded-xl bg-success-subtle border border-success/30 flex items-center gap-2 text-xs font-bold text-success-strong">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>Contacts imported successfully! Reach updated.</span>
+            <span>{importMessage}</span>
+          </div>
+        )}
+        {importError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+            {importError}
           </div>
         )}
 
@@ -591,17 +638,17 @@ export function CsvUploadModal({
               onClick={handleClose}
               className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-full hover:bg-slate-100 transition-colors text-center cursor-pointer"
             >
-              Cancel
+              {isSuccess ? 'Close' : 'Cancel'}
             </button>
 
             {file && parseResult && (
               <button
                 type="button"
-                disabled={importableCount === 0 || isSuccess || isAuditing}
+                disabled={importableCount === 0 || isSuccess || isAuditing || isImporting}
                 onClick={handleConfirmImport}
                 className="w-full sm:w-auto dispatch-pill-dark px-5 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
               >
-                <span>Confirm &amp; Import ({importableCount})</span>
+                <span>{isImporting ? 'Saving…' : `Confirm & Import (${importableCount})`}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}

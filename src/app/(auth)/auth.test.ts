@@ -13,6 +13,7 @@ import {
   REFRESH_COOKIE_NAME,
   DEFAULT_AUTH_COOKIE_OPTIONS,
   DEV_MOCK_USER,
+  DEV_MOCK_TOKEN,
 } from '@/lib/server/auth'
 import { middleware } from '@/middleware'
 
@@ -186,7 +187,7 @@ describe('Agent D: Auth & RBAC Architecture', () => {
   })
 
   describe('Next.js Perimeter Middleware', () => {
-    it('allows explicit allowlist routes without authentication', () => {
+    it('allows explicit allowlist routes without authentication', async () => {
       const allowlistPaths = [
         'http://localhost:3000/api/unsubscribe',
         'http://localhost:3000/api/unsubscribe/token123',
@@ -202,18 +203,18 @@ describe('Agent D: Auth & RBAC Architecture', () => {
 
       for (const url of allowlistPaths) {
         const req = new NextRequest(url)
-        const res = middleware(req)
+        const res = await middleware(req)
         assert.strictEqual(res.status, 200, `Expected 200 for allowlisted route: ${url}`)
       }
     })
 
-    it('redirects unauthenticated page requests to /login with redirect parameter', () => {
+    it('redirects unauthenticated page requests to /login with redirect parameter', async () => {
       const prevEnv = process.env.NODE_ENV
       try {
         ;(process.env as any).NODE_ENV = 'production'
 
         const req = new NextRequest('http://localhost:3000/analytics')
-        const res = middleware(req)
+        const res = await middleware(req)
 
         assert.strictEqual(res.status, 307)
         const location = res.headers.get('location')
@@ -231,7 +232,7 @@ describe('Agent D: Auth & RBAC Architecture', () => {
         ;(process.env as any).NODE_ENV = 'production'
 
         const req = new NextRequest('http://localhost:3000/api/campaigns/blast')
-        const res = middleware(req)
+        const res = await middleware(req)
 
         assert.strictEqual(res.status, 401)
         const body = await res.json()
@@ -253,7 +254,7 @@ describe('Agent D: Auth & RBAC Architecture', () => {
       return `${header}.${payload}.mock-sig`
     }
 
-    it('allows authenticated admin requests through when cookie is provided', () => {
+    it('allows authenticated admin requests through when cookie is provided', async () => {
       const prevEnv = process.env.NODE_ENV
       try {
         ;(process.env as any).NODE_ENV = 'production'
@@ -263,14 +264,14 @@ describe('Agent D: Auth & RBAC Architecture', () => {
             cookie: `sb-access-token=${createMockJwt('admin')}`,
           },
         })
-        const res = middleware(req)
+        const res = await middleware(req)
         assert.strictEqual(res.status, 200)
       } finally {
         ;(process.env as any).NODE_ENV = prevEnv
       }
     })
 
-    it('allows authenticated operator requests through when Authorization Bearer header is provided', () => {
+    it('allows authenticated operator requests through when Authorization Bearer header is provided', async () => {
       const prevEnv = process.env.NODE_ENV
       try {
         ;(process.env as any).NODE_ENV = 'production'
@@ -280,14 +281,14 @@ describe('Agent D: Auth & RBAC Architecture', () => {
             authorization: `Bearer ${createMockJwt('operator')}`,
           },
         })
-        const res = middleware(req)
+        const res = await middleware(req)
         assert.strictEqual(res.status, 200)
       } finally {
         ;(process.env as any).NODE_ENV = prevEnv
       }
     })
 
-    it('redirects viewer role hitting protected page to /visitor', () => {
+    it('redirects viewer role hitting protected page to /visitor', async () => {
       const prevEnv = process.env.NODE_ENV
       try {
         ;(process.env as any).NODE_ENV = 'production'
@@ -297,7 +298,7 @@ describe('Agent D: Auth & RBAC Architecture', () => {
             cookie: `sb-access-token=${createMockJwt('viewer')}`,
           },
         })
-        const res = middleware(req)
+        const res = await middleware(req)
         assert.strictEqual(res.status, 307)
         const location = res.headers.get('location')
         assert.ok(location)
@@ -317,7 +318,7 @@ describe('Agent D: Auth & RBAC Architecture', () => {
             authorization: `Bearer ${createMockJwt('viewer')}`,
           },
         })
-        const res = middleware(req)
+        const res = await middleware(req)
         assert.strictEqual(res.status, 403)
         const body = await res.json()
         assert.strictEqual(body.code, 'FORBIDDEN')
@@ -327,7 +328,7 @@ describe('Agent D: Auth & RBAC Architecture', () => {
       }
     })
 
-    it('allows viewer role to access /visitor and /api/visitor/ routes', () => {
+    it('allows viewer role to access /visitor and /api/visitor/ routes', async () => {
       const prevEnv = process.env.NODE_ENV
       try {
         ;(process.env as any).NODE_ENV = 'production'
@@ -337,14 +338,61 @@ describe('Agent D: Auth & RBAC Architecture', () => {
             cookie: `sb-access-token=${createMockJwt('viewer')}`,
           },
         })
-        assert.strictEqual(middleware(reqPage).status, 200)
+        assert.strictEqual((await middleware(reqPage)).status, 200)
 
         const reqApi = new NextRequest('http://localhost:3000/api/visitor/campaigns', {
           headers: {
             authorization: `Bearer ${createMockJwt('viewer')}`,
           },
         })
-        assert.strictEqual(middleware(reqApi).status, 200)
+        assert.strictEqual((await middleware(reqApi)).status, 200)
+      } finally {
+        ;(process.env as any).NODE_ENV = prevEnv
+      }
+    })
+
+    it('treats DEV_MOCK_TOKEN as admin in development even when Supabase is configured', async () => {
+      const prevEnv = process.env.NODE_ENV
+      const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+      const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+      try {
+        ;(process.env as any).NODE_ENV = 'development'
+        process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co'
+        process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key'
+
+        const req = new NextRequest('http://localhost:3000/campaigns/new', {
+          headers: {
+            cookie: `${AUTH_COOKIE_NAME}=${DEV_MOCK_TOKEN}`,
+          },
+        })
+        const res = await middleware(req)
+        assert.strictEqual(res.status, 200)
+
+        const user = await getSessionUser(req)
+        assert.strictEqual(user?.id, DEV_MOCK_USER.id)
+        assert.strictEqual(user?.role, 'admin')
+      } finally {
+        ;(process.env as any).NODE_ENV = prevEnv
+        if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+        else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl
+        if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY
+        else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey
+      }
+    })
+
+    it('rejects DEV_MOCK_TOKEN as viewer in production', async () => {
+      const prevEnv = process.env.NODE_ENV
+      try {
+        ;(process.env as any).NODE_ENV = 'production'
+
+        const req = new NextRequest('http://localhost:3000/campaigns/new', {
+          headers: {
+            cookie: `${AUTH_COOKIE_NAME}=${DEV_MOCK_TOKEN}`,
+          },
+        })
+        const res = await middleware(req)
+        assert.strictEqual(res.status, 307)
+        assert.ok(res.headers.get('location')?.endsWith('/visitor'))
       } finally {
         ;(process.env as any).NODE_ENV = prevEnv
       }

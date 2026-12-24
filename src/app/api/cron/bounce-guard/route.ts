@@ -1,3 +1,4 @@
+import { allRows } from '@/lib/postgrest'
 import { NextRequest, NextResponse } from 'next/server'
 import { stripMockOptions } from '@/lib/mock-guard'
 import type {
@@ -5,8 +6,11 @@ import type {
   BounceGuardEvaluation,
   BounceGuardThresholds,
 } from '@/lib/contracts'
-import { fetchCampaigns, updateCampaignStatus } from '@/lib/supabase'
+import { supabase, updateCampaignStatus } from '@/lib/supabase'
 import { requireRole } from '@/lib/server/auth'
+import { notifyMobileOperatorsBounceGuard } from '@/app/api/mobile/notifications'
+import { getDomainPostmasterData } from '@/lib/server/postmaster-service'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -16,7 +20,9 @@ export const dynamic = 'force-dynamic'
  * - Max Bounce Rate: 2.0%
  * - Max Complaint Rate: 0.3%
  */
-export const DEFAULT_THRESHOLDS: BounceGuardThresholds = {
+// Not exported: a route module may only export handlers and route config
+// (an extra export fails `next build`'s route type check).
+const DEFAULT_THRESHOLDS: BounceGuardThresholds = {
   maxBounceRatePercent: 2.0,
   maxComplaintRatePercent: 0.3,
 }
@@ -108,6 +114,10 @@ async function runBounceGuard(
     return auth.response
   }
 
+  return withAutomationLock('bounce-guard', () => evaluate(options))
+}
+
+async function evaluate(options: BounceGuardRequestBody) {
   const thresholds: BounceGuardThresholds = {
     maxBounceRatePercent:
       typeof options.maxBounceRatePercent === 'number'
@@ -167,9 +177,9 @@ async function runBounceGuard(
         totalSent > 0 ? Number(((complaints / totalSent) * 100).toFixed(2)) : 0
 
       const bounceExceeded =
-        bounceRatePercent > thresholds.maxBounceRatePercent
+        totalSent >= 10 && bounceRatePercent > thresholds.maxBounceRatePercent
       const complaintExceeded =
-        complaintRatePercent > thresholds.maxComplaintRatePercent
+        totalSent >= 10 && complaintRatePercent > thresholds.maxComplaintRatePercent
       const tripped = bounceExceeded || complaintExceeded
 
       let trippedReason: BounceGuardEvaluation['trippedReason']
@@ -184,6 +194,20 @@ async function runBounceGuard(
             : 'complaint_rate_exceeded'
         actionTaken = 'paused'
         campaignsPaused++
+        // Amendment 4: Bounce-guard notification is try/catch and fire-and-forget
+        // (failure never blocks pause or fails cron).
+        try {
+          notifyMobileOperatorsBounceGuard({
+            campaignId: c.id,
+            campaignName: c.name,
+            bounceRate: bounceRatePercent,
+            reason: trippedReason,
+          }).catch((err) => {
+            console.error('[BounceGuard Notification] Background dispatch failed:', err)
+          })
+        } catch (err) {
+          console.error('[BounceGuard Notification] Dispatch error:', err)
+        }
       }
 
       evaluations.push({
@@ -216,42 +240,108 @@ async function runBounceGuard(
   // bounce count is this app's own Supabase `campaigns` table (updated by
   // /api/cron/process-bounces as bounces are detected), not Listmonk.
   try {
-    const domain = options.domain || 'gateways.global'
-    const allCampaigns = await fetchCampaigns(domain)
-    const activeCampaigns = allCampaigns.filter((c) => c.status === 'running')
+    // Read errors throw (-> 500, so the timer's curl -f fails visibly). The
+    // list helper returned [] on error, which reported "0 campaigns checked"
+    // and silently disarmed the breaker.
+    if (!supabase) throw new Error('Supabase is not configured')
+    let campaignsQuery = supabase
+      .from('campaigns')
+      .select('id, name, domain, sent_count, bounced_count')
+      .eq('status', 'running')
 
-    for (const campaign of activeCampaigns) {
-      const totalSent = campaign.sentCount || 0
-      const bounces = campaign.bouncedCount || 0
+    if (options.domain) {
+      campaignsQuery = campaignsQuery.eq('domain', options.domain)
+    }
 
-      // No spam-complaint pipeline is wired up yet (would need ISP feedback
-      // loops, independent of bounce detection) - report honestly as 0
-      // rather than fabricating a number, so this half of the breaker never
-      // trips until that data actually exists.
-      const complaints = 0
+    const { data: activeCampaigns, error: readError } = await allRows(campaignsQuery)
+    if (readError) throw new Error(`campaigns read failed: ${readError.message}`)
+
+    // Query domain-level Google Postmaster Tools telemetry cached per domain
+    const postmasterCache = new Map<string, { postmasterSpamRatePercent: number; postmasterReputation: string }>()
+    async function getDomainTelemetry(dom: string) {
+      const norm = (dom || 'gateways.global').toLowerCase().trim()
+      if (postmasterCache.has(norm)) return postmasterCache.get(norm)!
+      let postmasterSpamRatePercent = 0
+      let postmasterReputation = 'UNKNOWN'
+      try {
+        const pmData = await getDomainPostmasterData(norm)
+        if (pmData?.spamRate !== null && pmData?.spamRate !== undefined) {
+          postmasterSpamRatePercent = Number((pmData.spamRate * 100).toFixed(2))
+        }
+        if (pmData?.reputation) {
+          postmasterReputation = pmData.reputation
+        }
+      } catch (pmErr) {
+        console.error('[BounceGuard] Postmaster data query non-fatal error:', pmErr)
+      }
+      const val = { postmasterSpamRatePercent, postmasterReputation }
+      postmasterCache.set(norm, val)
+      return val
+    }
+
+    for (const campaign of activeCampaigns || []) {
+      const totalSent = campaign.sent_count || 0
+      const bounces = campaign.bounced_count || 0
+      const localComplaints = (campaign as any).complaint_count || 0
+      const campaignDomain = (campaign as any).domain || options.domain || 'gateways.global'
+
+      const { postmasterSpamRatePercent, postmasterReputation } =
+        await getDomainTelemetry(campaignDomain)
 
       const bounceRatePercent =
         totalSent > 0 ? Number(((bounces / totalSent) * 100).toFixed(2)) : 0
-      const complaintRatePercent = 0
 
-      const bounceExceeded = totalSent > 0 && bounceRatePercent > thresholds.maxBounceRatePercent
-      const complaintExceeded = false
+      const localComplaintRate =
+        totalSent > 0 ? Number(((localComplaints / totalSent) * 100).toFixed(2)) : 0
+
+      // Effective complaint rate integrates measured complaints and authoritative Google Postmaster telemetry
+      const complaintRatePercent = Math.max(localComplaintRate, postmasterSpamRatePercent)
+      const complaints = localComplaints
+
+      // A campaign with 0 sends (or under sample threshold of 10) cannot have generated complaints.
+      // Brand-new campaigns must NEVER trip on complaintExceeded or bad reputation before sending.
+      const bounceExceeded = totalSent >= 10 && bounceRatePercent > thresholds.maxBounceRatePercent
+      const complaintExceeded =
+        totalSent >= 10 &&
+        (complaintRatePercent > thresholds.maxComplaintRatePercent ||
+          postmasterReputation === 'BAD')
       const tripped = bounceExceeded || complaintExceeded
 
       let trippedReason: BounceGuardEvaluation['trippedReason']
       let actionTaken: BounceGuardEvaluation['actionTaken'] = 'none'
 
       if (tripped) {
-        trippedReason = bounceExceeded ? 'bounce_rate_exceeded' : 'complaint_rate_exceeded'
+        trippedReason =
+          bounceExceeded && complaintExceeded
+            ? 'both'
+            : bounceExceeded
+            ? 'bounce_rate_exceeded'
+            : 'complaint_rate_exceeded'
 
         const pauseResult = await updateCampaignStatus(String(campaign.id), 'paused')
-        if (!pauseResult.ok) {
+        if (pauseResult.ok) {
+          actionTaken = 'paused'
+          campaignsPaused++
+          // Amendment 4: Bounce-guard notification is try/catch and fire-and-forget
+          // (failure never blocks pause or fails cron).
+          try {
+            notifyMobileOperatorsBounceGuard({
+              campaignId: campaign.id,
+              campaignName: campaign.name,
+              bounceRate: bounceRatePercent,
+              reason: trippedReason,
+            }).catch((err) => {
+              console.error('[BounceGuard Notification] Background dispatch failed:', err)
+            })
+          } catch (err) {
+            console.error('[BounceGuard Notification] Dispatch error:', err)
+          }
+        } else {
           console.error(
             `[BounceGuard] Circuit breaker tripped but failed to pause campaign ${campaign.id}`
           )
+          actionTaken = 'pause_failed'
         }
-        actionTaken = 'paused'
-        campaignsPaused++
       }
 
       evaluations.push({
@@ -275,19 +365,18 @@ async function runBounceGuard(
       evaluations,
     }
 
+    await recordAutomationRun('bounce-guard', 'Bounce circuit breaker', 'ok', {
+      campaignsChecked: evaluations.length,
+      campaignsPaused,
+      checkedAt: result.checkedAt,
+    }).catch((err) => console.error('[BounceGuard] Failed to record automation run:', err))
+
     return NextResponse.json(result, { status: 200 })
   } catch (listError) {
     const msg = listError instanceof Error ? listError.message : String(listError)
     console.error('[BounceGuard] Campaign data communication error:', msg)
 
-    // Return structured response with 0 campaigns checked rather than crashing
-    const fallbackResult: BounceGuardResult = {
-      checkedAt: new Date().toISOString(),
-      campaignsChecked: 0,
-      campaignsPaused: 0,
-      evaluations: [],
-    }
-    return NextResponse.json(fallbackResult, { status: 200 })
+    return NextResponse.json({ ok: false, error: msg, checkedAt: new Date().toISOString() }, { status: 500 })
   }
 }
 

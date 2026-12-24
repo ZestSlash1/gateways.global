@@ -1,23 +1,27 @@
 import type { Metadata, Viewport } from 'next'
-import { Geist, Geist_Mono } from 'next/font/google'
+import localFont from 'next/font/local'
 import './globals.css'
-import { BgBlobs } from '@/components/layout/BgBlobs'
 import { AppNavbar } from '@/components/layout/AppNavbar'
-import { LaunchSequence } from '@/components/settings/LaunchSequence'
+import { THEME_INIT_SCRIPT } from '@/lib/theme'
 
-const geistSans = Geist({
-  subsets: ['latin'],
-  variable: '--font-sans',
+// Use the variable fonts shipped in our pinned Next distribution. Builds
+// must be reproducible when the release host cannot contact Google Fonts.
+const geistSans = localFont({
+  src: '../../node_modules/next/dist/next-devtools/server/font/geist-latin.woff2',
+  variable: '--font-geist-sans',
+  weight: '100 900',
 })
-
-const geistMono = Geist_Mono({
-  subsets: ['latin'],
+const geistMono = localFont({
+  src: '../../node_modules/next/dist/next-devtools/server/font/geist-mono-latin.woff2',
   variable: '--font-geist-mono',
+  weight: '100 900',
 })
 
 export const metadata: Metadata = {
-  title: 'Dispatch — Enterprise Bulk Email Marketing & High Deliverability SaaS',
-  description: 'AI-powered bulk email sending, inbound callback direct-response telemetry, and deliverability orchestration.',
+  metadataBase: new URL('https://mail.gateways.global'),
+  applicationName: 'Dispatch',
+  title: { default: 'Dispatch', template: '%s · Dispatch' },
+  description: 'Cold email sending, warmup and deliverability for gateways.global.',
   manifest: '/manifest.webmanifest',
   appleWebApp: {
     capable: true,
@@ -27,7 +31,7 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  themeColor: '#0A041A',
+  themeColor: '#10212a',
 }
 
 export default function RootLayout({
@@ -36,21 +40,24 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased h-full`}>
-      <body className="min-h-full bg-[#F6F8FC] text-slate-900 relative flex flex-col">
-        {/* GSAP-animated drifting atmospheric gradient blobs */}
-        <BgBlobs />
-
-        {/* Behance-Style Floating Top Navigation Pill Bar */}
+    <html
+      lang="en"
+      className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased h-full`}
+      // The inline theme script adds `dark` before React hydrates.
+      suppressHydrationWarning
+    >
+      <head>
+        {/* Plain inline script, so it runs before first paint (next/script's
+            beforeInteractive only queues it for the Next runtime). React logs a
+            dev-only "script tag" warning for this; it is harmless. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-full flex flex-col">
+        <a href="#main" className="skip-link">Skip to content</a>
         <AppNavbar />
-
-        {/* Main Application Container */}
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-6">
+        <main id="main" className="ops-container flex-1 py-6 sm:py-8">
           {children}
         </main>
-
-        {/* Global Launch Sequence Modal */}
-        <LaunchSequence />
       </body>
     </html>
   )

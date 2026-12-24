@@ -10,7 +10,6 @@ import {
   type AuditTabFilter,
 } from '@/lib/audit-utils'
 import { Card } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import {
   Table,
@@ -39,29 +38,40 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 
+const PAGE_SIZE = 200
+
 export default function AuditLogPage() {
   const [entries, setEntries] = useState<AuditLogEntry[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // Newest `limit` entries are loaded; every count on the page covers only those.
+  const [limit, setLimit] = useState(PAGE_SIZE)
   const [activeTab, setActiveTab] = useState<AuditTabFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({})
 
-  // Fetch audit log entries
-  const loadAuditData = async () => {
+  const loadAuditData = async (n = limit) => {
     setIsLoading(true)
     try {
-      const data = await fetchAuditLog({ limit: 100 })
+      const data = await fetchAuditLog({ limit: n })
       setEntries(data)
+      setLoadError(null)
     } catch (err) {
+      // Shown in place of the table: a failed read used to look like "No audit records found".
       console.error('Failed to load audit records:', err)
+      setLoadError(err instanceof Error ? err.message : String(err))
     } finally {
       setIsLoading(false)
     }
   }
 
   useEffect(() => {
-    loadAuditData()
-  }, [])
+    loadAuditData(limit)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [limit])
+
+  // A full page back means there may be older entries.
+  const mayHaveMore = entries.length >= limit
 
   // Toggle detail view row
   const toggleRow = (id: string) => {
@@ -84,10 +94,10 @@ export default function AuditLogPage() {
   const tabCounts = useMemo(() => {
     return {
       all: entries.length,
-      blasts: filterAuditByTab(entries, 'blasts').length,
-      overrides: filterAuditByTab(entries, 'overrides').length,
-      suppressions: filterAuditByTab(entries, 'suppressions').length,
-      rejections: filterAuditByTab(entries, 'rejections').length,
+      warmup: filterAuditByTab(entries, 'warmup').length,
+      mailboxes: filterAuditByTab(entries, 'mailboxes').length,
+      reputation: filterAuditByTab(entries, 'reputation').length,
+      campaigns: filterAuditByTab(entries, 'campaigns').length,
     }
   }, [entries])
 
@@ -189,31 +199,26 @@ export default function AuditLogPage() {
   }
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="ops-page">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="ops-heading">
         <div>
           <div className="flex items-center gap-2.5">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Compliance Audit Trail
+              Audit trail
             </h1>
-            <Badge
-              variant="outline"
-              className="bg-indigo-50/80 text-indigo-700 border-indigo-200 font-mono text-[10px] tracking-wide"
-            >
-              IMMUTABLE LOG
-            </Badge>
           </div>
+          {/* Not "immutable": the table is writable, and deleting a campaign leaves no entry. */}
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-            Verifiable history of dispatch dispatches, ramp guard enforcement, emergency halts,
-            and compliance overrides across all Gateways Global mailboxes.
+            What the app records: nightly warmup changes, mailbox and domain changes, blocklist
+            alerts, and lead checks. It is not a complete or tamper-proof history.
           </p>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
-            onClick={loadAuditData}
+            onClick={() => loadAuditData()}
             disabled={isLoading}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer disabled:opacity-50"
           >
@@ -225,7 +230,7 @@ export default function AuditLogPage() {
             type="button"
             onClick={handleExportCsv}
             disabled={displayedEntries.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary hover:opacity-90 text-primary-foreground text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
@@ -237,42 +242,44 @@ export default function AuditLogPage() {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
         <Card className="card-opaque p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
           <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-            Total Records
+            Entries Loaded
           </div>
           <div className="text-2xl font-bold text-slate-900 mt-1 font-mono">
-            {tabCounts.all}
+            {loadError ? '—' : tabCounts.all}
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">Audited actions captured</div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {mayHaveMore ? `Newest ${limit}; older entries not counted` : 'All entries'}
+          </div>
         </Card>
 
         <Card className="card-opaque p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
           <div className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">
-            Blasts Dispatched
+            Warmup
           </div>
           <div className="text-2xl font-bold text-emerald-800 mt-1 font-mono">
-            {tabCounts.blasts}
+            {loadError ? '—' : tabCounts.warmup}
           </div>
-          <div className="text-[10px] text-emerald-600/80 mt-0.5">Start, pause & resume</div>
+          <div className="text-[10px] text-emerald-700 mt-0.5">Nightly cap changes & holds</div>
         </Card>
 
         <Card className="card-opaque p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
           <div className="text-[11px] font-semibold text-amber-700 uppercase tracking-wider">
-            Ramp Overrides
+            Mailboxes & Domains
           </div>
           <div className="text-2xl font-bold text-amber-800 mt-1 font-mono">
-            {tabCounts.overrides}
+            {loadError ? '—' : tabCounts.mailboxes}
           </div>
-          <div className="text-[10px] text-amber-600/80 mt-0.5">Volume cap friction overrides</div>
+          <div className="text-[10px] text-amber-700 mt-0.5">Created, paused, caps, domains</div>
         </Card>
 
         <Card className="card-opaque p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
           <div className="text-[11px] font-semibold text-rose-700 uppercase tracking-wider">
-            Ramp Rejections
+            Blocklist Alerts
           </div>
           <div className="text-2xl font-bold text-rose-800 mt-1 font-mono">
-            {tabCounts.rejections}
+            {loadError ? '—' : tabCounts.reputation}
           </div>
-          <div className="text-[10px] text-rose-600/80 mt-0.5">Blocked blast attempts</div>
+          <div className="text-[10px] text-rose-700 mt-0.5">Listings or failed lookups</div>
         </Card>
       </div>
 
@@ -284,10 +291,10 @@ export default function AuditLogPage() {
             {(
               [
                 { id: 'all', label: 'All', count: tabCounts.all },
-                { id: 'blasts', label: 'Blasts', count: tabCounts.blasts },
-                { id: 'overrides', label: 'Overrides', count: tabCounts.overrides },
-                { id: 'suppressions', label: 'Suppressions', count: tabCounts.suppressions },
-                { id: 'rejections', label: 'Rejections', count: tabCounts.rejections },
+                { id: 'warmup', label: 'Warmup', count: tabCounts.warmup },
+                { id: 'mailboxes', label: 'Mailboxes & domains', count: tabCounts.mailboxes },
+                { id: 'reputation', label: 'Blocklists', count: tabCounts.reputation },
+                { id: 'campaigns', label: 'Campaigns & leads', count: tabCounts.campaigns },
               ] as const
             ).map((tab) => {
               const active = activeTab === tab.id
@@ -332,7 +339,17 @@ export default function AuditLogPage() {
         <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100">
           <span>
             Showing <span className="font-semibold text-slate-700">{displayedEntries.length}</span>{' '}
-            of {entries.length} recorded events
+            of the {mayHaveMore ? `newest ${entries.length}` : entries.length} entries
+            {mayHaveMore && (
+              <button
+                type="button"
+                onClick={() => setLimit((n) => n + PAGE_SIZE)}
+                disabled={isLoading}
+                className="ml-2 text-indigo-600 hover:text-indigo-800 font-medium hover:underline cursor-pointer disabled:opacity-50"
+              >
+                Load older
+              </button>
+            )}
           </span>
           {(searchQuery || activeTab !== 'all') && (
             <button
@@ -370,7 +387,17 @@ export default function AuditLogPage() {
                   <TableCell colSpan={6} className="text-center py-12 text-slate-500 text-xs">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <RotateCcw className="w-5 h-5 text-indigo-600 animate-spin" />
-                      <span>Loading immutable audit records...</span>
+                      <span>Loading audit records...</span>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ) : loadError ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-center py-12 text-xs">
+                    <div className="flex flex-col items-center justify-center gap-2">
+                      <AlertTriangle className="w-6 h-6 text-rose-500" />
+                      <span className="font-semibold text-rose-700">Could not load the audit log</span>
+                      <span className="text-[11px] text-slate-500 font-mono">{loadError}</span>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -383,7 +410,7 @@ export default function AuditLogPage() {
                       <span className="text-[11px] text-slate-400">
                         {searchQuery
                           ? 'Try adjusting your search query or switching tabs.'
-                          : 'Events will appear here as blasts, overrides, and suppressions occur.'}
+                          : 'Entries appear here as warmup runs, mailbox changes and blocklist alerts are recorded.'}
                       </span>
                     </div>
                   </TableCell>
@@ -439,7 +466,7 @@ export default function AuditLogPage() {
                         <TableCell className="text-xs">
                           {entry.campaign_id ? (
                             <Link
-                              href={`/campaigns`}
+                              href={`/campaigns/${entry.campaign_id}`}
                               onClick={(e) => e.stopPropagation()}
                               className="inline-flex items-center gap-1 font-mono text-[11px] text-indigo-600 hover:text-indigo-800 hover:underline"
                             >
@@ -521,7 +548,7 @@ export default function AuditLogPage() {
                                   )}
                                   {entry.detail.reason && (
                                     <div className="col-span-2 p-2 rounded-lg bg-rose-50/50 border border-rose-200">
-                                      <span className="text-[10px] text-rose-700 block uppercase">Rejection Reason</span>
+                                      <span className="text-[10px] text-rose-700 block uppercase">Reason</span>
                                       <span className="font-medium text-rose-900">{entry.detail.reason}</span>
                                     </div>
                                   )}

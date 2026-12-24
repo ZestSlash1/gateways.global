@@ -36,25 +36,36 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
       domain,
       mailboxes,
       testEmailSent,
-      firstRunPreviewMode,
-      setFirstRunPreviewMode,
       sendTestEmail,
       setTestEmailSent,
-      stats,
-      setTotalSent,
       totalWarmupCap,
       warmupRemainingToday,
-      rampDay,
     } = useCampaignStore()
 
+    // Workspace key for the readiness API; it checks the domains of the
+    // mailboxes that are sending, not this key.
     const activeDomain = domain || 'gateways.global'
+    // Paused (resting) mailboxes don't send, so they don't count as connected senders.
+    const sendingMailboxes = mailboxes.filter((m) => m.status !== 'paused')
+    const sendingDomains = Array.from(new Set(sendingMailboxes.map((m) => m.email.split('@')[1]).filter(Boolean))).sort()
+
+    // A successful test send is remembered in this browser only (nothing
+    // server-side records test sends).
+    useEffect(() => {
+      try {
+        if (localStorage.getItem('conduit_test_email_sent') === '1') setTestEmailSent(true)
+      } catch {
+        // storage unavailable: the step just starts unchecked
+      }
+    }, [setTestEmailSent])
 
     // Modal state for connecting mailbox inline
     const [connectModalOpen, setConnectModalOpen] = useState(false)
 
     // DNS Verification state
     const [isCheckingDns, setIsCheckingDns] = useState(false)
-    const [dnsVerified, setDnsVerified] = useState(true) // default to true since default domain DNS passes
+    // null until the first check answers (it used to start as "verified").
+    const [dnsVerified, setDnsVerified] = useState<boolean | null>(null)
 
     // Test send form state
     const [testRecipient, setTestRecipient] = useState('')
@@ -96,7 +107,14 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
       try {
         const res = await sendTestEmail(email)
         if (res.success) {
-          setTestSuccessMessage(`Test email dispatched successfully! Tracking ID: ${res.messageId}`)
+          setTestSuccessMessage(`Test email accepted by the mail server (message ID ${res.messageId}). Check the inbox and spam folder.`)
+          try {
+            localStorage.setItem('conduit_test_email_sent', '1')
+          } catch {
+            // not persisted; the step stays checked until reload
+          }
+        } else {
+          setTestErrorMessage(res.error || `Test send failed${res.status ? ` (HTTP ${res.status})` : ''}.`)
         }
       } catch (err: any) {
         setTestErrorMessage(err?.message || 'Failed to dispatch test email.')
@@ -107,10 +125,30 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
 
     const { steps, allPrerequisitesMet, completionCount, progressPercent } =
       calculateChecklistSteps({
-        mailboxCount: mailboxes.length,
-        dnsVerified,
+        mailboxCount: sendingMailboxes.length,
+        dnsVerified: dnsVerified === true,
         testEmailSent,
       })
+
+    // The progress card jumps to the first unfinished step (step 4 once 1-3 are done).
+    const nextStepIndex = Math.max(0, steps.findIndex((step) => step.status !== 'completed'))
+    const [highlightedStep, setHighlightedStep] = useState<number | null>(null)
+
+    useEffect(() => {
+      if (highlightedStep === null) return
+      const timer = setTimeout(() => setHighlightedStep(null), 1800)
+      return () => clearTimeout(timer)
+    }, [highlightedStep])
+
+    const goToStep = (index: number) => {
+      document.getElementById(`first-run-step-${index + 1}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      setHighlightedStep(index)
+    }
+
+    const stepCardClass = (index: number, done: string, todo: string) =>
+      `card-opaque rounded-2xl p-5 border transition-all duration-200 scroll-mt-6 ${
+        steps[index].status === 'completed' ? done : todo
+      } ${highlightedStep === index ? 'ring-2 ring-[#3382F9] ring-offset-2' : ''}`
 
     return (
       <div ref={ref} className={`space-y-6 ${className}`} data-testid="first-run-checklist">
@@ -126,28 +164,30 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                   <Sparkles className="w-3 h-3 text-[#3382F9]" />
                   First-Run Onboarding
                 </Badge>
-                {firstRunPreviewMode && (
-                  <Badge
-                    variant="outline"
-                    className="bg-amber-100 text-amber-900 border-amber-300 font-mono text-[11px] px-2 py-0.5"
-                  >
-                    Preview Simulation Mode
-                  </Badge>
-                )}
               </div>
 
               <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-                Set up sending for <span className="text-[#3382F9] font-mono">{activeDomain}</span>
+                Set up sending
+                {sendingDomains.length > 0 && (
+                  <>
+                    {' '}from <span className="text-[#3382F9] font-mono">{sendingDomains.join(', ')}</span>
+                  </>
+                )}
               </h2>
 
               <p className="text-sm text-slate-600 leading-relaxed">
-                Complete these 4 fundamental steps to establish inbox placement, verify DKIM cryptographic
-                signatures, and automatically ignite your Stage 1 graduated ramp schedule.
+                No campaigns yet. Check the sending mailboxes, their DNS and a test send, then create a
+                campaign. Sends are held to each mailbox&apos;s warmup cap.
               </p>
             </div>
 
             {/* Progress Radial / Bar Card */}
-            <div className="flex flex-col items-start md:items-end justify-center bg-white/80 p-4 sm:p-5 rounded-2xl border border-[#3382F9]/15 shadow-2xs shrink-0 min-w-[200px]">
+            <button
+              type="button"
+              onClick={() => goToStep(nextStepIndex)}
+              aria-label={`Go to step ${nextStepIndex + 1}: ${steps[nextStepIndex].title}`}
+              className="flex flex-col items-start md:items-end justify-center text-left bg-white/80 p-4 sm:p-5 rounded-2xl border border-[#3382F9]/15 shadow-2xs shrink-0 min-w-[200px] cursor-pointer transition-colors hover:border-[#3382F9]/50 hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3382F9]"
+            >
               <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                 Setup Progress
               </div>
@@ -167,64 +207,27 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
 
               <div className="mt-2 text-[11px] font-medium text-slate-500">
                 {allPrerequisitesMet ? (
-                  <span className="text-emerald-600 font-semibold flex items-center gap-1">
-                    <Check className="w-3 h-3" /> Ready for automated dispatch
+                  <span className="text-success-strong font-semibold flex items-center gap-1">
+                    <Check className="w-3 h-3" /> Ready to create a campaign
                   </span>
                 ) : (
-                  <span>{4 - completionCount} steps remaining</span>
+                  <span className="flex items-center gap-1">
+                    {4 - completionCount} steps remaining · Go to step {nextStepIndex + 1}
+                    <ArrowRight className="w-3 h-3 text-[#3382F9]" />
+                  </span>
                 )}
               </div>
-            </div>
+            </button>
           </div>
 
-          {/* Simulation Toggle Ribbon for Developers/Evaluators */}
-          <div className="mt-6 pt-4 border-t border-indigo-100/70 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2 text-slate-600">
-              <span className="font-semibold text-slate-700">Developer Preview Mode:</span>
-              <span>Easily test new domain (0 sends) vs. active domain telemetry.</span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setFirstRunPreviewMode(!firstRunPreviewMode)
-                  if (!firstRunPreviewMode) {
-                    setTotalSent(0)
-                  }
-                }}
-                className={`px-3 py-1 rounded-xl text-xs font-semibold transition-all cursor-pointer border ${
-                  firstRunPreviewMode
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {firstRunPreviewMode ? 'Exit Preview Mode' : 'Toggle Preview Mode'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setTotalSent(500)
-                  setFirstRunPreviewMode(false)
-                }}
-                className="px-3 py-1 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition-all cursor-pointer shadow-2xs"
-              >
-                Simulate 500 Sends (Disappear)
-              </button>
-            </div>
-          </div>
         </Card>
 
         {/* The 4 Core Step Cards */}
         <div className="grid grid-cols-1 gap-4">
           {/* STEP 1: Connect Mailbox */}
           <Card
-            className={`card-opaque rounded-2xl p-5 border transition-all duration-200 ${
-              steps[0].status === 'completed'
-                ? 'border-emerald-200/90 bg-emerald-50/20'
-                : 'border-slate-200/90 hover:border-slate-300'
-            }`}
+            id="first-run-step-1"
+            className={stepCardClass(0, 'border-emerald-200/90 bg-emerald-50/20', 'border-slate-200/90 hover:border-slate-300')}
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5">
@@ -255,7 +258,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                         variant="outline"
                         className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]"
                       >
-                        {mailboxes.length} {mailboxes.length === 1 ? 'mailbox' : 'mailboxes'} connected
+                        {sendingMailboxes.length} sending {sendingMailboxes.length === 1 ? 'mailbox' : 'mailboxes'}
                       </Badge>
                     )}
                   </div>
@@ -286,11 +289,8 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
 
           {/* STEP 2: Verify DNS */}
           <Card
-            className={`card-opaque rounded-2xl p-5 border transition-all duration-200 ${
-              steps[1].status === 'completed'
-                ? 'border-emerald-200/90 bg-emerald-50/20'
-                : 'border-slate-200/90 hover:border-slate-300'
-            }`}
+            id="first-run-step-2"
+            className={stepCardClass(1, 'border-emerald-200/90 bg-emerald-50/20', 'border-slate-200/90 hover:border-slate-300')}
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5">
@@ -328,7 +328,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                         variant="outline"
                         className="bg-rose-50 text-rose-700 border-rose-200 text-[10px]"
                       >
-                        DNS Records Pending
+                        {dnsVerified === null ? 'Checking…' : 'Not passing yet'}
                       </Badge>
                     )}
                   </div>
@@ -361,11 +361,8 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
 
           {/* STEP 3: Send a test email to yourself */}
           <Card
-            className={`card-opaque rounded-2xl p-5 border transition-all duration-200 ${
-              steps[2].status === 'completed'
-                ? 'border-emerald-200/90 bg-emerald-50/20'
-                : 'border-slate-200/90 hover:border-slate-300'
-            }`}
+            id="first-run-step-3"
+            className={stepCardClass(2, 'border-emerald-200/90 bg-emerald-50/20', 'border-slate-200/90 hover:border-slate-300')}
           >
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -404,7 +401,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                           variant="outline"
                           className="bg-amber-50 text-amber-700 border-amber-200 text-[10px]"
                         >
-                          Required Before Live Ramp
+                          Recommended before the first campaign
                         </Badge>
                       )}
                     </div>
@@ -432,7 +429,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                   <span>Today&apos;s Warmup Send Allowance:</span>
                 </span>
                 <span className="font-mono font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
-                  {warmupRemainingToday} / {totalWarmupCap} remaining (Day {rampDay})
+                  {warmupRemainingToday} / {totalWarmupCap} remaining
                 </span>
               </div>
 
@@ -477,11 +474,11 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                   <span>
                     Today&apos;s Warmup Allowance:{' '}
                     <strong className="font-mono text-indigo-700 font-semibold">{warmupRemainingToday} sends remaining</strong>{' '}
-                    of {totalWarmupCap} daily cap (Day {rampDay} Warmup)
+                    of {totalWarmupCap} daily cap across sending mailboxes
                   </span>
                 </span>
                 {warmupRemainingToday === 0 && (
-                  <span className="text-amber-600 font-semibold">
+                  <span className="text-warning-strong font-semibold">
                     Daily cap reached — next window opens tomorrow
                   </span>
                 )}
@@ -506,11 +503,8 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
 
           {/* STEP 4: Ramp starts automatically once 1–3 are done */}
           <Card
-            className={`card-opaque rounded-2xl p-5 border transition-all duration-200 ${
-              steps[3].status === 'completed'
-                ? 'border-indigo-300 bg-indigo-50/30'
-                : 'border-slate-200/70 bg-slate-50/40 opacity-80'
-            }`}
+            id="first-run-step-4"
+            className={stepCardClass(3, 'border-indigo-300 bg-indigo-50/30', 'border-slate-200/70 bg-slate-50/40 opacity-80')}
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5">
@@ -541,7 +535,7 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
                         variant="outline"
                         className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px] font-semibold"
                       >
-                        Automated Warmup Unlocked
+                        Ready
                       </Badge>
                     ) : (
                       <Badge
@@ -560,14 +554,17 @@ export const FirstRunChecklist = React.forwardRef<HTMLDivElement, FirstRunCheckl
 
               <div className="self-start sm:self-center shrink-0">
                 {steps[3].status === 'completed' ? (
-                  <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>Stage 1 Ready (500 sends/day)</span>
-                  </div>
+                  <Link
+                    href="/campaigns/new"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A041A] text-white text-xs font-semibold hover:bg-slate-800"
+                  >
+                    <span>Create Campaign ({totalWarmupCap.toLocaleString()} sends/day available)</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
                 ) : (
                   <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 text-slate-500 border border-slate-200 text-xs font-medium">
                     <Lock className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Auto-starts upon verification</span>
+                    <span>Finish steps 1–3 first</span>
                   </div>
                 )}
               </div>

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/server/auth'
 import { scanForBounces } from '@/lib/server/bounce-scanner'
+import { recordAutomationRun, withAutomationLock } from '@/lib/server/automation-runs'
+import { scanForReplies, type ReplyScanResult } from '@/lib/server/reply-scanner'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -53,12 +55,39 @@ async function handle(req: NextRequest): Promise<NextResponse> {
 
   const url = new URL(req.url)
   const domain = url.searchParams.get('domain') || 'gateways.global'
+  return withAutomationLock('process-bounces', () => scan(domain))
+}
 
+async function scan(domain: string) {
   try {
+    // Bounces first: that pass marks the bounce notices read, and the reply
+    // pass then only looks at mail from people we actually emailed.
     const result = await scanForBounces(domain)
-    return NextResponse.json({ checkedAt: new Date().toISOString(), domain, ...result })
+    let replies: ReplyScanResult | { error: string }
+    try {
+      replies = await scanForReplies()
+    } catch (err) {
+      replies = { error: err instanceof Error ? err.message : String(err) }
+      console.error('[process-bounces] Reply scan failed:', replies.error)
+    }
+    const replyErrors = 'error' in replies ? 1 : replies.errors.length
+    const failed = result.errors.length > 0 || replyErrors > 0
+    await recordAutomationRun('process-bounces', 'Bounce scanner', failed ? 'failed' : 'ok', {
+      domain,
+      mailboxesScanned: result.mailboxesScanned.length,
+      messagesSeen: result.messagesSeen,
+      hardBounces: result.hardBounces.length,
+      blockBounces: result.blockBounces.length,
+      dmarcReportsStored: result.dmarcReportsStored,
+      errors: result.errors.length,
+      replyErrors,
+    }).catch((err) => console.error('[process-bounces] Failed to record automation run:', err))
+
+    return NextResponse.json({ checkedAt: new Date().toISOString(), domain, ...result, replies })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
+    await recordAutomationRun('process-bounces', 'Bounce scanner', 'failed', { domain, errors: 1 })
+      .catch(() => console.error('[process-bounces] Failed to record scan failure'))
     console.error('[process-bounces] Scan failed:', msg)
     return NextResponse.json({ error: msg }, { status: 500 })
   }

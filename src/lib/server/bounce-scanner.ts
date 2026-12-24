@@ -1,11 +1,14 @@
+import { allRows } from '@/lib/postgrest'
 import 'server-only'
 
+import { scannerTls } from './imap-tls'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import { getSmtpConfig, getSmtpAccounts } from './secrets'
 import { blocklistSubscriber } from '@/lib/listmonk'
 import { insertSuppressionItem, supabase } from '@/lib/supabase'
 import { recordBounceOrComplaint } from '@/lib/warmup-guard'
+import { extractReportXml, storeDmarcReportXml } from './dmarc-reports'
 
 export interface BounceHit {
   mailbox: string
@@ -30,6 +33,8 @@ export interface BounceScanResult {
   hardBounces: BounceHit[]
   blockBounces: BounceHit[]
   softBounces: BounceHit[]
+  /** DMARC aggregate reports (rua mail to postmaster@) stored this run. */
+  dmarcReportsStored: number
   errors: Array<{ mailbox: string; message: string }>
 }
 
@@ -42,7 +47,7 @@ export interface BounceScanResult {
  * so bounces naturally land back in the mailbox that sent the original
  * message, not a centralized inbox.
  */
-async function listMailboxCredentials(): Promise<Array<{ email: string; password: string }>> {
+export async function listMailboxCredentials(): Promise<Array<{ email: string; password: string }>> {
   const config = getSmtpConfig()
   const accounts = getSmtpAccounts()
   const seen = new Set<string>([config.user])
@@ -59,8 +64,8 @@ async function listMailboxCredentials(): Promise<Array<{ email: string; password
   // (the mailer already sends from them via the same lookup); without this
   // their bounces were never read.
   if (supabase) {
-    const { data, error } = await supabase.from('mailboxes').select('email, smtp_password')
-    if (error) console.error('[bounce-scanner] Could not load dashboard mailboxes:', error)
+    const { data, error } = await allRows(supabase.from('mailboxes').select('email, smtp_password'))
+    if (error) throw new Error('Could not load dashboard mailboxes')
     for (const row of data || []) add(row.email, row.smtp_password)
   }
   return creds
@@ -94,21 +99,62 @@ function extractDsnFields(text: string): { recipient?: string; status?: string; 
 }
 
 /**
+ * IMAP keyword on DMARC reports already stored. Reports are tracked by this
+ * rather than \Seen, so one gets stored exactly once even if someone (or an
+ * older build of this scanner) read it first.
+ */
+const DMARC_DONE_KEYWORD = '$ConduitDmarc'
+
+/**
+ * Hands every not-yet-stored DMARC aggregate report in the open mailbox to
+ * onDmarcReport, read or not. RFC 7489 reports carry a "Report Domain: ...
+ * Submitter: ... Report-ID: ..." subject. A report that fails to store stays
+ * untagged and is retried on the next run.
+ */
+async function ingestDmarcReports(
+  client: ImapFlow,
+  email: string,
+  onDmarcReport: (xml: string) => Promise<void>
+): Promise<void> {
+  const uids = ((await client.search({ subject: 'Report Domain', unKeyword: DMARC_DONE_KEYWORD }, { uid: true })) || []) as number[]
+  const done: number[] = []
+  for (const uid of uids) {
+    const message = await client.fetchOne(uid, { source: true }, { uid: true })
+    if (!message || !message.source) continue
+    const parsed = await simpleParser(message.source)
+    try {
+      for (const xml of extractReportXml(parsed.attachments || [])) await onDmarcReport(xml)
+      done.push(uid)
+    } catch (err) {
+      console.error(`[bounce-scanner] DMARC report in ${email} not stored, will retry:`, err)
+    }
+  }
+  if (done.length > 0) {
+    await client.messageFlagsAdd({ uid: done.join(',') }, [DMARC_DONE_KEYWORD, '\\Seen'], { uid: true })
+  }
+}
+
+/**
  * Scans one mailbox's INBOX for unread bounce (DSN/NDR) messages, parses
  * each per RFC 3464, and returns what it found without taking any action
- * (the caller decides what to do with hard vs soft bounces). Marks scanned
- * messages \Seen so they aren't reprocessed on the next run.
+ * (the caller decides what to do with hard vs soft bounces). DMARC aggregate
+ * reports go to onDmarcReport (see ingestDmarcReports). Bounces are marked
+ * \Seen so they aren't reprocessed on the next run. Anything else (a lead's
+ * reply) is left unread for whoever reads the mailbox; the reply scanner
+ * tracks those by Message-ID instead.
  */
 async function scanMailbox(
   host: string,
   port: number,
   email: string,
-  password: string
+  password: string,
+  onDmarcReport: (xml: string) => Promise<void>
 ): Promise<{ messagesSeen: number; hits: BounceHit[] }> {
   const client = new ImapFlow({
     host,
     port,
     secure: true,
+    ...scannerTls(),
     auth: { user: email, pass: password },
     logger: false,
   })
@@ -120,13 +166,30 @@ async function scanMailbox(
   try {
     const lock = await client.getMailboxLock('INBOX')
     try {
+      await ingestDmarcReports(client, email, onDmarcReport)
+
       const uids = await client.search({ seen: false }, { uid: true })
+      const handledUids: number[] = []
+      const reportUids: number[] = []
       for (const uid of uids || []) {
         messagesSeen += 1
         const message = await client.fetchOne(uid, { source: true }, { uid: true })
         if (!message || !message.source) continue
 
         const parsed = await simpleParser(message.source)
+
+        // A report under a non-standard subject, which ingestDmarcReports' search misses.
+        const reports = extractReportXml(parsed.attachments || [])
+        if (reports.length > 0) {
+          try {
+            for (const xml of reports) await onDmarcReport(xml)
+            reportUids.push(uid)
+          } catch (err) {
+            console.error(`[bounce-scanner] DMARC report in ${email} not stored, will retry:`, err)
+          }
+          continue
+        }
+
         const fromAddress = parsed.from?.value?.[0]?.address?.toLowerCase() || ''
         const subjectLower = (parsed.subject || '').toLowerCase()
 
@@ -139,6 +202,7 @@ async function scanMailbox(
           subjectLower.includes('failure notice')
 
         if (!looksLikeBounce) continue
+        handledUids.push(uid)
 
         // Prefer the structured DSN part (RFC 3464); fall back to scanning
         // the whole message body if the bounce isn't a proper multipart/report.
@@ -156,8 +220,11 @@ async function scanMailbox(
         if (type) hits.push({ mailbox: email, recipient, type, statusCode: status, subject: parsed.subject })
       }
 
-      if (uids && uids.length > 0) {
-        await client.messageFlagsAdd({ uid: uids.join(',') }, ['\\Seen'], { uid: true })
+      if (handledUids.length > 0) {
+        await client.messageFlagsAdd({ uid: handledUids.join(',') }, ['\\Seen'], { uid: true })
+      }
+      if (reportUids.length > 0) {
+        await client.messageFlagsAdd({ uid: reportUids.join(',') }, [DMARC_DONE_KEYWORD, '\\Seen'], { uid: true })
       }
     } finally {
       lock.release()
@@ -224,12 +291,17 @@ export async function scanForBounces(domain: string): Promise<BounceScanResult> 
     hardBounces: [],
     blockBounces: [],
     softBounces: [],
+    dmarcReportsStored: 0,
     errors: [],
+  }
+
+  const onDmarcReport = async (xml: string) => {
+    if (await storeDmarcReportXml(xml)) result.dmarcReportsStored += 1
   }
 
   for (const { email, password } of credentials) {
     try {
-      const { messagesSeen, hits } = await scanMailbox(config.host, imapPort, email, password)
+      const { messagesSeen, hits } = await scanMailbox(config.host, imapPort, email, password, onDmarcReport)
       result.mailboxesScanned.push(email)
       result.messagesSeen += messagesSeen
       for (const hit of hits) {

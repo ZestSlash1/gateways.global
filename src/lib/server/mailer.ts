@@ -20,12 +20,13 @@ async function getTransporterFor(fromAddress?: string): Promise<{ transporter: T
   let user = config.user
   let password = config.password
 
-  if (normalizedFrom) {
+  if (normalizedFrom && normalizedFrom !== config.user.toLowerCase()) {
     if (accounts[normalizedFrom]) {
       user = normalizedFrom
       password = accounts[normalizedFrom]
     } else {
-      // Dynamic fallback: look up mailbox's password from Supabase
+      // Dashboard-created mailboxes keep their password in the mailboxes table.
+      let stored: string | null = null
       try {
         const { supabase } = await import('@/lib/supabase')
         if (supabase) {
@@ -33,15 +34,17 @@ async function getTransporterFor(fromAddress?: string): Promise<{ transporter: T
             .from('mailboxes')
             .select('smtp_password')
             .eq('email', normalizedFrom)
-            .single()
-          if (data?.smtp_password) {
-            user = normalizedFrom
-            password = data.smtp_password
-          }
+            .maybeSingle()
+          stored = data?.smtp_password || null
         }
       } catch (err) {
         console.warn(`[mailer] Could not load dynamic credentials for ${normalizedFrom}:`, err)
       }
+      // Never fall back to SMTP_USER: that silently sent the mail from a
+      // different mailbox (and domain) than the one requested.
+      if (!stored) throw new Error(`No SMTP credentials found for ${normalizedFrom}`)
+      user = normalizedFrom
+      password = stored
     }
   }
 

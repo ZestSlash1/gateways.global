@@ -1,32 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { useCampaignStore, type BlastEvent } from '@/lib/campaign-store'
-import { maskEmail } from './LiveStreamFeed'
-
-test('maskEmail handles various email formats for privacy', () => {
-  assert.equal(maskEmail('dave@acmecorp.io'), 'd***e@acmecorp.io')
-  assert.equal(maskEmail('marcus@hypergrowth.com'), 'm***s@hypergrowth.com')
-  assert.equal(maskEmail('a@gateways.global'), 'a***@gateways.global')
-  assert.equal(maskEmail('ab@gateways.global'), 'a***@gateways.global')
-  assert.equal(maskEmail('invalid-email'), 'invalid-email')
-})
-
-test('useCampaignStore supports blastModalOpen toggle', () => {
-  const store = useCampaignStore.getState()
-  assert.equal(typeof store.blastModalOpen, 'boolean')
-  assert.equal(typeof store.setBlastModalOpen, 'function')
-
-  store.setBlastModalOpen(true)
-  assert.equal(useCampaignStore.getState().blastModalOpen, true)
-
-  store.setBlastModalOpen(false)
-  assert.equal(useCampaignStore.getState().blastModalOpen, false)
-})
 
 test('useCampaignStore pauseCampaign and resumeCampaign update campaign status', () => {
   const store = useCampaignStore.getState()
+  const campId = '22222222-2222-4222-8222-222222222222'
   const testCamp = store.createCampaign({
-    id: 'test-telemetry-camp',
+    id: campId,
     name: 'Telemetry Test Blast',
     totalLeads: 500,
     sentCount: 100,
@@ -34,14 +14,14 @@ test('useCampaignStore pauseCampaign and resumeCampaign update campaign status',
   })
 
   assert.equal(testCamp.status, 'running')
-  store.setActiveCampaignId('test-telemetry-camp')
+  store.setActiveCampaignId(campId)
 
-  store.pauseCampaign('test-telemetry-camp')
-  const paused = useCampaignStore.getState().campaigns.find((c) => c.id === 'test-telemetry-camp')
+  store.pauseCampaign(campId)
+  const paused = useCampaignStore.getState().campaigns.find((c) => c.id === campId)
   assert.equal(paused?.status, 'paused')
 
-  store.resumeCampaign('test-telemetry-camp')
-  const resumed = useCampaignStore.getState().campaigns.find((c) => c.id === 'test-telemetry-camp')
+  store.resumeCampaign(campId)
+  const resumed = useCampaignStore.getState().campaigns.find((c) => c.id === campId)
   assert.equal(resumed?.status, 'running')
 })
 
@@ -59,7 +39,7 @@ test('BlastEvent type supports delivered, sent, opened, replied, bounced', () =>
 
 test('end-to-end campaign lifecycle transitions from Draft -> Ignition -> Running -> Banner -> Feed -> Completion', async () => {
   const store = useCampaignStore.getState()
-  const campId = `e2e-blast-${Date.now()}`
+  const campId = '33333333-3333-4333-8333-333333333333'
 
   // 1. Draft creation
   const draft = store.createCampaign({

@@ -8,10 +8,12 @@ import { useCampaignStore } from '@/lib/campaign-store'
 export function ScheduleTimeline() {
   const { campaigns } = useCampaignStore()
 
+  // Sending "days" (warmup caps, send_stats) are UTC days.
   const todayStr = new Date().toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
+    timeZone: 'UTC',
   })
 
   return (
@@ -21,17 +23,17 @@ export function ScheduleTimeline() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
           <div>
             <h3 className="font-bold text-sm text-slate-900 tracking-tight">
-              Schedule Campaign
+              Recent Campaigns
             </h3>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Live queue and campaign dispatch schedule.
+              The 3 newest campaigns. There is no scheduler: a campaign sends when started.
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100/80 border border-slate-200/60 text-xs font-semibold text-slate-700">
               <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <span>{todayStr}</span>
+              <span>{todayStr} (UTC)</span>
             </div>
 
             <Link
@@ -51,9 +53,9 @@ export function ScheduleTimeline() {
               <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-2">
                 <Send className="w-4 h-4" />
               </div>
-              <h4 className="text-xs font-bold text-slate-800">No Scheduled Sends</h4>
+              <h4 className="text-xs font-bold text-slate-800">No campaigns</h4>
               <p className="text-[11px] text-slate-500 max-w-xs mx-auto mt-1 mb-3">
-                There are no scheduled blasts in the queue. Create a campaign to set up your dispatch timeline.
+                Nothing is queued to send.
               </p>
               <Link
                 href="/campaigns/new"

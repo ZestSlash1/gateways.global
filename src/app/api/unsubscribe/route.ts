@@ -86,7 +86,8 @@ export async function POST(req: NextRequest) {
   const signed = resolveSignedRecipient(searchParams)
   if (signed instanceof NextResponse) return signed
   if (signed) {
-    const result = await handleUnsubscribe(signed, 'gateways.global', 'unsubscribe')
+    const resolvedDomain = (searchParams.get('d') || searchParams.get('domain') || 'gateways.global').trim().toLowerCase()
+    const result = await handleUnsubscribe(signed, resolvedDomain, 'unsubscribe')
     const isForm = (req.headers.get('content-type') || '').includes('application/x-www-form-urlencoded')
     const fromConfirmPage = isForm && (await req.formData().catch(() => null))?.get('confirm') === '1'
     if (!fromConfirmPage) return result

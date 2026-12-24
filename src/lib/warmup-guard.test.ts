@@ -9,16 +9,20 @@ import {
   stepBackDailyWarmup,
   calculateAdaptiveRamp,
   calculateStepBackRamp,
+  finishedDayCounts,
   _resetWarmupStateForTesting,
   _getWarmupStateForTesting,
   _getAuditLogsForTesting,
   WARMUP_START_CAP,
   WARMUP_TARGET_CAP,
   WARMUP_FLOOR_CAP,
+  _setSendingDomainsForTesting,
 } from './warmup-guard'
+import type { SendingDomainRecord } from './domain-ramp'
 
 beforeEach(() => {
   _resetWarmupStateForTesting()
+  _setSendingDomainsForTesting()
 })
 
 test('cold ramp: +20% per clean day (at least +5) from 20 up to the 150 target', () => {
@@ -427,3 +431,188 @@ test('warmup-guard: stepBackDailyWarmup rolls back stored mailbox record and wri
   assert.equal(stepBackLog?.detail?.new_ramp_day, 4)
 })
 
+
+test('warmup-guard: a day without sends holds the cap instead of re-using the previous day', async () => {
+  const mailbox = 'hello@getgatewaysglobal.com'
+  _resetWarmupStateForTesting([
+    {
+      mailbox,
+      started_at: '2026-09-23T00:00:00Z',
+      ramp_day: 2,
+      daily_cap: 25,
+      target_cap: 150,
+      // Sent 20 cleanly the day before; nothing since.
+      sent_today: 0,
+      bounces_today: 0,
+      complaints_today: 0,
+      sent_yesterday: 20,
+      bounces_yesterday: 0,
+      complaints_yesterday: 0,
+      consecutive_clean_days: 1,
+      last_sent_date: '2026-09-24',
+    },
+  ])
+
+  const [result] = await advanceDailyWarmup(mailbox, '2026-09-25')
+  assert.equal(result.action, 'warmup_hold')
+  assert.equal(result.new_cap, 25, 'no sends yesterday, so the cap must not grow')
+  assert.equal(_getWarmupStateForTesting(mailbox)?.sent_yesterday, 0)
+})
+
+test('warmup-guard: a resting mailbox is not rolled back every night for one old bad day', async () => {
+  const mailbox = 'dispatch@gateways.global'
+  _resetWarmupStateForTesting([
+    {
+      mailbox,
+      started_at: '2026-09-16T00:00:00Z',
+      ramp_day: 1,
+      daily_cap: 20,
+      target_cap: 150,
+      sent_today: 0,
+      bounces_today: 0,
+      complaints_today: 0,
+      sent_yesterday: 50,
+      bounces_yesterday: 1200,
+      complaints_yesterday: 0,
+      consecutive_clean_days: 0,
+      last_sent_date: '2026-09-23',
+    },
+  ])
+
+  const [result] = await advanceDailyWarmup(mailbox, '2026-09-24')
+  assert.equal(result.is_rollback, false)
+  assert.equal(result.new_cap, 20)
+})
+
+test('finishedDayCounts: a row already rolled today reports its *_yesterday values', () => {
+  const counts = finishedDayCounts(
+    {
+      sent_today: 3,
+      bounces_today: 0,
+      complaints_today: 0,
+      sent_yesterday: 40,
+      bounces_yesterday: 1,
+      complaints_yesterday: 0,
+      last_sent_date: '2026-09-24',
+    },
+    '2026-09-24'
+  )
+  assert.deepEqual(counts, { sent: 40, bounces: 1, complaints: 0, alreadyRolled: true })
+})
+
+test('warmup-guard: domainMaxDaily limits combined sends across multiple mailboxes on same domain', async () => {
+  const { checkWarmupAllowed, _resetWarmupStateForTesting } = require('./warmup-guard')
+  _resetWarmupStateForTesting([
+    {
+      mailbox: 'hello@getgatewaysglobal.com',
+      started_at: '2026-09-23T00:00:00Z',
+      ramp_day: 5,
+      daily_cap: 100,
+      target_cap: 150,
+      sent_today: 80,
+      bounces_today: 0,
+      complaints_today: 0,
+      bounces_yesterday: 0,
+      complaints_yesterday: 0,
+      sent_yesterday: 80,
+      consecutive_clean_days: 4,
+      last_sent_date: new Date().toISOString().slice(0, 10),
+    },
+    {
+      mailbox: 'team@getgatewaysglobal.com',
+      started_at: '2026-09-23T00:00:00Z',
+      ramp_day: 5,
+      daily_cap: 100,
+      target_cap: 150,
+      sent_today: 50,
+      bounces_today: 0,
+      complaints_today: 0,
+      bounces_yesterday: 0,
+      complaints_yesterday: 0,
+      sent_yesterday: 50,
+      consecutive_clean_days: 4,
+      last_sent_date: new Date().toISOString().slice(0, 10),
+    },
+  ])
+
+  // Total sent today across getgatewaysglobal.com = 80 + 50 = 130
+  // If domainMaxDaily is 144, remaining domain allowance is 144 - 130 = 14
+  // When team@ requests 20, only 14 should be allowed!
+  const res = await checkWarmupAllowed('team@getgatewaysglobal.com', 20, undefined, {
+    domainMaxDaily: 144,
+  })
+  assert.equal(res.allowed, 14)
+  assert.equal(res.blocked, 6)
+  assert.equal(res.remaining, 14)
+})
+
+
+const domainRow = (over: Partial<SendingDomainRecord> & { domain: string }): SendingDomainRecord => ({
+  state: 'ramping',
+  daily_cap: 100,
+  ceiling_cap: 300,
+  consecutive_clean_days: 0,
+  aging_days: 7,
+  aging_started_at: '2026-09-01T00:00:00Z',
+  approved_at: '2026-09-02T00:00:00Z',
+  last_advanced_on: null,
+  ...over,
+})
+
+test('domain gate: campaign sends from a resting domain are refused, probes and test sends are not', async () => {
+  _setSendingDomainsForTesting([domainRow({ domain: 'gateways.global', state: 'resting', daily_cap: 0 })])
+  const cold = await checkWarmupAllowed('outreach@gateways.global', 10, '2026-10-03')
+  assert.equal(cold.allowed, 0)
+  assert.equal(cold.domainBlocked, true)
+  assert.match(cold.reason!, /resting/)
+
+  const probe = await checkWarmupAllowed('outreach@gateways.global', 1, '2026-10-03', { purpose: 'probe' })
+  assert.equal(probe.allowed, 1)
+  const testSend = await checkWarmupAllowed('outreach@gateways.global', 1, '2026-10-03', { purpose: 'test' })
+  assert.equal(testSend.allowed, 1)
+})
+
+test('domain gate: an unregistered domain is refused once a registry exists', async () => {
+  _setSendingDomainsForTesting([domainRow({ domain: 'getgatewaysglobal.net' })])
+  const res = await checkWarmupAllowed('hello@brand-new-domain.com', 5, '2026-10-03')
+  assert.equal(res.allowed, 0)
+  assert.equal(res.domainBlocked, true)
+  assert.match(res.reason!, /not a registered sending domain/)
+})
+
+test('domain gate: aging and unapproved domains are refused with a reason that says why', async () => {
+  _setSendingDomainsForTesting([
+    domainRow({ domain: 'aging-approved.com', state: 'aging' }),
+    domainRow({ domain: 'aging-unapproved.com', state: 'aging', approved_at: null }),
+    domainRow({ domain: 'ramping-unapproved.com', state: 'ramping', approved_at: null }),
+  ])
+  assert.match((await checkWarmupAllowed('a@aging-approved.com', 1, '2026-10-03')).reason!, /starts after 7 days/)
+  assert.match((await checkWarmupAllowed('a@aging-unapproved.com', 1, '2026-10-03')).reason!, /needs approval/)
+  assert.match((await checkWarmupAllowed('a@ramping-unapproved.com', 1, '2026-10-03')).reason!, /not been approved/)
+})
+
+test('domain gate: the sending_domains daily cap limits the domain total even with no options passed (blast worker path)', async () => {
+  const today = '2026-10-03'
+  _resetWarmupStateForTesting(
+    ['a', 'b', 'c'].map((local) => ({
+      mailbox: `${local}@getgatewaysglobal.net`,
+      started_at: '2026-09-23T00:00:00Z',
+      ramp_day: 10,
+      daily_cap: 25,
+      target_cap: 150,
+      sent_today: 20,
+      bounces_today: 0,
+      complaints_today: 0,
+      bounces_yesterday: 0,
+      complaints_yesterday: 0,
+      sent_yesterday: 0,
+      consecutive_clean_days: 0,
+      last_sent_date: today,
+    }))
+  )
+  _setSendingDomainsForTesting([domainRow({ domain: 'getgatewaysglobal.net', daily_cap: 64 })])
+  // 3 x 20 = 60 sent; domain cap 64 leaves 4 although the mailbox itself has 5 left.
+  const res = await checkWarmupAllowed('a@getgatewaysglobal.net', 5, today)
+  assert.equal(res.allowed, 4)
+  assert.equal(res.blocked, 1)
+})

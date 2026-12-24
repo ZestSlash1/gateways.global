@@ -1,3 +1,4 @@
+import { allRows, chunks, inChunks, rowsIn } from './postgrest'
 import { createClient } from '@supabase/supabase-js'
 import type { Campaign } from './campaign-store'
 
@@ -7,7 +8,20 @@ const supabaseAnonKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEX
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey)
 
 export const supabase = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabaseAnonKey, typeof window === 'undefined' ? undefined : {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: {
+        fetch(input, init) {
+          const url = new URL(input instanceof Request ? input.url : String(input))
+          const table = url.pathname.match(/^\/rest\/v1\/([a-z_]+)$/)?.[1]
+          if (!table) throw new Error('Unsupported browser data request')
+          const headers = new Headers(init?.headers)
+          headers.delete('authorization')
+          headers.delete('apikey')
+          return fetch('/api/data/' + table + url.search, { ...init, headers, credentials: 'same-origin' })
+        },
+      },
+    })
   : null
 
 export type { Campaign }
@@ -24,28 +38,16 @@ export interface SendStat {
   replied_count: number
 }
 
-export async function fetchSendStats(domain: string): Promise<SendStat[]> {
-  if (!supabase) {
-    // Return structured realistic data when Supabase credentials are pending
-    return [
-      { id: '1', created_at: '2026-09-01', domain, sent_count: 500, delivered_count: 498, bounced_count: 2, opened_count: 220, clicked_count: 65, replied_count: 32 },
-      { id: '2', created_at: '2026-09-02', domain, sent_count: 1000, delivered_count: 994, bounced_count: 6, opened_count: 450, clicked_count: 130, replied_count: 68 },
-      { id: '3', created_at: '2026-09-03', domain, sent_count: 1800, delivered_count: 1785, bounced_count: 15, opened_count: 820, clicked_count: 240, replied_count: 125 },
-      { id: '4', created_at: '2026-09-04', domain, sent_count: 2500, delivered_count: 2480, bounced_count: 20, opened_count: 1150, clicked_count: 350, replied_count: 182 },
-      { id: '5', created_at: '2026-09-05', domain, sent_count: 3500, delivered_count: 3470, bounced_count: 30, opened_count: 1610, clicked_count: 490, replied_count: 260 },
-      { id: '6', created_at: '2026-09-06', domain, sent_count: 4500, delivered_count: 4465, bounced_count: 35, opened_count: 2100, clicked_count: 620, replied_count: 340 },
-    ]
-  }
+/** send_stats rows (one per UTC day with sends) created on/after sinceIso, oldest first. */
+export async function fetchSendStats(domain: string, sinceIso?: string): Promise<SendStat[]> {
+  if (!supabase) return []
 
-  const { data, error } = await supabase
-    .from('send_stats')
-    .select('*')
-    .eq('domain', domain)
-    .order('created_at', { ascending: true })
+  let query = supabase.from('send_stats').select('*').eq('domain', domain)
+  if (sinceIso) query = query.gte('created_at', sinceIso)
+  const { data, error } = await allRows(query.order('created_at', { ascending: true }))
 
   if (error) {
-    console.error('Error fetching Supabase send_stats:', error)
-    return []
+    throw new Error('Failed to load send_stats: ' + error.message)
   }
 
   return data as SendStat[]
@@ -53,6 +55,8 @@ export async function fetchSendStats(domain: string): Promise<SendStat[]> {
 
 export interface MailboxRow {
   id: string
+  /** The mailbox's own sending domain (e.g. getgatewaysglobal.com). */
+  domain: string
   email: string
   provider: 'Google Workspace' | 'Microsoft 365' | 'Custom SMTP'
   warmup_stage: string
@@ -60,27 +64,41 @@ export interface MailboxRow {
   sent_today: number
   health_score: number
   status: 'active' | 'warming' | 'paused'
+  created_at?: string
+  /** Set when archived: hidden from the dashboard, always paused. */
+  archived_at?: string | null
 }
 
-export async function fetchMailboxes(domain: string): Promise<MailboxRow[]> {
+/**
+ * Every sending mailbox in the workspace. mailboxes.domain is the mailbox's
+ * own sending domain, while the `domain` passed around the rest of the app is
+ * the workspace key (gateways.global) -- filtering one by the other hid every
+ * mailbox on getgatewaysglobal.com/.net from the dashboard and the campaign
+ * wizard, which then had no sender to select.
+ */
+export async function fetchMailboxes(_workspaceDomain?: string): Promise<MailboxRow[]> {
   if (!supabase) {
     return []
   }
 
   // Explicit column list — this runs from the browser (anon key), so never select
   // smtp_password here. That column is only ever read server-side in mailer.ts.
-  const { data, error } = await supabase
-    .from('mailboxes')
-    .select('id, domain, email, provider, warmup_stage, daily_limit, sent_today, health_score, status, created_at')
-    .eq('domain', domain)
-    .order('created_at', { ascending: true })
+  const columns = 'id, domain, email, provider, warmup_stage, daily_limit, sent_today, health_score, status, created_at'
+  const read = (cols: string) => allRows(supabase!.from('mailboxes').select(cols).order('created_at', { ascending: true }))
+  let { data, error } = await read(`${columns}, archived_at`)
 
+  // If archived_at is missing or not granted to the browser role, selecting it
+  // fails the whole read ("permission denied for table mailboxes") and the
+  // fleet shows empty; fall back to the old column list.
   if (error) {
-    console.error('Error fetching Supabase mailboxes:', error)
-    return []
+    ;({ data, error } = await read(columns))
   }
 
-  return data as MailboxRow[]
+  if (error) {
+    throw new Error('Failed to load mailboxes: ' + error.message)
+  }
+
+  return (data || []) as unknown as MailboxRow[]
 }
 
 export interface MailboxWarmupRow {
@@ -101,49 +119,12 @@ export interface MailboxWarmupRow {
 }
 
 export async function fetchMailboxWarmup(): Promise<MailboxWarmupRow[]> {
-  if (!supabase) {
-    return [
-      {
-        mailbox: 'dispatch@gateways.global',
-        started_at: '2026-09-16T19:44:07.000Z',
-        ramp_day: 2,
-        daily_cap: 250,
-        target_cap: 25000,
-        sent_today: 0,
-        bounces_today: 0,
-        complaints_today: 0,
-        bounces_yesterday: 0,
-        complaints_yesterday: 0,
-        sent_yesterday: 0,
-        consecutive_clean_days: 0,
-        last_sent_date: '2026-09-17',
-      },
-      {
-        mailbox: 'payments@gateways.global',
-        started_at: '2026-09-16T19:44:07.000Z',
-        ramp_day: 2,
-        daily_cap: 250,
-        target_cap: 25000,
-        sent_today: 0,
-        bounces_today: 0,
-        complaints_today: 0,
-        bounces_yesterday: 0,
-        complaints_yesterday: 0,
-        sent_yesterday: 0,
-        consecutive_clean_days: 0,
-        last_sent_date: '2026-09-17',
-      },
-    ]
-  }
+  if (!supabase) return []
 
-  const { data, error } = await supabase
-    .from('mailbox_warmup')
-    .select('*')
-    .order('mailbox', { ascending: true })
+  const { data, error } = await allRows(supabase.from('mailbox_warmup').select('*'), 'mailbox')
 
   if (error) {
-    console.error('Error fetching Supabase mailbox_warmup:', error)
-    return []
+    throw new Error('Failed to load mailbox_warmup: ' + error.message)
   }
 
   return (data || []) as MailboxWarmupRow[]
@@ -166,6 +147,7 @@ export async function insertMailboxRow(
     return {
       data: {
         id: `mb-${Date.now()}`,
+        domain: mailbox.domain,
         email: mailbox.email,
         provider: mailbox.provider,
         warmup_stage: mailbox.warmup_stage,
@@ -182,7 +164,7 @@ export async function insertMailboxRow(
     const { data, error } = await supabase
       .from('mailboxes')
       .insert(mailbox)
-      .select()
+      .select('id, domain, email, provider, warmup_stage, daily_limit, sent_today, health_score, status, created_at')
       .single()
 
     if (error) {
@@ -196,21 +178,46 @@ export async function insertMailboxRow(
   }
 }
 
+export async function deleteMailboxRows(
+  emails: string[]
+): Promise<{ count: number; error: any }> {
+  const cleanEmails = emails.map((e) => e.trim().toLowerCase()).filter(Boolean)
+  if (cleanEmails.length === 0) return { count: 0, error: null }
+
+  if (!supabase) {
+    return { count: cleanEmails.length, error: null }
+  }
+
+  try {
+    let deleted = 0
+    for (const batch of inChunks(cleanEmails)) {
+      const { error: warmupErr } = await supabase.from('mailbox_warmup').delete().in('mailbox', batch)
+      if (warmupErr) return { count: deleted, error: warmupErr }
+      const { count, error } = await supabase.from('mailboxes').delete({ count: 'exact' }).in('email', batch)
+      if (error) return { count: deleted, error }
+      deleted += count ?? 0
+    }
+    return { count: deleted, error: null }
+  } catch (err) {
+    console.error('[supabase] Exception deleting mailboxes:', err)
+    return { count: 0, error: err }
+  }
+}
+
 export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
   if (!supabase) {
     return []
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('campaigns')
       .select('*')
       .eq('domain', domain)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
 
     if (error) {
-      console.error('Error fetching Supabase campaigns:', error)
-      return []
+      throw new Error('Failed to load campaigns: ' + error.message)
     }
 
     return (data || []).map((row: any) => ({
@@ -237,7 +244,7 @@ export async function fetchCampaigns(domain: string): Promise<Campaign[]> {
     }))
   } catch (err) {
     console.error('Exception fetching Supabase campaigns:', err)
-    return []
+    throw err
   }
 }
 
@@ -303,9 +310,10 @@ export async function insertCampaign(
 
     if (error) {
       console.error('Error inserting Supabase campaign:', error)
+      return { data: null, error }
     }
 
-    return { data: data || row, error }
+    return { data, error: null }
   } catch (err) {
     console.error('Exception inserting Supabase campaign:', err)
     return { data: row, error: err }
@@ -337,17 +345,16 @@ export async function insertBlastQueue(
   }
 
   try {
-    const { data, error } = await supabase
+    const { count, error } = await supabase
       .from('blast_queue')
-      .insert(cleanedLeads)
-      .select('id')
+      .insert(cleanedLeads, { count: 'exact' })
 
     if (error) {
       console.error('Error inserting Supabase blast_queue:', error)
       return { count: 0, error }
     }
 
-    return { count: data ? data.length : leads.length, error: null }
+    return { count: count ?? leads.length, error: null }
   } catch (err) {
     console.error('Exception inserting Supabase blast_queue:', err)
     return { count: 0, error: err }
@@ -368,21 +375,24 @@ export async function updateCampaignStatus(
   }
 
   if (!supabase) {
-    return { ok: true }
+    return { ok: false }
   }
 
   try {
-    const { error } = await supabase
+    // .select() so an update that matched no row reports failure (it used to
+    // say ok for a campaign that doesn't exist).
+    const { data, error } = await supabase
       .from('campaigns')
       .update({ status, updated_at: new Date().toISOString() })
       .eq('id', campaignId)
+      .select('id')
 
     if (error) {
       console.error('Error updating campaign status in Supabase:', error)
       return { ok: false }
     }
 
-    return { ok: true }
+    return { ok: (data?.length ?? 0) > 0 }
   } catch (err) {
     console.error('Exception updating campaign status in Supabase:', err)
     return { ok: false }
@@ -401,153 +411,68 @@ export interface BlastQueueRow {
   error_message?: string | null
 }
 
-export async function fetchBlastQueueRows(options?: {
-  campaignId?: string
-  status?: string
-  search?: string
-  limit?: number
-}): Promise<BlastQueueRow[]> {
-  const limit = options?.limit || 100
-  if (!supabase) return []
-  try {
-    let query = supabase
-      .from('blast_queue')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(limit)
-
-    if (options?.campaignId && isValidUuid(options.campaignId)) {
-      query = query.eq('campaign_id', options.campaignId)
-    }
-    if (options?.status && options.status !== 'all') {
-      query = query.eq('status', options.status)
-    }
-    if (options?.search) {
-      query = query.ilike('recipient_email', `%${options.search.trim()}%`)
-    }
-
-    const { data, error } = await query
-    if (error) {
-      console.error('Error fetching blast_queue rows:', error)
-      return []
-    }
-    return (data || []) as BlastQueueRow[]
-  } catch (err) {
-    console.error('Exception fetching blast_queue rows:', err)
-    return []
-  }
-}
-
-export async function recordOpenTracking(campaignId?: string, recipientEmail?: string): Promise<boolean> {
-  if (!supabase) return true
+/**
+ * Open/click tracking. Only the opened_at / clicked_at timestamps are written
+ * (the row's status stays 'sent', so a status CHECK can't reject the update),
+ * and the campaign's counters are recounted from them: unique recipients, not
+ * raw pixel hits. Clicks used to also bump replied_count, so every "reply"
+ * figure in the UI was really a click -- nothing records replies.
+ */
+async function recordEngagement(
+  kind: 'open' | 'click',
+  campaignId?: string,
+  recipientEmail?: string
+): Promise<boolean> {
+  if (!supabase) return false
+  const column = kind === 'open' ? 'opened_at' : 'clicked_at'
   try {
     if (recipientEmail) {
       const email = recipientEmail.trim().toLowerCase()
       let q = supabase
         .from('blast_queue')
-        .update({ status: 'opened', opened_at: new Date().toISOString() })
+        .update({ [column]: new Date().toISOString() })
         .eq('recipient_email', email)
+        .is(column, null)
       if (campaignId && isValidUuid(campaignId)) {
         q = q.eq('campaign_id', campaignId)
       }
-      await q
+      const { error } = await q
+      if (error) {
+        console.error(`[tracking] blast_queue ${column} update failed:`, error)
+        return false
+      }
     }
 
     if (campaignId && isValidUuid(campaignId)) {
-      const { data: camp } = await supabase
-        .from('campaigns')
-        .select('opened_count, domain')
-        .eq('id', campaignId)
-        .single()
-      if (camp) {
-        await supabase
-          .from('campaigns')
-          .update({
-            opened_count: (camp.opened_count || 0) + 1,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', campaignId)
-
-        if (camp.domain) {
-          const today = new Date().toISOString().slice(0, 10)
-          const { data: existingStat } = await supabase
-            .from('send_stats')
-            .select('*')
-            .eq('domain', camp.domain)
-            .gte('created_at', `${today}T00:00:00`)
-            .maybeSingle()
-          if (existingStat) {
-            await supabase
-              .from('send_stats')
-              .update({ opened_count: (existingStat.opened_count || 0) + 1 })
-              .eq('id', existingStat.id)
-          }
-        }
+      const { count, error } = await supabase
+        .from('blast_queue')
+        .select('id', { count: 'exact', head: true })
+        .eq('campaign_id', campaignId)
+        .not(column, 'is', null)
+      if (error) {
+        console.error(`[tracking] ${kind} recount failed:`, error)
+        return false
       }
+      const field = kind === 'open' ? 'opened_count' : 'clicked_count'
+      const { error: updateError } = await supabase
+        .from('campaigns')
+        .update({ [field]: count ?? 0, updated_at: new Date().toISOString() })
+        .eq('id', campaignId)
+      if (updateError) console.error(`[tracking] campaigns.${field} update failed:`, updateError)
     }
     return true
   } catch (err) {
-    console.error('[tracking] Exception in recordOpenTracking:', err)
+    console.error(`[tracking] Exception recording ${kind}:`, err)
     return false
   }
 }
 
-export async function recordClickTracking(campaignId?: string, recipientEmail?: string): Promise<boolean> {
-  if (!supabase) return true
-  try {
-    if (recipientEmail) {
-      const email = recipientEmail.trim().toLowerCase()
-      let q = supabase
-        .from('blast_queue')
-        .update({ status: 'clicked', clicked_at: new Date().toISOString() })
-        .eq('recipient_email', email)
-      if (campaignId && isValidUuid(campaignId)) {
-        q = q.eq('campaign_id', campaignId)
-      }
-      await q
-    }
+export function recordOpenTracking(campaignId?: string, recipientEmail?: string): Promise<boolean> {
+  return recordEngagement('open', campaignId, recipientEmail)
+}
 
-    if (campaignId && isValidUuid(campaignId)) {
-      const { data: camp } = await supabase
-        .from('campaigns')
-        .select('clicked_count, replied_count, domain')
-        .eq('id', campaignId)
-        .single()
-      if (camp) {
-        await supabase
-          .from('campaigns')
-          .update({
-            clicked_count: ((camp as any).clicked_count || 0) + 1,
-            replied_count: (camp.replied_count || 0) + 1,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', campaignId)
-
-        if (camp.domain) {
-          const today = new Date().toISOString().slice(0, 10)
-          const { data: existingStat } = await supabase
-            .from('send_stats')
-            .select('*')
-            .eq('domain', camp.domain)
-            .gte('created_at', `${today}T00:00:00`)
-            .maybeSingle()
-          if (existingStat) {
-            await supabase
-              .from('send_stats')
-              .update({
-                clicked_count: (existingStat.clicked_count || 0) + 1,
-                replied_count: (existingStat.replied_count || 0) + 1,
-              })
-              .eq('id', existingStat.id)
-          }
-        }
-      }
-    }
-    return true
-  } catch (err) {
-    console.error('[tracking] Exception in recordClickTracking:', err)
-    return false
-  }
+export function recordClickTracking(campaignId?: string, recipientEmail?: string): Promise<boolean> {
+  return recordEngagement('click', campaignId, recipientEmail)
 }
 
 export async function updateCampaignRecord(
@@ -559,19 +484,21 @@ export async function updateCampaignRecord(
   }
 
   if (!supabase) {
-    return { ok: true }
+    return { ok: false, error: new Error('Supabase is not configured') }
   }
 
   try {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('campaigns')
       .update({ ...updates, updated_at: new Date().toISOString() })
       .eq('id', campaignId)
+      .select('id')
 
     if (error) {
       console.error('Error updating campaign in Supabase:', error)
       return { ok: false, error }
     }
+    if (!data || data.length === 0) return { ok: false, error: new Error('Campaign not found') }
 
     return { ok: true }
   } catch (err) {
@@ -588,12 +515,16 @@ export async function deleteCampaignRecord(
   }
 
   if (!supabase) {
-    return { ok: true }
+    return { ok: false, error: new Error('Supabase is not configured') }
   }
 
   try {
     // 1. Remove queued recipients for this campaign
-    await supabase.from('blast_queue').delete().eq('campaign_id', campaignId)
+    const { error: queueError } = await supabase.from('blast_queue').delete().eq('campaign_id', campaignId)
+    if (queueError) {
+      console.error('Error deleting campaign queue rows:', queueError)
+      return { ok: false, error: queueError }
+    }
     // 2. Remove campaign record
     const { error } = await supabase.from('campaigns').delete().eq('id', campaignId)
 
@@ -628,50 +559,51 @@ export interface LeadRow {
   updated_at?: string
 }
 
+/**
+ * Every lead for the workspace. PostgREST returns at most 1,000 rows per
+ * request, so this pages through them -- a single select silently stopped at
+ * 1,000, which capped the Leads page, the dashboard's audience count and any
+ * campaign sent to "all active leads".
+ */
 export async function fetchLeads(domain: string): Promise<LeadRow[]> {
   if (!supabase) return []
 
-  try {
-    const { data, error } = await supabase
-      .from('leads')
-      .select('*')
-      .eq('domain', domain)
-      .order('created_at', { ascending: false })
-
-    if (error) {
-      console.error('Error fetching leads from Supabase:', error)
-      return []
-    }
-
-    return (data || []) as LeadRow[]
-  } catch (err) {
-    console.error('Exception fetching leads from Supabase:', err)
-    return []
-  }
+  const { data, error } = await allRows(supabase.from('leads').select('*')
+    .eq('domain', domain).order('created_at', { ascending: false }))
+  if (error) throw new Error('Failed to load leads: ' + error.message)
+  return data as LeadRow[]
 }
 
+/**
+ * Inserts leads that don't exist yet (by domain + email) and returns how many
+ * were new. Existing leads are left untouched: this used to upsert, which
+ * reset bounced/unsubscribed leads to 'active' and wiped their score, tags
+ * and custom fields whenever the same address was imported or queued again.
+ */
 export async function insertLeadRows(
   rows: Array<Omit<LeadRow, 'updated_at'>>
 ): Promise<{ count: number; error: any }> {
   if (!supabase || rows.length === 0) {
-    return { count: 0, error: null }
+    return { count: 0, error: supabase ? null : new Error('Supabase is not configured') }
   }
 
+  let inserted = 0
   try {
-    const { data, error } = await supabase
-      .from('leads')
-      .upsert(rows, { onConflict: 'domain,email' })
-      .select('id')
-
-    if (error) {
-      console.error('Error inserting leads into Supabase:', error)
-      return { count: 0, error }
+    for (const batch of chunks(rows, 500)) {
+      const { data, error } = await supabase
+        .from('leads')
+        .upsert(batch, { onConflict: 'domain,email', ignoreDuplicates: true })
+        .select('id')
+      if (error) {
+        console.error('Error inserting leads into Supabase:', error)
+        return { count: inserted, error }
+      }
+      inserted += data ? data.length : 0
     }
-
-    return { count: data ? data.length : rows.length, error: null }
+    return { count: inserted, error: null }
   } catch (err) {
     console.error('Exception inserting leads into Supabase:', err)
-    return { count: 0, error: err }
+    return { count: inserted, error: err }
   }
 }
 
@@ -679,7 +611,7 @@ export async function updateLeadRow(
   id: string,
   partial: Record<string, unknown>
 ): Promise<{ ok: boolean }> {
-  if (!supabase) return { ok: true }
+  if (!supabase) return { ok: false }
 
   try {
     const { error } = await supabase
@@ -699,13 +631,17 @@ export async function updateLeadRow(
 }
 
 export async function deleteLeadRows(ids: string[]): Promise<{ ok: boolean }> {
-  if (!supabase || ids.length === 0) return { ok: true }
+  if (ids.length === 0) return { ok: true }
+  if (!supabase) return { ok: false }
 
   try {
-    const { error } = await supabase.from('leads').delete().in('id', ids)
-    if (error) {
-      console.error('Error deleting leads from Supabase:', error)
-      return { ok: false }
+    // Chunked: thousands of ids in one .in() filter overflow the URL.
+    for (const batch of inChunks(ids)) {
+      const { error } = await supabase.from('leads').delete().in('id', batch)
+      if (error) {
+        console.error('Error deleting leads from Supabase:', error)
+        return { ok: false }
+      }
     }
     return { ok: true }
   } catch (err) {
@@ -725,6 +661,17 @@ export interface SuppressionItem {
   reason: 'hard_bounce' | 'complaint' | 'unsubscribe' | 'manual'
   campaign_id?: string | null
   created_at?: string
+}
+
+/**
+ * Every suppressed address (email-level: suppression applies across all
+ * sending domains), paged past PostgREST's 1,000-row cap. Throws on error.
+ */
+export async function fetchAllSuppressions(): Promise<Array<{ email: string; reason: SuppressionItem['reason'] }>> {
+  if (!supabase) throw new Error('Supabase is not configured')
+  const { data, error } = await allRows(supabase.from('suppression_list').select('email, reason'))
+  if (error) throw new Error('Suppression list read failed: ' + error.message)
+  return data
 }
 
 export interface DomainSettings {
@@ -766,21 +713,22 @@ export async function fetchSuppressionList(domain: string): Promise<SuppressionI
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('suppression_list')
       .select('*')
       .eq('domain', domain)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
 
+    // Never fall back to the mock list here: that reported fake suppression
+    // entries whenever the real query failed.
     if (error) {
-      console.error('Error fetching suppression list from Supabase:', error)
-      return mockSuppressionList.filter((item) => item.domain === domain)
+      throw new Error('Failed to read suppression list: ' + error.message)
     }
 
     return (data || []) as SuppressionItem[]
   } catch (err) {
     console.error('Exception fetching suppression list from Supabase:', err)
-    return mockSuppressionList.filter((item) => item.domain === domain)
+    throw err
   }
 }
 
@@ -802,14 +750,19 @@ export async function fetchSuppressedEmails(emails: string[]): Promise<Map<strin
     return found
   }
 
-  for (let i = 0; i < wanted.length; i += 500) {
-    const { data, error } = await supabase
-      .from('suppression_list')
-      .select('email, reason')
-      .in('email', wanted.slice(i, i + 500))
-    if (error) throw new Error(`Suppression lookup failed: ${error.message}`)
-    for (const row of data || []) found.set(String(row.email).toLowerCase(), row.reason)
+  if (typeof window === 'undefined' && process.env.SUPABASE_SERVICE_ROLE_KEY && wanted.length > 100) {
+    for (const batch of chunks(wanted)) {
+      const { data, error } = await supabase.rpc('suppression_batch', { p_emails: batch })
+      if (error) throw new Error('Suppression lookup failed: ' + error.message)
+      for (const row of data ?? []) found.set(row.email, row.reason)
+    }
+    return found
   }
+
+  const { data, error } = await rowsIn(wanted, batch => supabase.from('suppression_list')
+    .select('email, reason').in('email', batch))
+  if (error) throw new Error('Suppression lookup failed: ' + error.message)
+  for (const row of data) found.set(String(row.email).toLowerCase(), row.reason)
   return found
 }
 
@@ -851,6 +804,26 @@ export async function insertSuppressionItem(
       return { data: null, error }
     }
 
+    // Update automation_runs heartbeat for suppression sync
+    void (async () => {
+      try {
+        await supabase
+          .from('automation_runs')
+          .upsert(
+            {
+              job_id: 'suppression-sync',
+              job_name: 'Suppression sync',
+              last_run_at: new Date().toISOString(),
+              status: 'ok',
+              detail: { email: item.email.toLowerCase(), reason: item.reason, domain: item.domain },
+            },
+            { onConflict: 'job_id' }
+          )
+      } catch {
+        // non-blocking
+      }
+    })()
+
     return { data: data as SuppressionItem, error: null }
   } catch (err) {
     console.error('Exception inserting into suppression_list:', err)
@@ -860,15 +833,7 @@ export async function insertSuppressionItem(
 
 export async function fetchDomainSettings(domain: string): Promise<DomainSettings | null> {
   if (!supabase) {
-    return (
-      mockDomainSettings[domain] || {
-        domain,
-        business_name: 'Gateways Global Inc.',
-        mailing_address: '100 Montgomery St, Suite 1500, San Francisco, CA 94104',
-        unsubscribe_url: `https://${domain}/unsubscribe`,
-        updated_at: new Date().toISOString(),
-      }
-    )
+    return mockDomainSettings[domain] || null
   }
 
   try {
@@ -880,13 +845,13 @@ export async function fetchDomainSettings(domain: string): Promise<DomainSetting
 
     if (error) {
       console.error('Error fetching domain_settings from Supabase:', error)
-      return mockDomainSettings[domain] || null
+      return null
     }
 
     return (data as DomainSettings) || null
   } catch (err) {
     console.error('Exception fetching domain_settings from Supabase:', err)
-    return mockDomainSettings[domain] || null
+    return null
   }
 }
 
@@ -924,9 +889,36 @@ export async function upsertDomainSettings(
   }
 }
 
+export interface EmailReply {
+  id: string
+  mailbox: string
+  campaign_id: string | null
+  from_email: string
+  subject: string | null
+  snippet: string | null
+  kind: 'human' | 'auto' | 'unsubscribe'
+  received_at: string | null
+}
+
+/** Replies the reply scanner found for a campaign, newest first. Throws on DB errors. */
+export async function fetchCampaignReplies(campaignId: string, limit = 200): Promise<EmailReply[]> {
+  if (!supabase) return []
+  const { data, error } = await allRows(supabase
+    .from('email_replies')
+    .select('id, mailbox, campaign_id, from_email, subject, snippet, kind, received_at')
+    .eq('campaign_id', campaignId)
+    .order('received_at', { ascending: false }), 'id', limit)
+  if (error) throw error
+  return (data as EmailReply[]) || []
+}
+
 export async function fetchAuditLog(domainOrCampaignId?: {
   campaignId?: string
   limit?: number
+  /** Only these actions. */
+  actions?: string[]
+  /** Only entries created at/after this ISO time. */
+  since?: string
 }): Promise<AuditLogEntry[]> {
   const limit = domainOrCampaignId?.limit || 50
 
@@ -939,23 +931,27 @@ export async function fetchAuditLog(domainOrCampaignId?: {
   }
 
   try {
-    let query = supabase.from('audit_log').select('*').order('created_at', { ascending: false }).limit(limit)
+    let query = supabase.from('audit_log').select('*').order('created_at', { ascending: false })
 
     if (domainOrCampaignId?.campaignId) {
       query = query.eq('campaign_id', domainOrCampaignId.campaignId)
     }
-
-    const { data, error } = await query
-
-    if (error) {
-      console.error('Error fetching audit_log from Supabase:', error)
-      return []
+    if (domainOrCampaignId?.actions?.length) {
+      // A single global newest-first window cannot be sliced independently across action groups.
+      const batches = Array.from(inChunks(domainOrCampaignId.actions))
+      if (batches.length !== 1) throw new RangeError('Narrow the audit action filter')
+      query = query.in('action', batches[0])
     }
+    if (domainOrCampaignId?.since) query = query.gte('created_at', domainOrCampaignId.since)
 
+    const { data, error } = await allRows(query, 'id', limit)
+
+    // A failed read is an error; callers used to show "No audit records".
+    if (error) throw new Error(`audit_log read failed: ${error.message}`)
     return (data || []) as AuditLogEntry[]
   } catch (err) {
     console.error('Exception fetching audit_log from Supabase:', err)
-    return []
+    throw err
   }
 }
 
@@ -1001,21 +997,21 @@ export async function fetchMessageTemplates(domain: string): Promise<MessageTemp
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await allRows(supabase
       .from('message_templates')
       .select('*')
       .eq('domain', domain)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
 
     if (error) {
       console.error('Error fetching message_templates from Supabase:', error)
-      return mockMessageTemplates.filter((t) => t.domain === domain)
+      return []
     }
 
     return (data || []) as MessageTemplate[]
   } catch (err) {
     console.error('Exception fetching message_templates from Supabase:', err)
-    return mockMessageTemplates.filter((t) => t.domain === domain)
+    return []
   }
 }
 
@@ -1083,5 +1079,3 @@ export async function deleteMessageTemplate(
     return { ok: false, error: err }
   }
 }
-
-
